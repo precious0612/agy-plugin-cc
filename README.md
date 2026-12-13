@@ -53,14 +53,23 @@ Then run:
 /agy:setup
 ```
 
-`/agy:setup` will tell you whether agy is ready. If agy is missing, it shows the install commands, which the plugin never runs itself:
+`/agy:setup` will tell you whether agy is ready. If agy is missing, it shows the install commands, which the plugin never runs itself. Run the one for your platform.
+
+macOS or Linux:
 
 ```bash
-# macOS, Linux
 curl -fsSL https://antigravity.google/cli/install.sh | bash
-# macOS with Homebrew
+```
+
+macOS with Homebrew:
+
+```bash
 brew install --cask antigravity-cli
-# Windows PowerShell
+```
+
+Windows PowerShell:
+
+```powershell
 irm https://antigravity.google/cli/install.ps1 | iex
 ```
 
@@ -71,15 +80,29 @@ After install, you should see:
 - the slash commands listed below
 - the `agy:agy-rescue` subagent in `/agents`
 
-One simple first run is:
+One simple first run takes three commands. Send each command as its own message, because Claude Code passes the rest of a message to a slash command as its arguments.
 
-```bash
-/agy:review --background
-/agy:status
-/agy:result
-```
+1. Start a review in the background:
+
+   ```bash
+   /agy:review --background
+   ```
+
+2. Check its progress:
+
+   ```bash
+   /agy:status
+   ```
+
+3. Show the result when it has finished:
+
+   ```bash
+   /agy:result
+   ```
 
 ## Usage
+
+Each line in the examples below is one command. Send each command as its own message.
 
 ### `/agy:review`
 
@@ -234,8 +257,15 @@ You can also use `/agy:setup` to manage the optional review gate and the plugin 
 
 #### Enabling review gate
 
+Turn the gate on:
+
 ```bash
 /agy:setup --enable-review-gate
+```
+
+Turn it off:
+
+```bash
 /agy:setup --disable-review-gate
 ```
 
@@ -270,15 +300,23 @@ When the review gate is enabled, the plugin uses a `Stop` hook to run an agy rev
 
 ### Start Something Long-Running
 
+Start a background review and a background rescue, each as its own message:
+
 ```bash
 /agy:adversarial-review --background
+```
+
+```bash
 /agy:rescue --background investigate the flaky test
 ```
 
-Then check in with:
+Then check in with these commands, again one message each:
 
 ```bash
 /agy:status
+```
+
+```bash
 /agy:result
 ```
 
