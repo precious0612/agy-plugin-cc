@@ -70,8 +70,10 @@ test('resume lines parse back to the workspace root in both forms', () => {
     const root = `/${randomString(random, "ab c'$\"`;\\", 20)}`;
     const { lines } = resumeLines('00000000-0000-4000-8000-000000000001', root);
     const posix = /^Resume \(POSIX\): cd '(.*)' && agy --conversation /.exec(lines[0])[1].replaceAll("'\\''", "'");
-    const powershell = /^Resume \(PowerShell\): Set-Location -LiteralPath '(.*)'; agy --conversation /.exec(lines[1])[1].replaceAll("''", "'");
     assert.equal(posix, root);
+    assert.equal(lines.length, root.includes('\\') ? 1 : 2, 'a POSIX root with a backslash gets no PowerShell line');
+    if (lines.length === 1) return;
+    const powershell = /^Resume \(PowerShell\): Set-Location -LiteralPath '(.*)'; agy --conversation /.exec(lines[1])[1].replaceAll("''", "'");
     assert.equal(powershell, root);
   });
   assert.deepEqual(resumeLines(null, '/x'), { lines: [], notices: [] });

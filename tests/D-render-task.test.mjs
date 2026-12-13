@@ -195,6 +195,8 @@ test('Resume lines: POSIX and PowerShell lines parse back to roots with quotes, 
     assert.equal(shell.status, 0, `${name}: ${shell.stderr}`);
     assert.equal(shell.stdout, `${root}|--conversation|${CONVERSATION}`, name);
     const prefix = 'Set-Location -LiteralPath ';
+    assert.equal(lines.powershell === null, name.includes('\\'), `${name}: a POSIX root with a backslash gets no PowerShell line`);
+    if (lines.powershell === null) continue;
     assert.ok(lines.powershell.startsWith(prefix));
     const parsed = parsePowerShellVerbatim(lines.powershell.slice(prefix.length));
     assert.equal(parsed.value, root, name);
@@ -214,7 +216,10 @@ test('Resume lines: the real PowerShell parses each line back to its root', (t) 
   for (const name of ROOTS) {
     const root = join(base, name);
     mkdirSync(root);
-    const line = resumeLines(root, CONVERSATION).powershell.replace(/; agy --conversation .*$/, '; (Get-Location).ProviderPath');
+    const { powershell } = resumeLines(root, CONVERSATION);
+    // WHY: PowerShell on Linux and macOS reads a backslash in a path as a separator, so such a root gets no PowerShell line.
+    if (powershell === null) continue;
+    const line = powershell.replace(/; agy --conversation .*$/, '; (Get-Location).ProviderPath');
     const shell = spawnSync('pwsh', ['-NoProfile', '-Command', line], { encoding: 'utf8' });
     assert.equal(shell.stdout.trim(), root, name);
   }
