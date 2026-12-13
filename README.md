@@ -367,6 +367,7 @@ Each entry states the limitation, its impact, how it shows and when it gets reas
 - **Process-group reuse.** When a recorded agy tool group dies, an unrelated program reuses its id and that new group loses its leader, the cleanup can signal the unrelated group. The plugin checks the process identity before every other signal. Reassess on a report.
 - **Cancel during agy's startup.** A cancel during agy's startup can end labelled `network_error` or `auth_required` when agy printed startup evidence first. A cancel during a hung permissions probe takes effect when the probe bound ends, after about 33 s. The run stops in both cases. Reassess with the live-contract suite.
 - **Anchoring of `/path` rules.** The plugin anchors `/path` Edit rules of project and local settings at the repository root. Claude Code anchors them at the primary working folder of the session. Both folders are the same in a normal session. Reassess with the host-contract suite.
+- **Tool processes on a busy host.** The worker dates a tool step by the time it reads the step's event, and it allows 100 ms for the pipe. On a heavily loaded host the read can lag longer, so a tool process that starts at once counts as early. Impact: a command that stays silent past the quiet threshold does not hold the run, which then ends `stalled`. Shows as: a stall stop of a silent long command on a busy host. Reassess on a report.
 
 ### Cases that the suite does not cover yet
 
@@ -391,6 +392,7 @@ Each entry states the limitation, its impact, how it shows and when it gets reas
 - `claude plugin validate --strict plugins/agy` checks the plugin, and `claude plugin validate --strict .` checks the marketplace.
 - The tests never start a real agy. `tests/agy-guard.mjs` points `AGYCC_AGY_PATH` at the fake agy in `tests/fake-agy/` for every test process.
 - CI runs the suite on Linux with Node.js 22 and 24, and in an Alpine Linux (musl) container with Node.js 22. macOS runs the same suite locally.
+- Some supervision tests measure real process timing, so they can fail on a heavily loaded host. Run such a test file alone to check it.
 - The plugin has no runtime dependencies.
 
 ## License
