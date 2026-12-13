@@ -40,6 +40,8 @@ test('IT3 check Cancel on POSIX (stop part): SIGINT first, containment ends the 
   const runtime = bRuntime(t, { fixture: '1.5.20/cancel-sp09a', mode: null, shorter: FAST });
   const { dir } = launchReview(runtime);
   await toolRunning(dir);
+  // WHY: the fake agy appends its call record only after spawn() returns, which can follow the census that saw the process.
+  assert.ok(await waitFor(() => callsOf(runtime).some((call) => call.kind === 'survivor'), 5000), 'the fake recorded the survivor call');
   const survivor = callsOf(runtime).find((call) => call.kind === 'survivor').pid;
   const requested = Date.now();
   requestCancel(dir);

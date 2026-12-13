@@ -151,6 +151,8 @@ test('T3: a cancel during an open run_command step of a write task ends cancelle
   const runtime = bRuntime(t, { fixture: '1.5.20/D-t3-cancel-write', mode: null, shorter: FAST });
   const { jobId, dir } = startTask(runtime, 'fix it');
   await toolRunning(dir);
+  // WHY: the fake agy appends its call record only after spawn() returns, which can follow the census that saw the process.
+  assert.ok(await waitFor(() => callsOf(runtime).some((call) => call.kind === 'survivor'), 5000), 'the fake recorded the survivor call');
   const survivor = callsOf(runtime).find((call) => call.kind === 'survivor').pid;
   const requested = Date.now();
   assert.equal(cancel(runtime, jobId).ok, true);

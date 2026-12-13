@@ -192,6 +192,8 @@ test('IT3 check Reaping without SessionEnd: status writes reap.json and the reap
   await toolRunning(dir);
   const { workerPid } = readJson(join(dir, 'launch.json'));
   const agyPid = readJson(join(dir, 'state.json')).agy.pid;
+  // WHY: the fake agy appends its call record only after spawn() returns, which can follow the census that saw the process.
+  assert.ok(await waitFor(() => callsOf(runtime).some((call) => call.kind === 'child'), 5000), 'the fake recorded the child call');
   const tool = callsOf(runtime).find((call) => call.kind === 'child').pid;
   process.kill(workerPid, 'SIGKILL');
   assert.ok(await waitFor(() => !alive(workerPid), 3000));
@@ -275,6 +277,8 @@ test('IT3 check SessionStart reaper: a dead-worker entry starts the reaper, whic
   const { dir, jobId } = launchReview(runtime);
   await toolRunning(dir);
   const agyPid = readJson(join(dir, 'state.json')).agy.pid;
+  // WHY: the fake agy appends its call record only after spawn() returns, which can follow the census that saw the process.
+  assert.ok(await waitFor(() => callsOf(runtime).some((call) => call.kind === 'child'), 5000), 'the fake recorded the child call');
   const tool = callsOf(runtime).find((call) => call.kind === 'child').pid;
   process.kill(readJson(join(dir, 'launch.json')).workerPid, 'SIGKILL');
   const started = Date.now();
