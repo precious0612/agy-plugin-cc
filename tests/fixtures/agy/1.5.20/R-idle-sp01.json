@@ -1,0 +1,42 @@
+{
+ "name": "R-idle-sp01",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "SP-01",
+  "agy": "1.5.20",
+  "notes": "An idle run: agy writes init, reads the user event and stays quiet without a step until a signal; SIGINT ends it with ERROR and interrupted."
+ },
+ "mode": "idle",
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "read_file",
+     "view_file",
+     "run_command",
+     "write_file"
+    ],
+    "permission_mode": "request-review"
+   }
+  }
+ ],
+ "interrupt": {
+  "result": {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "status": "ERROR",
+    "response": "",
+    "error": "interrupted",
+    "finished_reason": "interrupted",
+    "duration_seconds": 1.0,
+    "num_turns": 1
+   }
+  },
+  "stderr": "error: interrupted\n",
+  "exit": 1
+ }
+}

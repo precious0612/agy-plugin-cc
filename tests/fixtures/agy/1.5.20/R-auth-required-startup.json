@@ -1,0 +1,13 @@
+{
+ "name": "R-auth-required-startup",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT5 startup classes, SP-01",
+  "agy": "1.5.20",
+  "notes": "agy exits 1 before init with the sign-in text on stderr, so no prompt goes out and no plugin stop happens."
+ },
+ "mode": "startup",
+ "stream": [],
+ "stderr": "Error: authentication required\n",
+ "exit": 1
+}

@@ -1,0 +1,141 @@
+{
+ "name": "B-silent-tool",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT3 section 6 supervision checks",
+  "agy": "1.5.25",
+  "notes": "An open run_command step keeps a live tool process in its own group and sends no event for a long silence; then the step ends and the review completes."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "read_file",
+     "run_command",
+     "invoke_subagent",
+     "view_file"
+    ],
+    "permission_mode": "request-review"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 0,
+    "state": "DONE",
+    "step_type": "user_input"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "DONE",
+    "step_type": "agent_response"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 2,
+    "state": "ACTIVE",
+    "step_type": "tool",
+    "tool_name": "run_command",
+    "tool_info": {
+     "name": "run_command",
+     "parameters": {
+      "CommandLine": "sleep 600",
+      "Cwd": "${CWD}",
+      "WaitMsBeforeAsync": 10000
+     }
+    }
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 2,
+    "state": "DONE",
+    "step_type": "tool",
+    "tool_name": "run_command",
+    "tool_info": {
+     "name": "run_command",
+     "parameters": {
+      "CommandLine": "sleep 600",
+      "Cwd": "${CWD}",
+      "WaitMsBeforeAsync": 10000
+     }
+    }
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 3,
+    "state": "DONE",
+    "step_type": "finish"
+   }
+  },
+  {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "status": "SUCCESS",
+    "response": "{\"verdict\": \"approve\", \"summary\": \"The change keeps the behaviour of sumTo.\", \"findings\": [], \"next_steps\": []}",
+    "structured_output": {
+     "verdict": "approve",
+     "summary": "The change keeps the behaviour of sumTo.",
+     "findings": [],
+     "next_steps": []
+    },
+    "json_schema": "${JSON_SCHEMA}",
+    "duration_seconds": 1.0,
+    "num_turns": 1
+   }
+  }
+ ],
+ "script": [
+  {
+   "emit": 0
+  },
+  {
+   "stdin": true
+  },
+  {
+   "emit": [
+    1,
+    4
+   ]
+  },
+  {
+   "spawn": {
+    "name": "silent-tool",
+    "group": "own",
+    "ms": 60000
+   }
+  },
+  {
+   "sleep": 3000
+  },
+  {
+   "kill": "silent-tool"
+  },
+  {
+   "emit": [
+    4,
+    7
+   ]
+  },
+  {
+   "exit": 0
+  }
+ ]
+}

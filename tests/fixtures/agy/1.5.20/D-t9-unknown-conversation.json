@@ -1,0 +1,12 @@
+{
+  "name": "D-t9-unknown-conversation",
+  "provenance": {
+    "kind": "synthetic",
+    "source": "HL-42",
+    "agy": "1.5.20",
+    "notes": "A follow-up names an unknown conversation id: agy exits non-zero before init. The stderr text is synthetic; no recording shows it."
+  },
+  "stream": [],
+  "exit": 1,
+  "stderr": "Error: conversation ${CONVERSATION_ID} not found\n"
+}

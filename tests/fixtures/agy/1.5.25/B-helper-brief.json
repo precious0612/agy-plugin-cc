@@ -1,0 +1,93 @@
+{
+ "name": "B-helper-brief",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT3 section 6 supervision checks",
+  "agy": "1.5.25",
+  "notes": "A completed review leaves a helper in agy's group that exits on its own within the containment wait."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "read_file",
+     "run_command",
+     "invoke_subagent",
+     "view_file"
+    ],
+    "permission_mode": "request-review"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 0,
+    "state": "DONE",
+    "step_type": "user_input"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "DONE",
+    "step_type": "agent_response"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 2,
+    "state": "DONE",
+    "step_type": "finish"
+   }
+  },
+  {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "status": "SUCCESS",
+    "response": "{\"verdict\": \"approve\", \"summary\": \"The change keeps the behaviour of sumTo.\", \"findings\": [], \"next_steps\": []}",
+    "structured_output": {
+     "verdict": "approve",
+     "summary": "The change keeps the behaviour of sumTo.",
+     "findings": [],
+     "next_steps": []
+    },
+    "json_schema": "${JSON_SCHEMA}",
+    "duration_seconds": 1.0,
+    "num_turns": 1
+   }
+  }
+ ],
+ "script": [
+  {
+   "emit": 0
+  },
+  {
+   "stdin": true
+  },
+  {
+   "emit": [
+    1,
+    5
+   ]
+  },
+  {
+   "spawn": {
+    "name": "helper",
+    "group": "agy",
+    "ms": 1200
+   }
+  },
+  {
+   "exit": 0
+  }
+ ]
+}

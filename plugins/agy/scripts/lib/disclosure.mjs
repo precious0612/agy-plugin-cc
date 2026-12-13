@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Holds the versioned disclosure catalogue and renders its texts and the README section, without effects. */
+
+import { renderPrompt } from './prompts.mjs';
+
+/**
+ * The kind of a catalogue text, which decides where the text appears.
+ *
+ * @typedef {'egress' | 'readme' | 'first-run' | 'gate' | 'transfer'} DisclosureKind
+ */
+
+/**
+ * One versioned text of the disclosure catalogue.
+ *
+ * Ids are `first-run`, `gate`, `transfer`, `egress.<job class>` and `readme.<item>`. The job
+ * classes of the egress rows are `review`, `rescue`, `gate`, `seed`, `probe`, `setup-probes` and
+ * `cleanup`.
+ *
+ * @typedef {object} DisclosureEntry
+ * @property {string} id - The stable id of the text.
+ * @property {DisclosureKind} kind - Where the text appears: an egress row, a README item, the first-run notice, the gate disclosure or the transfer disclosure.
+ * @property {string} template - The text before the renderer fills any parameter, with `{{NAME}}` placeholders.
+ * @property {string[]} params - The placeholder names that the template uses.
+ * @property {string} version - The first 16 hex characters of the sha256 of the template, stored as a constant.
+ * @property {string | null} consentPoint - The consent point of an egress row, or null for every other kind.
+ */
+
+const PLACEHOLDER = /\{\{([A-Z][A-Z0-9_]*)\}\}/g;
+
+const lines = (...parts) => parts.join('\n');
+
+const FIRST_RUN = lines(
+  'agy plugin: every job sends code and text to the Google Antigravity service.',
+  'Reviews send the diff and the files that agy reads. Rescue sends your task and what agy reads and runs.',
+  "The review gate is off until you turn it on. Then it sends Claude's edits and a masked copy of Claude's last message.",
+  'Transfer sends a masked copy of this Claude session after you read the preview and confirm.',
+  'Runs load your Antigravity configuration and every customization of the repository. Repository hooks run with your rights.',
+  'Google stores these as Antigravity Interactions under its terms, which state no retention period.',
+  'agy keeps each conversation on this machine. /agy:setup --enable-conversation-cleanup removes review and gate conversations after each job.',
+  'The plugin sends no telemetry of its own. The README section "What leaves your machine" lists every disclosure.',
+);
+
+const GATE = lines(
+  'Review gate on for {{WORKSPACE_ROOT}}. Failure policy: {{POLICY}}.',
+  'At each Stop with new edits, agy reviews them from the Stop hook, outside the Claude Code sandbox, with your full user access.',
+  'The review runs in this repository and loads every repository customization, so its hooks and MCP server commands run with your rights.',
+  "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google.",
+  "Each review leaves a conversation in agy's history.",
+  'Each review costs one permissions probe and one agy turn, and Claude waits up to 12 minutes at Stop.',
+  'Run /agy:setup --disable-review-gate to turn the gate off.',
+);
+
+const TRANSFER = lines(
+  'After the confirm, agy sends the pending handoff file to the Google Antigravity service as an Antigravity Interaction.',
+  'The file holds masked user and assistant text of this session, tool names and paths. Redaction can miss secrets.',
+  'The seed runs in this repository and loads every repository customization. Repository hooks and MCP server commands run with your rights.',
+  'The seed profile denies every permission action that agy documents. A step of an unmapped tool fails the seed only after it ran.',
+  'Google stores Interactions under its terms, which state no retention period. The README section "What leaves your machine" names their use.',
+  'agy keeps the seeded conversation on this machine, and the opt-in cleanup never removes it.',
+  'Your answer is a policy gate, not a security boundary. Inside this turn, the command\'s rule lets Claude run the confirm line without it.',
+);
+
+// INVARIANT: the cells follow the README table columns: job class, plugin input, agy additions, consent point, what stays local.
+const EGRESS_ROWS = Object.freeze([
+  [
+    'review',
+    'review, adversarial review',
+    'The rubric and the git context of the target: inline up to 2 files and 256 KiB, else as context files. Untracked text files up to 24 KiB. The focus text of an adversarial review. The patches go unmasked.',
+    "Repository files that agy reads, ignored files included; your and the repository's rules, skills and MCP tool lists.",
+    'your `/agy:review` or `/agy:adversarial-review`',
+    'The agy conversation; the job folder within the retention bounds.',
+  ],
+  [
+    'rescue',
+    'rescue',
+    'The task text, or the fixed follow-up text.',
+    'As for a review, plus command output, web content and MCP calls under your allow rules, and subagent work.',
+    'your `/agy:rescue` and its launch ticket',
+    'The agy conversation, a resume target; the edits in the worktree; the job folder.',
+  ],
+  [
+    'gate',
+    'gate run',
+    "The gate prompt, the window patches unmasked, Claude's last message masked and cut to 16 KiB, and the earlier findings.",
+    "Repository files that agy reads; your and the repository's customizations.",
+    '`/agy:setup --enable-review-gate`, bound to the version of the gate disclosure',
+    'One agy conversation per reviewed Stop; the job folder for 7 days, without the message and the prompt.',
+  ],
+  [
+    'seed',
+    'transfer seed',
+    'The pending handoff file: masked user and assistant text, tool names and paths.',
+    "Your and the repository's customizations. The profile denies every permission action of agy. A step of an unmapped tool fails the seed only after it ran.",
+    'the confirm of a transfer preview',
+    'The seeded agy conversation, a resume target; the ledger record.',
+  ],
+  [
+    'probe',
+    'permissions probe of each review, gate and seed job',
+    'The `/permissions` literal and no repository content.',
+    'The sign-in and configuration calls of an agy start.',
+    'the consent point of its job',
+    'The masked probe log.',
+  ],
+  [
+    'setup-probes',
+    'setup probes',
+    '`agy models`, and `agy usage --json` on request, without a model turn.',
+    'The sign-in, the model list and the quota view.',
+    'your `/agy:setup`',
+    'The installation cache.',
+  ],
+  [
+    'cleanup',
+    'conversation cleanup',
+    'Conversation ids for a local deletion.',
+    'Unknown: whether `agy conversations clean` contacts the service is undocumented.',
+    '`/agy:setup --enable-conversation-cleanup`',
+    'The artifact files of each conversation, such as plans and walkthroughs.',
+  ],
+]);
+
+const README_ITEMS = Object.freeze([
+  [
+    'terms',
+    'agy sends its turns to the Google Antigravity service, where they become Antigravity Interactions. Google records and stores user data, interaction data, related metadata and feedback as Interactions while the service runs. Google may use Interactions to improve its products and machine-learning technologies, and its employees and contractors may review them. The terms ask users not to submit confidential data. With Telemetry off, Google still uses the data to provide the service, to process feedback and to keep Antigravity safe. A third-party model applies the terms of that model. The terms state no retention period; you request deletion of Interactions by e-mail to Antigravity support. Google\'s general policy names about 2 months for a deletion and up to 6 months in backups; whether it covers Interactions is an interpretation. The enterprise tier falls under the Google Cloud Terms of Service, which state that Google trains no model on the prompts, code and transcripts of that tier; the statement covers the Antigravity enterprise tier, not the CLI alone. That everything in the model context reaches the service is an interpretation of the terms.',
+  ],
+  [
+    'inherited-customizations',
+    'Every run inherits your rules, skills, plugins, hooks and MCP servers. Your hooks fire from the first user event on.',
+  ],
+  [
+    'repository-customizations',
+    'Reviews, gate runs and transfer seeds load every repository customization. Repository hooks, repository MCP server commands and the hooks and MCP servers of repository plugins run with your rights.',
+  ],
+  ['hook-input', 'Whether a repository hook receives the prompt or the handoff text is undocumented.'],
+  [
+    'review-reads',
+    'Reviews and gate runs can read every repository file, ignored files included. A committed link can lead a review outside the repository, and the plugin fails the review only after agy read the file.',
+  ],
+  ['state-root-in-workspace', 'A workspace that contains the plugin state folder exposes it to reviews. Setup refuses the gate there.'],
+  [
+    'sandbox',
+    'Calls inside the Claude Code sandbox stop and run outside after Claude\'s retry, with your full user access. The optional exclusion entry runs excluded calls outside the sandbox. A user exclusion entry for a plugin folder in a sandbox-writable folder runs a companion that sandboxed commands can rewrite outside the sandbox. The check for such folders misses folders added with `--add-dir` and the temporary folder of the sandbox.',
+  ],
+  ['rescue-residuals', 'The accepted rescue residuals cross the sandbox on a retry or with the exclusion entry.'],
+  [
+    'transfer-consent',
+    'The transfer consent is a policy gate, not a security boundary. Inside the transfer turn, Claude can run the confirm line without asking.',
+  ],
+  ['gate-placement', 'Gate runs start from the Stop hook outside the Claude Code sandbox.'],
+  [
+    'unreadable-settings',
+    'A settings rule in a source that the plugin cannot read can grant writes to the plugin data folder unseen. So can a folder added with `--add-dir` or `/add-dir`.',
+  ],
+  [
+    'environment',
+    'agy and its MCP servers, hooks and tool commands receive the full environment. Over SSH, agy receives SSH_TTY and the other SSH variables, with an unverified effect on sign-in.',
+  ],
+  [
+    'terminal-sandbox',
+    'The rescue option `--terminal-sandbox` runs commands in the terminal sandbox of agy. There a tool under your home folder can fail, network access is denied and git cannot write its index, while commands can write the temporary folder.',
+  ],
+  ['untracked-race', 'The inline read of untracked files keeps a race window: a file can change between the check and the read.'],
+  [
+    'billing',
+    'Each job reports its billing route and its token usage. Under AI credits the payment source can stay unknown. Each gate run costs one permissions probe and one agy turn.',
+  ],
+  ['node', 'A Node.js line past its end of life gets no fixes. A Node.js older than 12.17 cannot parse the entry guard.'],
+  ['agy-settings-writes', "Every agy start, probes included, can rewrite the key order of agy's settings file and write caches under `~/.gemini`."],
+  ['namespace', 'Community plugins in `plugins/agy/` folders can use the same `/agy:` namespace.'],
+  [
+    'newest-conversations',
+    'Plugin runs become the newest conversations of the repository folder. `agy --continue` there can resume a plugin conversation. The opt-in cleanup removes only review and gate conversations.',
+  ],
+  [
+    'gate-window',
+    'The gate reviews the edits since its last accepted decision per session. Older hunks of a changed file, your edits between turns and edits of other sessions in the worktree can enter the window. Files that repository hooks write during plugin jobs enter it with a flag. A gated Stop without a turn mark reviews every uncommitted change: the first one, a fork, an unread start, a cleared session without a link or without a predecessor mark, a resumed or compacted session without a mark and a session that ran before another session enabled the gate. Unreviewed edits survive /clear through the link of the two sessions.',
+  ],
+  [
+    'gate-continuation',
+    'After a block, the gate lets Claude stop at the continuation and reviews the edit and its fix at the next gated Stop. Another plugin\'s Stop hook blocks independently.',
+  ],
+  ['gate-clear', 'A /clear restarts the block budget and the breaker of the gate, because both count per session.'],
+  ['gate-suspension', 'A profile breach suspends the gate of the workspace until setup enables it again.'],
+  ['unmasked-patches', 'Reviews and gate runs send their patches as they are, so secret-like values in them stay unmasked.'],
+  [
+    'gate-message',
+    "The gate sends Claude's last message, which can quote files from outside the repository. Redaction masks only secret-like values in it.",
+  ],
+  [
+    'import',
+    "An import of this plugin into Antigravity runs its hooks there with an unverified behaviour, the JSON answer included. When the import keeps the hook arguments and substitutes the plugin folder, each hook entry answers with `{}`. Otherwise each hook is expected to fail without printing JSON.",
+  ],
+  [
+    'transcript-read',
+    'Transfer reads the Claude Code transcript of the session, outside the repository, as its consented source. The handoff can quote files from outside the repository, and redaction masks only secret-like values in it.',
+  ],
+  ['handoff-render', 'Transfer renders a handoff. It is no native import, and the original turns are not visible agy turns.'],
+  ['redaction', 'Redaction can miss secrets. The preview shows the counts, and the pending handoff file shows every byte.'],
+  [
+    'handoff-lag',
+    'The handoff can miss the newest turns, because Claude Code writes the transcript asynchronously. Two concurrent resumes of one session can lose messages.',
+  ],
+  ['seed-resume-settings', 'The seeded conversation runs under your own agy settings and modes when you resume it.'],
+  [
+    'seed-profile',
+    'The seed profile denies every permission action that agy documents. A step of a tool outside those actions fails the seed only after it ran.',
+  ],
+  [
+    'agy-retention',
+    'agy keeps every saved conversation since version 1.5.15, without a documented local retention, and its log files have no documented retention.',
+  ],
+  [
+    'cleanup-limits',
+    'The opt-in cleanup keeps artifact files and skips conversations that another process has open. Whether it removes the transcript logs is undocumented.',
+  ],
+  ['cleanup-scope', 'The opt-in cleanup removes review and gate conversations. Rescue and seed conversations stay, because users resume them.'],
+  [
+    'second-driver',
+    "Your own agy session can drive a conversation that a plugin job drives. agy then shows only a non-blocking advisory. The plugin's resume lines invite such a session.",
+  ],
+  [
+    'dead-worker-survivor',
+    'After a worker dies, a surviving agy process of a write task keeps only the conversation lease. A new write task can then run beside it, and the survivor runs outside the run budget.',
+  ],
+  ['forged-link', 'A writer with your rights can forge a /clear link record, which widens the job filter of one session.'],
+  [
+    'multi-session-host',
+    'A host that runs several sessions in one process can link the wrong session after a lost end half. A cancel without an id can then reach a job of that session.',
+  ],
+  [
+    'clear-without-link',
+    "A /clear without a link shows the earlier session's active jobs in the other-session line. Its finished jobs show only as a count with the 3 newest ids.",
+  ],
+  ['version-manager-shim', 'A version-manager shim that runs node as its child can leave every /clear without a link.'],
+  ['fork-lineage', 'A fork starts without a lineage, so the jobs of its parent session need explicit ids.'],
+  [
+    'retention',
+    'The plugin keeps the newest 50 job folders per workspace for at most 30 days and the newest 20 gate job folders for at most 7 days, and all finished job folders within 512 MiB. Pending transfer files last 30 minutes, consent records 30 days and ledger records the newest two per session and workspace for at most 90 days. Gate and seed job folders drop their copies of sent text when the job ends. Review and rescue job folders keep the sent text until retention removes the folder. Raw agy logs become bounded, masked copies.',
+  ],
+  ['telemetry', "The plugin sends no telemetry of its own. agy's Telemetry setting governs agy, and the plugin never changes it."],
+  [
+    'legal',
+    'Google is a trademark of Google LLC, and Google Antigravity is a Google product. This plugin is an independent project and is not endorsed by, sponsored by, or affiliated with Google.',
+  ],
+]);
+
+const README_INTRO = lines(
+  'Every job sends its input to the Google Antigravity service through agy. The plugin itself opens no network connection: every byte that leaves goes through agy, or through a tool, hook or MCP server that agy starts.',
+);
+
+// INVARIANT: each stored version equals the first 16 hex characters of the sha256 of its template; a test recomputes every one.
+const VERSIONS = Object.freeze({
+  'first-run': '35bc0a1d07586b84',
+  gate: '7f366cc179ae56e4',
+  transfer: '3ec4eca06fcdc8ee',
+  'egress.review': '0575c25f83899a01',
+  'egress.rescue': '75df58a918a8ee8d',
+  'egress.gate': '41a6f0aba86bade6',
+  'egress.seed': '3e3cada7316e8196',
+  'egress.probe': '8550700021666aab',
+  'egress.setup-probes': 'a3074326e8775fa7',
+  'egress.cleanup': '075210f99684fd29',
+  'readme.intro': '506eeab18f625b69',
+  'readme.terms': '14a1bcc3d9bdedd4',
+  'readme.inherited-customizations': '102044b555e4022e',
+  'readme.repository-customizations': '60e1d255bbe883ee',
+  'readme.hook-input': '6607492b94ceec55',
+  'readme.review-reads': '97aa7acc8d70181f',
+  'readme.state-root-in-workspace': 'f3e3162936600afe',
+  'readme.sandbox': '28b7fd330705b4ee',
+  'readme.rescue-residuals': '9694cadce420a891',
+  'readme.transfer-consent': 'ac66b27919a07f5c',
+  'readme.gate-placement': 'a0794858815498eb',
+  'readme.unreadable-settings': '3cafd55d1046c6ec',
+  'readme.environment': 'f3dd78873f3c86ca',
+  'readme.terminal-sandbox': '3307c34dfe511333',
+  'readme.untracked-race': '26f8738f3e0c7140',
+  'readme.billing': '34e5f48a370f5aed',
+  'readme.node': 'f0c8976aede72aa4',
+  'readme.agy-settings-writes': '00fb26e52bcc2343',
+  'readme.namespace': 'a17d362a16a053f7',
+  'readme.newest-conversations': 'c53ff249c3d74572',
+  'readme.gate-window': '9722a7d3cd85d5a5',
+  'readme.gate-continuation': '7d01358ea371c5b1',
+  'readme.gate-clear': 'f9dc33b7d1ddad88',
+  'readme.gate-suspension': 'ea2e6feee3a622b9',
+  'readme.unmasked-patches': '30c95fec55d7f702',
+  'readme.gate-message': '787fbc6b78d80b08',
+  'readme.import': '08b63949b3774a4a',
+  'readme.transcript-read': '2aa980131c46e844',
+  'readme.handoff-render': 'a4b1ece98bbd0e79',
+  'readme.redaction': '9c877d71227bb4f9',
+  'readme.handoff-lag': 'f1beaa06a0a3d42c',
+  'readme.seed-resume-settings': '705a6c1dca39fea3',
+  'readme.seed-profile': '1efff95d3d4d2320',
+  'readme.agy-retention': '74d6c96d33dff548',
+  'readme.cleanup-limits': '0fc63ca9baadbd3b',
+  'readme.cleanup-scope': '70611c257cd68b07',
+  'readme.second-driver': '8dc9f777bcd535fa',
+  'readme.dead-worker-survivor': 'e1d1e9fe3909d2db',
+  'readme.forged-link': 'ab1d4e44b6bd73b4',
+  'readme.multi-session-host': 'd83de87974dffab6',
+  'readme.clear-without-link': '6bb3005352b6f2b3',
+  'readme.version-manager-shim': 'de508278596bfbac',
+  'readme.fork-lineage': '19c15b5dedfe9a50',
+  'readme.retention': '31fe1f1c6f8a1854',
+  'readme.telemetry': '66b92c3c8fdd10db',
+  'readme.legal': '0e7cd333b6def148',
+});
+
+// INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
+const CATALOGUE_VERSION = '0419b991b8e2de33';
+
+const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
+
+const egressTemplate = (cells) => `| ${cells.join(' | ')} |`;
+
+const entryOf = (id, kind, template, consentPoint = null) =>
+  Object.freeze({ id, kind, template, params: paramsOf(template), version: VERSIONS[id] ?? '', consentPoint });
+
+const ENTRIES = Object.freeze([
+  entryOf('first-run', 'first-run', FIRST_RUN),
+  entryOf('gate', 'gate', GATE),
+  entryOf('transfer', 'transfer', TRANSFER),
+  ...EGRESS_ROWS.map(([jobClass, ...cells]) => entryOf(`egress.${jobClass}`, 'egress', egressTemplate(cells), cells[3])),
+  entryOf('readme.intro', 'readme', README_INTRO),
+  ...README_ITEMS.map(([item, template]) => entryOf(`readme.${item}`, 'readme', template)),
+]);
+
+const BY_ID = new Map(ENTRIES.map((entry) => [entry.id, entry]));
+
+const entryFor = (id) => {
+  const entry = BY_ID.get(id);
+  if (!entry) throw new Error(`The disclosure catalogue has no text ${id}.`);
+  return entry;
+};
+
+/**
+ * Lists every entry of the catalogue in its fixed order, so a test can recompute each stored version from its template.
+ *
+ * @returns {readonly DisclosureEntry[]} The entries.
+ */
+export const entries = () => ENTRIES;
+
+/**
+ * Renders one catalogue text with its parameters filled.
+ *
+ * @param {string} id - The id of the entry.
+ * @param {Record<string, string>} [params] - The value of each placeholder that the template names; other keys are ignored.
+ * @returns {string} The rendered text, ending with a line break.
+ * @throws {Error} When the id is unknown or a placeholder of the template has no value.
+ */
+export const text = (id, params = {}) => `${renderPrompt(entryFor(id).template, params)}\n`;
+
+/**
+ * Returns the stored version of one catalogue text.
+ *
+ * `gate.json` stores the version of the gate disclosure and the pending record stores the version
+ * of the transfer disclosure, so a changed text voids the consent that rests on it.
+ *
+ * @param {string} id - The id of the entry.
+ * @returns {string} The 16 hex characters of the version.
+ * @throws {Error} When the id is unknown.
+ */
+export const version = (id) => entryFor(id).version;
+
+/**
+ * Returns the catalogue version: the hash over every text version, stored as a constant.
+ *
+ * The first-run marker carries it in its name, so a changed catalogue shows the notice once more.
+ *
+ * @returns {string} The 16 hex characters of the catalogue version.
+ */
+export const catalogueVersion = () => CATALOGUE_VERSION;
+
+const EGRESS_HEADER = [
+  '| Job class | The plugin puts into the run | agy can add during the run | Consent point | Stays on this machine |',
+  '| --- | --- | --- | --- | --- |',
+];
+
+/**
+ * Renders the README section "What leaves your machine" from the egress rows and the README items.
+ *
+ * A test compares the README with this rendering, so the README cannot drift from the code. The
+ * legal line renders last, after the items.
+ *
+ * @returns {string} The section in Markdown, ending with a line break.
+ */
+export const readmeSection = () => {
+  const ofKind = (kind) => ENTRIES.filter((entry) => entry.kind === kind);
+  const items = ofKind('readme').filter((entry) => entry.id !== 'readme.intro' && entry.id !== 'readme.legal');
+  return `${[
+    '## What leaves your machine',
+    '',
+    entryFor('readme.intro').template,
+    '',
+    ...EGRESS_HEADER,
+    ...ofKind('egress').map((entry) => entry.template),
+    '',
+    ...items.map((entry) => `- ${entry.template}`),
+    '',
+    `Catalogue version: ${CATALOGUE_VERSION}.`,
+    '',
+    entryFor('readme.legal').template,
+  ].join('\n')}\n`;
+};

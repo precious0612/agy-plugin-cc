@@ -1,0 +1,13 @@
+{
+  "name": "R-startup-crash",
+  "provenance": {
+    "kind": "synthetic",
+    "source": "SP-01",
+    "agy": "1.5.20",
+    "notes": "A crash before init without a startup signature: exit 1 and an unknown stderr line."
+  },
+  "exit": 1,
+  "stderr": "panic: runtime error\n",
+  "mode": "startup",
+  "stream": []
+}

@@ -1,0 +1,80 @@
+{
+ "name": "E-gate-hang",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT6 gate checks: waiter watch and deadline",
+  "agy": "1.5.25",
+  "notes": "A gate run that reads one file and then waits without an event until a signal; it answers SIGINT with an interrupted result."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "finish",
+     "grep_search",
+     "list_dir",
+     "read_file",
+     "view_file"
+    ],
+    "permission_mode": "request-review"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 0,
+    "state": "DONE",
+    "step_type": "user_input"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "ACTIVE",
+    "step_type": "agent_response",
+    "text_delta": "Reading the window."
+   }
+  },
+  {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "status": "ERROR",
+    "response": "",
+    "error": "interrupted",
+    "finished_reason": "interrupted",
+    "duration_seconds": 1.0,
+    "num_turns": 1
+   }
+  }
+ ],
+ "script": [
+  {
+   "emit": 0
+  },
+  {
+   "stdin": true
+  },
+  {
+   "emit": [
+    1,
+    3
+   ]
+  },
+  {
+   "hang": {
+    "onSignal": {
+     "emit": 3,
+     "stderr": "error: interrupted\n",
+     "exit": 1
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,21 @@
+{
+  "name": "precious0612-agy",
+  "owner": {
+    "name": "precious0612"
+  },
+  "metadata": {
+    "description": "agy plugins to use in Claude Code for delegation and code review.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "agy",
+      "description": "Get code reviews and hand off coding tasks to a second agent from your session; works with the Google Antigravity CLI.",
+      "version": "0.1.0",
+      "author": {
+        "name": "precious0612"
+      },
+      "source": "./plugins/agy"
+    }
+  ]
+}

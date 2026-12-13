@@ -1,0 +1,49 @@
+{
+ "name": "permissions-sp06b",
+ "provenance": {
+  "kind": "recorded",
+  "source": "SP-06B design run 11",
+  "agy": "1.5.25",
+  "notes": "Prompt-free /permissions JSON envelope; the fake fills the global list from its --settings overlay. Normalized: working folder, conversation id and schema echo are placeholders; streamed text is re-chunked."
+ },
+ "stream": [],
+ "exit": 0,
+ "stderr": "",
+ "envelope": {
+  "conversation_id": "",
+  "status": "SUCCESS",
+  "response": "global\tdeny\twrite_file(*)\nglobal\tdeny\tcommand(*)\nglobal\tdeny\tmcp(*)\nglobal\tdeny\texecute_url(*)\nglobal\tdeny\tread_url(*)\n",
+  "duration_seconds": 0,
+  "num_turns": 0,
+  "usage": {
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "thinking_tokens": 0,
+   "cache_read_tokens": 0,
+   "total_tokens": 0
+  },
+  "command": {
+   "name": "permissions",
+   "data": {
+    "permissions": [
+     {
+      "scope": "project"
+     },
+     {
+      "scope": "shared"
+     },
+     {
+      "scope": "global",
+      "deny": [
+       "write_file(*)",
+       "command(*)",
+       "mcp(*)",
+       "execute_url(*)",
+       "read_url(*)"
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

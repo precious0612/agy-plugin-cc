@@ -1,0 +1,115 @@
+{
+ "name": "E-gate-block",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "gate verdict forms of the design, LC-16 records the live forms",
+  "agy": "1.5.25",
+  "notes": "Structured BLOCK that names a window path."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "finish",
+     "grep_search",
+     "list_dir",
+     "read_file",
+     "view_file"
+    ],
+    "permission_mode": "request-review",
+    "json_schema": "${JSON_SCHEMA}"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 0,
+    "state": "DONE",
+    "step_type": "user_input"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "ACTIVE",
+    "step_type": "tool",
+    "tool_name": "read_file",
+    "tool_info": {
+     "name": "read_file",
+     "parameters": {
+      "Path": "${CWD}/src/calc.js"
+     }
+    }
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "DONE",
+    "step_type": "tool",
+    "tool_name": "read_file",
+    "tool_info": {
+     "name": "read_file",
+     "parameters": {
+      "Path": "${CWD}/src/calc.js"
+     },
+     "output": "9 lines"
+    }
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 2,
+    "state": "DONE",
+    "step_type": "agent_response",
+    "text_delta": "{\"decision\": \"BLOCK\", \"reason\": \"The loop condition i < n omits n from the inclusive sum.\", \"paths\": [\"src/calc.js\"]}"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 3,
+    "state": "DONE",
+    "step_type": "finish"
+   }
+  },
+  {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "status": "SUCCESS",
+    "response": "{\"decision\": \"BLOCK\", \"reason\": \"The loop condition i < n omits n from the inclusive sum.\", \"paths\": [\"src/calc.js\"]}",
+    "duration_seconds": 12.5,
+    "num_turns": 1,
+    "usage": {
+     "input_tokens": 9000,
+     "output_tokens": 90,
+     "thinking_tokens": 40,
+     "cache_read_tokens": 0,
+     "total_tokens": 9130
+    },
+    "structured_output": {
+     "decision": "BLOCK",
+     "reason": "The loop condition i < n omits n from the inclusive sum.",
+     "paths": [
+      "src/calc.js"
+     ]
+    },
+    "json_schema": "${JSON_SCHEMA}"
+   }
+  }
+ ],
+ "exit": 0,
+ "stderr": ""
+}

@@ -1,0 +1,46 @@
+{
+ "name": "C-k6-mcp-start",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT4 K6 row and the IT5 startup stop after the prompt",
+  "agy": "1.5.25",
+  "notes": "A stdio MCP server process starts at init and lives on; after the user event no step follows, so the startup bound stops the run after the prompt. The B-script mode plays it."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "read_file",
+     "run_command"
+    ],
+    "permission_mode": "request-review"
+   }
+  }
+ ],
+ "script": [
+  {
+   "spawn": {
+    "name": "mcp-slow",
+    "group": "own",
+    "ms": 60000
+   }
+  },
+  {
+   "emit": 0
+  },
+  {
+   "stdin": true
+  },
+  {
+   "hang": {
+    "onSignal": {
+     "stderr": "error: interrupted\n",
+     "exit": 1
+    }
+   }
+  }
+ ]
+}

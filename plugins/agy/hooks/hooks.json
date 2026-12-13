@@ -1,0 +1,51 @@
+{
+  "$comment": "Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.",
+  "description": "Session records, the stable launcher and the opt-in stop-time review gate.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/session-lifecycle-hook.mjs",
+              "SessionStart"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/session-lifecycle-hook.mjs",
+              "SessionEnd"
+            ],
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/stop-review-gate-hook.mjs",
+              "Stop"
+            ],
+            "timeout": 900
+          }
+        ]
+      }
+    ]
+  }
+}

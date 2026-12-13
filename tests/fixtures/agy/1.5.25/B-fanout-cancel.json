@@ -1,0 +1,108 @@
+{
+ "name": "B-fanout-cancel",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT3 section 6 supervision checks",
+  "agy": "1.5.25",
+  "notes": "A fan-out step with an agy subagent stays open while a child process of the subagent runs in its own group, until SIGINT."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "read_file",
+     "run_command",
+     "invoke_subagent",
+     "view_file"
+    ],
+    "permission_mode": "request-review"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 0,
+    "state": "DONE",
+    "step_type": "user_input"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "DONE",
+    "step_type": "agent_response"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 2,
+    "state": "ACTIVE",
+    "step_type": "tool",
+    "tool_name": "invoke_subagent",
+    "tool_info": {
+     "name": "invoke_subagent",
+     "parameters": {}
+    },
+    "subagents": [
+     {
+      "type": "general",
+      "role": "worker",
+      "workspaces": [
+       "file://${CWD}"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "status": "ERROR",
+    "response": "",
+    "error": "interrupted",
+    "finished_reason": "interrupted",
+    "duration_seconds": 1.0,
+    "num_turns": 1
+   }
+  }
+ ],
+ "script": [
+  {
+   "emit": 0
+  },
+  {
+   "stdin": true
+  },
+  {
+   "emit": [
+    1,
+    4
+   ]
+  },
+  {
+   "spawn": {
+    "name": "subagent-child",
+    "group": "own",
+    "ms": 60000
+   }
+  },
+  {
+   "hang": {
+    "onSignal": {
+     "emit": 4,
+     "stderr": "error: interrupted\n",
+     "exit": 1
+    }
+   }
+  }
+ ]
+}

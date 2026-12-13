@@ -1,0 +1,23 @@
+{
+ "name": "B-startup-sign-in",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT3 section 6 supervision checks",
+  "agy": "1.5.25",
+  "notes": "agy writes a sign-in prompt on stderr and waits for input that never comes."
+ },
+ "stream": [],
+ "script": [
+  {
+   "stderr": "Open the following link to sign in, then enter the authorization code:\n"
+  },
+  {
+   "hang": {
+    "onSignal": {
+     "stderr": "error: interrupted\n",
+     "exit": 1
+    }
+   }
+  }
+ ]
+}

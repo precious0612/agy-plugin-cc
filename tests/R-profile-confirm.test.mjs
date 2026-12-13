@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Checks the read-only review profile: its overlay, its expectations, its request table and the confirmation of probe and init facts. */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { confirm, confirmProbe } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
+import { expectations, overlay, requestTable } from '../plugins/agy/scripts/lib/agy-profiles.mjs';
+
+const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'];
+const IDENTITY = { size: 10, mtimeMs: 1, dev: 2, ino: 3 };
+const CHECK = { profile: 'review-read-only', cwd: '/repo', schema: true };
+const runSpec = (overrides = {}) => ({ permissionProfile: 'review-read-only', cwd: '/repo', spawn: { agyPath: '/bin/agy', version: '1.5.25', identity: IDENTITY }, ...overrides });
+const init = (overrides = {}) => ({ kind: 'init', cwd: '/repo', permissionMode: 'request-review', model: 'm', agent: null, toolCount: 60, schemaAccepted: true, ...overrides });
+const probe = (overrides = {}) => ({ readable: true, rules: [], status: 'SUCCESS', numTurns: 0, conversationId: '', globalDeny: [...FIXED, 'read_file(/secret/*)'], expectedDeny: [...FIXED, 'read_file(/secret/*)'], exit: { code: 0, signal: null }, identity: IDENTITY, ...overrides });
+const facts = (verdict) => verdict.problems.map((entry) => entry.fact);
+
+test('IT2 check Run arguments: the overlay pins default mode, request-review, no outside access and the five rules plus the user deny rules', () => {
+  const settings = overlay('review-read-only', { deny: ['read_file(/secret/*)', 'command(*)'] });
+  assert.deepEqual(settings, {
+    agentMode: '',
+    toolPermission: 'request-review',
+    allowNonWorkspaceAccess: false,
+    permissions: { deny: [...FIXED, 'read_file(/secret/*)'] },
+  });
+  assert.equal(settings.permissions.allow, undefined);
+  assert.equal(requestTable('review-read-only').answers, false);
+  assert.ok(requestTable('review-read-only').rows.some((row) => row.request === 'wait_for_input' && row.handling === 'incomplete_run'));
+  const expected = expectations('review-read-only', '1.5.25');
+  assert.deepEqual(expected.probe, { status: 'SUCCESS', numTurns: 0, conversationId: '', deny: FIXED });
+  assert.deepEqual(expected.init.savedPermissionModes, ['always-proceed', 'proceed-in-sandbox']);
+});
+
+test('IT2 check Profile confirmation: matching probe and init facts pass, every mismatch fails with its fact', () => {
+  assert.deepEqual(confirm(CHECK, probe(), init(), runSpec()), { ok: true, problems: [], savedPermission: null });
+  assert.deepEqual(facts(confirm(CHECK, null, init({ cwd: '/elsewhere' }), runSpec())), ['init.cwd']);
+  assert.deepEqual(facts(confirm(CHECK, null, init({ agent: 'marker-agent' }), runSpec())), ['init.agent']);
+  assert.deepEqual(facts(confirm(CHECK, null, init({ schemaAccepted: false }), runSpec())), ['init.json_schema']);
+  assert.deepEqual(facts(confirm(CHECK, null, init({ permissionMode: 'accept-edits' }), runSpec())), ['init.permission_mode']);
+  assert.deepEqual(facts(confirm(CHECK, null, null, runSpec())), ['init']);
+  assert.deepEqual(facts(confirm(CHECK, probe({ identity: { ...IDENTITY, ino: 9 } }), init(), runSpec())), ['identity'], 'the review spawn must use the binary of the probe spawn');
+  assert.deepEqual(facts(confirm(CHECK, null, init(), runSpec({ spawn: { version: 'unknown', identity: IDENTITY } }))), ['identity']);
+});
+
+test('IT4-O7: a saved always-proceed or proceed-in-sandbox value passes the review init check and is recorded; strict fails', () => {
+  for (const mode of ['always-proceed', 'proceed-in-sandbox']) {
+    assert.deepEqual(confirm(CHECK, null, init({ permissionMode: mode }), runSpec()), { ok: true, problems: [], savedPermission: mode });
+  }
+  const strict = confirm(CHECK, null, init({ permissionMode: 'strict' }), runSpec());
+  assert.equal(strict.ok, false);
+  assert.equal(strict.savedPermission, 'strict');
+});
+
+test('the probe check fails closed on unreadable output, a missed bound, a model turn, a conversation and a missing deny rule', () => {
+  assert.deepEqual(confirmProbe(CHECK, probe(), runSpec()).ok, true);
+  assert.deepEqual(confirmProbe(CHECK, probe({ readable: false }), runSpec()).problems, [{ fact: 'probe.output', expected: 'readable probe output', found: 'unreadable probe output' }]);
+  assert.deepEqual(confirmProbe(CHECK, probe({ missedBound: true }), runSpec()).problems[0].found, 'no probe result within the bound');
+  assert.deepEqual(facts(confirmProbe(CHECK, probe({ numTurns: 1, conversationId: 'c-1' }), runSpec())), ['probe.num_turns', 'probe.conversation_id']);
+  assert.deepEqual(facts(confirmProbe(CHECK, probe({ globalDeny: FIXED }), runSpec())), ['probe.global_deny'], 'the user deny rule must reach the global list');
+  for (const rule of FIXED) {
+    const verdict = confirmProbe(CHECK, probe({ globalDeny: [...FIXED.filter((fixed) => fixed !== rule), 'read_file(/secret/*)'] }), runSpec());
+    assert.deepEqual(verdict.problems, [{ fact: 'probe.global_deny', expected: [rule], found: 'rules missing from the global deny list' }], `the fixed rule ${rule} must reach the global list`);
+  }
+  assert.deepEqual(facts(confirmProbe(CHECK, probe({ status: 'ERROR' }), runSpec())), ['probe.status']);
+  assert.throws(() => confirm({ profile: 'no-such-profile' }, null, init(), runSpec()), /not available/);
+});

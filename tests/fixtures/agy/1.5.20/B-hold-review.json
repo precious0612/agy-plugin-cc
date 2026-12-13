@@ -1,0 +1,42 @@
+{
+ "name": "B-hold-review",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT3 section 6 Parallel cap check",
+  "agy": "1.5.20",
+  "notes": "The review of review-schema-sp07, held after the user_input step until the file in FAKE_AGY_HOLD_FILE exists, so a test decides when the run ends and frees its slot."
+ },
+ "stream": [],
+ "script": [
+  {
+   "replay": {
+    "fixture": "1.5.20/review-schema-sp07",
+    "from": 0,
+    "to": 1
+   }
+  },
+  {
+   "stdin": true
+  },
+  {
+   "replay": {
+    "fixture": "1.5.20/review-schema-sp07",
+    "from": 1,
+    "to": 2
+   }
+  },
+  {
+   "hold": "FAKE_AGY_HOLD_FILE"
+  },
+  {
+   "replay": {
+    "fixture": "1.5.20/review-schema-sp07",
+    "from": 2,
+    "to": 8
+   }
+  },
+  {
+   "exit": 0
+  }
+ ]
+}

@@ -1,0 +1,110 @@
+{
+ "name": "E-gate-denied",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "gate verdict forms of the design, LC-16 records the live forms",
+  "agy": "1.5.25",
+  "notes": "A denied command step and prose without a verdict."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "tools": [
+     "finish",
+     "grep_search",
+     "list_dir",
+     "read_file",
+     "view_file"
+    ],
+    "permission_mode": "request-review",
+    "json_schema": "${JSON_SCHEMA}"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 0,
+    "state": "DONE",
+    "step_type": "user_input"
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "ACTIVE",
+    "step_type": "tool",
+    "tool_name": "run_command",
+    "tool_info": {
+     "name": "run_command",
+     "parameters": {
+      "CommandLine": "git diff"
+     }
+    }
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 1,
+    "state": "ERROR",
+    "step_type": "tool",
+    "tool_name": "run_command",
+    "tool_info": {
+     "name": "run_command",
+     "parameters": {
+      "CommandLine": "git diff"
+     },
+     "error": {
+      "type": "TOOL_ERROR",
+      "message": "permission check failed for unsandboxed \"git diff\": Permission denied for unsandboxed(git diff). Matches user-configured deny rule"
+     }
+    }
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 2,
+    "state": "DONE",
+    "step_type": "agent_response",
+    "text_delta": "The command was denied."
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 3,
+    "state": "DONE",
+    "step_type": "finish"
+   }
+  },
+  {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "status": "SUCCESS",
+    "response": "The command was denied.",
+    "duration_seconds": 12.5,
+    "num_turns": 1,
+    "usage": {
+     "input_tokens": 9000,
+     "output_tokens": 90,
+     "thinking_tokens": 40,
+     "cache_read_tokens": 0,
+     "total_tokens": 9130
+    }
+   }
+  }
+ ],
+ "exit": 0,
+ "stderr": ""
+}

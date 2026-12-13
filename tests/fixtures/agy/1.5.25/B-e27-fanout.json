@@ -1,0 +1,92 @@
+{
+ "name": "B-e27-fanout",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT3 catalogue E27, derived from the SP-07 review replay",
+  "agy": "1.5.25",
+  "notes": "The SP-07 review gains one invoke_subagent step with subagent_info that reaches DONE before the agent response; the review output stays schema-valid."
+ },
+ "stream": [
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 9,
+    "state": "ACTIVE",
+    "step_type": "tool",
+    "tool_name": "invoke_subagent",
+    "tool_info": {
+     "name": "invoke_subagent",
+     "parameters": {}
+    },
+    "subagent_info": [
+     {
+      "type": "general",
+      "role": "reviewer",
+      "workspaces": [
+       "file://${CWD}"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "step_index": 9,
+    "state": "DONE",
+    "step_type": "tool",
+    "tool_name": "invoke_subagent",
+    "tool_info": {
+     "name": "invoke_subagent",
+     "parameters": {}
+    },
+    "subagent_info": [
+     {
+      "type": "general",
+      "role": "reviewer",
+      "workspaces": [
+       "file://${CWD}"
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "script": [
+  {
+   "replay": {
+    "fixture": "1.5.20/review-schema-sp07",
+    "from": 0,
+    "to": 1
+   }
+  },
+  {
+   "stdin": true
+  },
+  {
+   "replay": {
+    "fixture": "1.5.20/review-schema-sp07",
+    "from": 1,
+    "to": 5
+   }
+  },
+  {
+   "emit": [
+    0,
+    2
+   ]
+  },
+  {
+   "replay": {
+    "fixture": "1.5.20/review-schema-sp07",
+    "from": 5,
+    "to": 8
+   }
+  },
+  {
+   "exit": 0
+  }
+ ]
+}

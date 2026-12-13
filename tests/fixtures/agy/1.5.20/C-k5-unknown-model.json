@@ -1,0 +1,18 @@
+{
+ "name": "C-k5-unknown-model",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT4 K5 row, the 1.5.20 unknown-model signature of the conflict table",
+  "agy": "1.5.20",
+  "notes": "agy rejects the saved model of the user's CLI settings file at startup: it exits 1 before init with the unknown-model text. The B-script mode plays it, so the run never waits for stdin."
+ },
+ "stream": [],
+ "script": [
+  {
+   "stderr": "Error: gemini-retired is not recognized as a known model\n"
+  },
+  {
+   "exit": 1
+  }
+ ]
+}

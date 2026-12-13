@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.leg }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+        include:
+          - os: ubuntu-latest
+            leg: Linux glibc
+          - os: macos-latest
+            leg: macOS
+          - os: windows-latest
+            leg: Windows with Git Bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Put Git Bash on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $gitBash = Join-Path $env:ProgramFiles 'Git\bin'
+          if (-not (Test-Path (Join-Path $gitBash 'bash.exe'))) { throw "Git Bash is missing from $gitBash." }
+          Add-Content -Path $env:GITHUB_PATH -Value $gitBash
+
+      - name: Run test suite
+        run: npm test
+
+  test-windows-no-git-bash:
+    name: Test (Windows without Git Bash, Node ${{ matrix.node }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: ${{ matrix.node }}
+
+      # The PATH keeps git.exe from Git\cmd and drops the Git for Windows folders that supply bash and the POSIX tools.
+      - name: Run test suite under PowerShell without Git Bash
+        shell: pwsh
+        run: |
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$' }) -join ';'
+          if (Get-Command bash -ErrorAction SilentlyContinue | Where-Object { $_.Source -match '\\Git\\' }) { throw 'Git Bash is still on PATH.' }
+          if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git is missing from PATH.' }
+          npm test
+
+  test-musl:
+    name: Test (Linux musl, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # The container installs git and procps as root, then runs the suite as the runner's user, so file-permission tests keep their meaning.
+      - name: Run test suite in an Alpine container
+        run: >-
+          docker run --rm --env CI --env HOME=/tmp
+          --volume "$PWD:/work" --workdir /work
+          node:${{ matrix.node }}-alpine
+          sh -euc "apk add --no-cache git procps su-exec && exec su-exec $(id -u):$(id -g) npm test"
+
+  validate:
+    name: Validate plugin manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 22
+
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Validate plugin and marketplace
+        run: npm run validate

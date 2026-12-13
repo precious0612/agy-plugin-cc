@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Runs the preflight of one job right before its first agy spawn: inventory, conflict facts, inheritance record and transport choice. */
+
+import { join } from 'node:path';
+import process from 'node:process';
+import { agyEnv } from './agy-env.mjs';
+import * as conflicts from './agy-conflicts.mjs';
+import { inventory as readInventory } from './agy-inventory.mjs';
+import { PROFILES, hasProfile } from './agy-profiles.mjs';
+import { CAPABILITIES } from './backend-print.mjs';
+import { createExclusive } from './state.mjs';
+import { choose, needs } from './transport-choice.mjs';
+
+/** Whether the worker runs this preflight before the spawn; the owning package sets it once the preflight is implemented. */
+export const ACTIVE = true;
+
+/**
+ * The values that the chosen transport pins for a run. The worker records them in `state.json`; `inherited.json` holds saved values only.
+ *
+ * @typedef {object} PinnedValues
+ * @property {string} agentMode - The agentMode of the overlay: `""` for the review and seed overlays, `accept-edits` for `task-write`.
+ * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The toolPermission of the overlay; proceed-in-sandbox only for a write task with the terminal-sandbox option.
+ * @property {boolean} allowNonWorkspaceAccess - The allowNonWorkspaceAccess of the overlay; always false.
+ * @property {string | null} mode - The `--mode` value that the profile passes, `accept-edits` for a write task; null for every other profile.
+ * @property {boolean} terminalSandbox - Whether the run passes `--sandbox`.
+ */
+
+/**
+ * The result of the preflight of one job.
+ *
+ * A refused result ends the job under rule 1c before any agy process; it still holds the record,
+ * which names the refused part. A result that is not refused carries the transport choice and the
+ * user's three lists of the read that yields the record, so the overlay and `inherited.json` agree.
+ *
+ * @typedef {object} PreflightResult
+ * @property {import('./agy-inventory.mjs').InheritanceRecord} record - The inheritance record that `inherited.json` holds.
+ * @property {import('./agy-profiles.mjs').UserLists} userLists - The allow, ask and deny lists of the same read, for the overlay.
+ * @property {import('./agy-conflicts.mjs').ConflictFact[]} conflicts - The conflict facts that refuse the job before any agy process (K1, K2, K3).
+ * @property {boolean} refused - Whether a conflict fact refuses the job.
+ * @property {'print' | 'acp'} transport - The chosen transport; print mode for every job until a verified transport-table entry and an ACP channel for the effective toolPermission exist.
+ * @property {{transport: string, need: string, reason: string}[]} reasons - Why each adapter that the choice passed over does not cover the needs of the job class.
+ * @property {PinnedValues | null} pinned - The values that the chosen transport pins; null for a refused job.
+ */
+
+const NO_ENTRY = 'no verified transport-table entry for this agy version and platform';
+const SIGNALS_ONLY = 'print mode stops a run by signals only';
+
+// WHY: print mode serves each of these needs through its overlay, its flags or its init event.
+const PRINT_COVERS = Object.freeze([
+  ...(CAPABILITIES.settingsOverlay ? ['settingsOverlay'] : []),
+  ...(CAPABILITIES.outputSchema ? ['outputSchema'] : []),
+  ...(CAPABILITIES.slashExpansionFlag ? ['slashSuppression'] : []),
+  ...(CAPABILITIES.resume ? ['resume'] : []),
+  'permissionsProbe',
+  'initFacts',
+  'model',
+  'effort',
+  'terminalSandbox',
+  'tokenUsage',
+]);
+
+const homeOf = (env) => (process.platform === 'win32' ? env.USERPROFILE : env.HOME) ?? '';
+
+/**
+ * Names the job class of a run: the review classes and the seed by kind, tasks by their profile.
+ *
+ * @param {Partial<import('./backend.mjs').RunSpec>} runSpec - The RunSpec.
+ * @returns {string} The job class: review, gate, task-write, task-read-only or seed.
+ */
+export const jobClassOf = (runSpec) => (runSpec.kind === 'task' ? runSpec.permissionProfile : runSpec.kind);
+
+/**
+ * Takes the inventory of the configuration that a run inherits. This is the `inventory` operation of the backend port.
+ *
+ * The read takes the HOME of the worker's environment, which agy receives unchanged, and the cwd of
+ * the run. The key presence reads the environment that agy receives.
+ *
+ * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+ * @param {Record<string, string | undefined>} env - The environment of the worker.
+ * @returns {{record: import('./agy-inventory.mjs').InheritanceRecord, userLists: import('./agy-profiles.mjs').UserLists}} The record and the user's lists.
+ */
+export const inventory = (runSpec, env) => readInventory(jobClassOf(runSpec), homeOf(env), runSpec.cwd, agyEnv(env));
+
+/**
+ * Derives the conflict facts that refuse a job before any agy process. This is the `preflight` operation of the backend port.
+ *
+ * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+ * @param {import('./agy-inventory.mjs').InheritanceRecord} record - The inheritance record.
+ * @returns {import('./agy-conflicts.mjs').ConflictFact[]} The conflict facts.
+ */
+export const preflight = (runSpec, record) => conflicts.preflight(record, runSpec.permissionProfile);
+
+/**
+ * Reports, per adapter, the needs that it covers. This is the `offers` operation of the backend port.
+ *
+ * No agy version has a verified transport-table entry, so the ACP adapter covers no need of any
+ * class and the offers run no version probe. Print mode covers every need but protocol cancel.
+ *
+ * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+ * @param {import('./agy-inventory.mjs').InheritanceRecord} record - The inheritance record.
+ * @returns {import('./transport-choice.mjs').Offer[]} The offers of each adapter.
+ */
+export const offers = (runSpec, record) => {
+  const needed = needs(jobClassOf(runSpec), runSpec);
+  const all = [...(needed.required ?? []), ...(needed.preferred ?? [])];
+  return [
+    { transport: 'print', covers: [...PRINT_COVERS], gaps: all.filter((need) => !PRINT_COVERS.includes(need)).map((need) => ({ need, reason: SIGNALS_ONLY })) },
+    { transport: 'acp', covers: [], gaps: all.map((need) => ({ need, reason: NO_ENTRY })) },
+  ];
+};
+
+/**
+ * Names the values that a print-mode run of a profile pins: the overlay keys and the mode and sandbox flags.
+ *
+ * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+ * @param {import('./agy-profiles.mjs').UserLists} userLists - The user's lists of the read.
+ * @returns {PinnedValues | null} The pinned values, or null for an unknown profile.
+ */
+const pinnedValues = (runSpec, userLists) => {
+  if (!hasProfile(runSpec.permissionProfile)) return null;
+  const part = PROFILES[runSpec.permissionProfile];
+  const overlay = part.overlay(userLists, runSpec);
+  const argv = part.argv(runSpec);
+  const modeAt = argv.indexOf('--mode');
+  return {
+    agentMode: overlay.agentMode,
+    toolPermission: overlay.toolPermission,
+    allowNonWorkspaceAccess: overlay.allowNonWorkspaceAccess,
+    mode: modeAt >= 0 ? argv[modeAt + 1] : null,
+    terminalSandbox: argv.includes('--sandbox'),
+  };
+};
+
+/**
+ * Runs the preflight step of the worker: inventory, conflict facts, `inherited.json` and the transport choice.
+ *
+ * One read yields the record and the user's lists, so the overlay that the adapter writes and
+ * `inherited.json` show the same saved values. The worker writes `inherited.json` once, refused
+ * jobs included, because the record names the refused part.
+ *
+ * @param {import('./kinds.mjs').JobContext} job - The job folder and request.
+ * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec before the spawn.
+ * @param {Record<string, string | undefined>} env - The environment of the worker.
+ * @returns {Promise<PreflightResult>} The preflight result.
+ * @throws {Error} When `inherited.json` already exists or cannot be written.
+ */
+export const runPreflight = async (job, runSpec, env) => {
+  const { record, userLists } = inventory(runSpec, env);
+  const found = preflight(runSpec, record);
+  const refused = found.length > 0;
+  const offered = offers(runSpec, record);
+  const transport = choose(needs(jobClassOf(runSpec), runSpec), offered);
+  const reasons = offered.filter((offer) => offer.transport !== transport).flatMap((offer) => offer.gaps.map((gap) => ({ transport: offer.transport, ...gap })));
+  createExclusive(join(job.dir, 'inherited.json'), record);
+  return { record, userLists, conflicts: found, refused, transport, reasons, pinned: refused ? null : pinnedValues(runSpec, userLists) };
+};
+
+/**
+ * The run conflict facts and the denial sources of a finished run, which the worker merges into the job facts.
+ *
+ * @typedef {object} RunAttribution
+ * @property {import('./agy-conflicts.mjs').ConflictFact[]} runConflicts - The K4 to K10 facts of the run.
+ * @property {import('./agy-conflicts.mjs').DenialSource[]} denialSources - The source of each denial, in the order of `RunFacts.denials`.
+ */
+
+const delayMs = (marks) => {
+  const from = Date.parse(marks?.userEvent ?? '');
+  const to = Date.parse(marks?.firstStep ?? '');
+  return Number.isFinite(from) && Number.isFinite(to) ? to - from : null;
+};
+
+/**
+ * Attributes the symptoms and the denials of a finished run to the inheritance record of its preflight.
+ *
+ * The worker calls it after the drain and before the classification, and merges the result into
+ * the job facts that the conflict slots read. A job without a preflight record or without run facts
+ * gets no attribution.
+ *
+ * @param {import('./agy-events.mjs').RunFacts | null} facts - The facts of the run.
+ * @param {PreflightResult | null} preflightResult - The preflight result of the job.
+ * @param {object} request - The content of `request.json`.
+ * @param {{supervision?: object | null, contextDir?: string | null}} [context] - The supervision facts of the run and the context folder of a review.
+ * @returns {RunAttribution} The run conflict facts and the denial sources.
+ */
+export const attributeRun = (facts, preflightResult, request, context = {}) => {
+  const record = preflightResult?.record;
+  if (!facts || !record) return { runConflicts: [], denialSources: [] };
+  const attribution = {
+    supervision: context.supervision ?? null,
+    contextDir: context.contextDir ?? null,
+    root: request?.cwd ?? request?.workspaceRoot ?? null,
+    toolSteps: Array.isArray(facts.toolSteps) ? facts.toolSteps : [],
+    firstStepDelayMs: delayMs(facts.marks),
+    platform: process.platform,
+  };
+  return {
+    runConflicts: conflicts.attribute(facts, record, request, attribution),
+    denialSources: conflicts.denialSources(facts.denials ?? [], record, request?.profile, attribution),
+  };
+};

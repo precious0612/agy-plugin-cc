@@ -1,0 +1,20 @@
+{
+ "name": "B-startup-before-init",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "IT3 section 6 supervision checks",
+  "agy": "1.5.25",
+  "notes": "agy hangs before init."
+ },
+ "stream": [],
+ "script": [
+  {
+   "hang": {
+    "onSignal": {
+     "stderr": "error: interrupted\n",
+     "exit": 1
+    }
+   }
+  }
+ ]
+}
