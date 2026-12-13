@@ -83,10 +83,13 @@ test('Result content: resume lines parse back to the workspace root in both form
     const state = kind === 'seed' ? ['completed', 'degraded'][Math.floor(random() * 2)] : 'completed';
     const { block } = conversationLines(detailedView({ kind, state, terminal: true, conversationId: CONVERSATION, context: { workspaceRoot: root } }));
     const posix = unquotePosix(block[0]);
-    const powershell = unquotePowerShell(block[1]);
     assert.equal(posix[1].replaceAll("'\\''", "'"), root);
+    assert.equal(posix[2], CONVERSATION);
+    const powershell = block.map(unquotePowerShell).find(Boolean);
+    assert.equal(Boolean(powershell), !root.includes('\\'), 'a POSIX root with a backslash gets no PowerShell line');
+    if (!powershell) return;
     assert.equal(powershell[1].replaceAll("''", "'"), root);
-    assert.deepEqual([posix[2], powershell[2]], [CONVERSATION, CONVERSATION]);
+    assert.equal(powershell[2], CONVERSATION);
   });
 });
 

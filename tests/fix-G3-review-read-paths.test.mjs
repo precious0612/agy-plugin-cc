@@ -106,11 +106,27 @@ test('generative: the resolver never throws, and an existing target resolves to 
     const named = random() < 0.5 ? names.join('/') : `${root}/${names.join('/')}`;
     const resolved = resolveReadPath(named, root);
     const target = named.startsWith('/') ? named : join(root, named);
-    const real = existsSync(target) ? realpathSync(target) : null;
+    // WHY: the oracle is the operating system's realpath(3); the JavaScript realpathSync of Node.js 22 to 26 removes a `..` after a link by name.
+    const real = existsSync(target) ? realpathSync.native(target) : null;
     if (resolved === null) return;
     assert.ok(path.isAbsolute(resolved) && path.normalize(resolved) === resolved, `${named} -> ${resolved}`);
     if (real !== null && named.startsWith('/')) assert.equal(resolved, real, named);
   });
+});
+
+test('an absolute read through a link and then .. resolves where the operating system reads it, never to a decoy of the same name', { skip: !POSIX }, (t) => {
+  const base = realpathSync(makeTempDir(t));
+  const root = join(base, 'repo');
+  mkdirSync(join(base, 'elsewhere', 'deep'), { recursive: true });
+  mkdirSync(root);
+  writeFileSync(join(base, 'elsewhere', 'x.txt'), 'outside\n');
+  writeFileSync(join(root, 'x.txt'), 'decoy\n');
+  symlinkSync(join(base, 'elsewhere', 'deep'), join(root, 'out'));
+  // WHY: the path is built as text, because path.join would remove the `..` by name before the resolver sees it.
+  const read = `${root}/out/../x.txt`;
+  assert.equal(resolveReadPath(read, root), join(base, 'elsewhere', 'x.txt'));
+  const [placed] = readPathsOf({ toolSteps: [readStep(1, read, 'done')] }, root, null);
+  assert.equal(placed.inside, false, 'the read counts as outside the repository');
 });
 
 test('the census places only read steps that reached DONE or stayed open; a failed read through a file decides nothing', { skip: !POSIX }, (t) => {

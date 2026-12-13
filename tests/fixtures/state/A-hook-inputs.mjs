@@ -193,8 +193,10 @@ export const clearHalves = (runtime) => (existsSync(join(runtime.stateRoot, 'cle
 // WHY: a fake host runs every entry of one plan as its own child, so the entries see the host pid as their parent, as both /clear entries of one Claude Code process do.
 const HOST_SCRIPT = `
 import { spawn } from 'node:child_process';
-const [entry, planText] = process.argv.slice(1);
-const plan = JSON.parse(planText);
+const [entry] = process.argv.slice(1);
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const plan = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const runStep = (step) => new Promise((resolve) => {
   const started = performance.now();
@@ -248,9 +250,11 @@ process.stdout.write(JSON.stringify({ hostPid: process.pid, results }));
  */
 export const runHost = (steps, { concurrent = false, lowered = true } = {}) =>
   new Promise((resolve, reject) => {
-    const started = spawn(process.execPath, ['--input-type=module', '-e', HOST_SCRIPT, SESSION_HOOK, JSON.stringify({ steps, concurrent })], {
-      stdio: ['ignore', 'pipe', 'pipe'],
+    // WHY: the plan travels on stdin, because Linux refuses a single argument longer than 32 pages (MAX_ARG_STRLEN) and the plan of a timing run exceeds it.
+    const started = spawn(process.execPath, ['--input-type=module', '-e', HOST_SCRIPT, SESSION_HOOK], {
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
+    started.stdin.end(JSON.stringify({ steps, concurrent }));
     const host = lowered ? lowPriority(started) : started;
     let stdout = '';
     let stderr = '';

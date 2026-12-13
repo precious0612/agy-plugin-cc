@@ -22,7 +22,8 @@ const SYSTEM_PORTS = Object.freeze({
   path: nodePath,
   exists: existsSync,
   lstat: (path) => lstatSync(path, { throwIfNoEntry: false }),
-  realpath: realpathSync,
+  // WHY: POSIX resolves a `..` after a link from the link target, as realpath(3) does, while the JavaScript realpathSync of Node.js 22 to 26 removes it by name first; win32 removes it by name.
+  realpath: nodePath.sep === '\\' ? realpathSync : realpathSync.native,
 });
 
 // WHY: win32 accepts both separators in one path, while a backslash is an ordinary name character on POSIX.

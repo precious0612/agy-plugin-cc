@@ -31,6 +31,8 @@ const UNSAFE_ROOT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
 // WHY: PowerShell reads the ASCII apostrophe and the typographic single quotes U+2018 to U+201B as one quote character.
 const POWERSHELL_QUOTES = /['\u2018\u2019\u201a\u201b]/g;
+// WHY: PowerShell on Linux and macOS reads a backslash in a FileSystem path as a folder separator, even after -LiteralPath, so no Set-Location line reaches a POSIX root whose names hold one.
+const powershellReaches = (root) => !(root.startsWith('/') && root.includes('\\'));
 const CLASS_LABEL = /^[a-z][a-z0-9_]{0,63}$/;
 
 const TASK_FAILURE_TEXT = Object.freeze({
@@ -101,14 +103,14 @@ export const resumableRoot = (root) => typeof root === 'string' && root !== '' &
  *
  * @param {string} root - The real path of the folder from which agy resumes the conversation.
  * @param {string} conversationId - The agy conversation id.
- * @returns {{posix: string, powershell: string} | null} The two lines, or null when no safe line exists.
+ * @returns {{posix: string, powershell: string | null} | null} The two lines, with no PowerShell line for a POSIX root that holds a backslash, or null when no safe line exists.
  */
 export const resumeLines = (root, conversationId) => {
   if (!resumableRoot(root)) return null;
   if (typeof conversationId !== 'string' || !CONVERSATION_ID.test(conversationId)) return null;
   return Object.freeze({
     posix: `cd '${root.replaceAll("'", "'\\''")}' && agy --conversation ${conversationId}`,
-    powershell: `Set-Location -LiteralPath '${root.replace(POWERSHELL_QUOTES, (quote) => quote + quote)}'; agy --conversation ${conversationId}`,
+    powershell: powershellReaches(root) ? `Set-Location -LiteralPath '${root.replace(POWERSHELL_QUOTES, (quote) => quote + quote)}'; agy --conversation ${conversationId}` : null,
   });
 };
 
@@ -121,7 +123,8 @@ export const resumeLines = (root, conversationId) => {
  */
 export const resumeLineTexts = (root, conversationId) => {
   const lines = resumeLines(root, conversationId);
-  return lines ? [`Resume (POSIX): ${lines.posix}`, `Resume (PowerShell): ${lines.powershell}`] : [];
+  if (!lines) return [];
+  return [`Resume (POSIX): ${lines.posix}`, ...(lines.powershell ? [`Resume (PowerShell): ${lines.powershell}`] : [])];
 };
 
 /**

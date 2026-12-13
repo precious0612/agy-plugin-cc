@@ -87,7 +87,7 @@ const unquotePowerShell = (quoted) => quoted.slice(1, -1).replaceAll("''", "'");
 const resumeRoots = (output) => {
   const posix = output.match(/^Resume \(POSIX\): cd ('(?:[^']|'\\'')*') && agy --conversation (\S+)$/m);
   const shell = output.match(/^Resume \(PowerShell\): Set-Location -LiteralPath ('(?:[^']|'')*'); agy --conversation (\S+)$/m);
-  return posix && shell ? { posix: unquotePosix(posix[1]), powershell: unquotePowerShell(shell[1]), ids: [posix[2], shell[2]] } : null;
+  return posix ? { posix: unquotePosix(posix[1]), powershell: shell ? unquotePowerShell(shell[1]) : null, ids: [posix[2], ...(shell ? [shell[2]] : [])] } : null;
 };
 
 test('the views are registered for the transfer preview and result', () => {
@@ -140,8 +140,8 @@ test('generated roots without control characters always parse back from both res
     const root = `/${randomString(random, "ab c'\"$`;&|\\()!*?-_.", 30)}`;
     assert.deepEqual(resumeRoots(renderTransferResult(seedInput({ workspaceRoot: root, outcome: { state: 'degraded', failureClass: 'soft_denied', schemaErrors: [] } }), NONCE)), {
       posix: root,
-      powershell: root,
-      ids: [CONVERSATION, CONVERSATION],
+      powershell: root.includes('\\') ? null : root,
+      ids: root.includes('\\') ? [CONVERSATION] : [CONVERSATION, CONVERSATION],
     });
   });
 });

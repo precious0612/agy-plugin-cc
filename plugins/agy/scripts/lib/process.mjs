@@ -3,7 +3,9 @@
 /** @file Provides the process mechanism under the portability rules, with no knowledge of agy. */
 
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { readFile, readdir, readlink, stat } from 'node:fs/promises';
+import { basename } from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
 import { sameIdentity } from './supervision.mjs';
@@ -145,7 +147,10 @@ const PS = '/bin/ps';
 // WHY: the kernel reports /proc start times in clock ticks of USER_HZ, which is 100 on every mainstream Linux architecture.
 const LINUX_TICKS_PER_SECOND = 100;
 const MAC_START_PRECISION_MS = 1000;
-const LINUX_START_PRECISION_MS = 10;
+// WHY: a start time carries the 10 ms tick of the start ticks plus the 10 ms resolution of /proc/uptime in the boot epoch.
+const LINUX_START_PRECISION_MS = 20;
+// WHY: a zombie (Z) or dead (X) process has exited and only waits for its parent to collect its status, so no signal or read reaches a live process there.
+const LINUX_EXITED_STATES = Object.freeze(new Set(['Z', 'X']));
 const LSTART = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*?)\s*$/;
 // WHY: the C locale pins the English month and weekday names of lstart, which the identity text and the date parse rely on.
 const C_LOCALE = Object.freeze({ LC_ALL: 'C', LANG: 'C', PATH: '/usr/bin:/bin' });
@@ -193,13 +198,22 @@ const readText = async (path) => {
   }
 };
 
-const linuxBoot = async () => {
-  const [bootId, stat] = await Promise.all([readText('/proc/sys/kernel/random/boot_id'), readText('/proc/stat')]);
-  const btime = stat?.match(/^btime (\d+)$/m);
-  return { bootId: bootId?.trim() ?? 'unknown', btimeMs: btime ? Number(btime[1]) * 1000 : 0 };
+// WHY: the btime of /proc/stat holds whole seconds, so a boot epoch from it puts every start time up to 1 s early; /proc/uptime has 10 ms resolution and, like the start ticks, counts time spent in suspend.
+const bootEpochMs = () => {
+  try {
+    const uptime = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    return Number.isFinite(uptime) ? Date.now() - uptime * 1000 : 0;
+  } catch {
+    return 0;
+  }
 };
 
-const linuxEntry = (pid, text, boot) => {
+const linuxBoot = async () => {
+  const bootId = await readText('/proc/sys/kernel/random/boot_id');
+  return { bootId: bootId?.trim() ?? 'unknown', btimeMs: bootEpochMs() };
+};
+
+const linuxEntry = (pid, text, boot, exe = null) => {
   if (!text) return null;
   const open = text.indexOf('(');
   const close = text.lastIndexOf(')');
@@ -207,9 +221,10 @@ const linuxEntry = (pid, text, boot) => {
   // WHY: the command name sits in parentheses and may hold spaces or parentheses itself, so the fields count from the last one.
   const fields = text.slice(close + 2).trim().split(' ');
   const ticks = fields[19];
-  if (ticks === undefined) return null;
+  if (ticks === undefined || LINUX_EXITED_STATES.has(fields[0])) return null;
   return {
-    identity: { pid, startedAt: `${ticks}@${boot.bootId}`, command: text.slice(open + 1, close) },
+    // WHY: the comm in parentheses is the main thread's name, which a process can rename at any time (Node 24 renames it to MainThread); the exe link names the executable for the life of the process.
+    identity: { pid, startedAt: `${ticks}@${boot.bootId}`, command: exe ?? text.slice(open + 1, close) },
     parentPid: Number(fields[1]),
     pgid: Number(fields[2]),
     startedAtMs: boot.btimeMs + (Number(ticks) * 1000) / LINUX_TICKS_PER_SECOND,
@@ -225,7 +240,25 @@ const ownedByUser = async (pid) => {
   }
 };
 
-const linuxRead = async (pid, boot) => ((await ownedByUser(pid)) ? linuxEntry(pid, await readText(`/proc/${pid}/stat`), boot) : null);
+const exeName = async (pid) => {
+  try {
+    return basename((await readlink(`/proc/${pid}/exe`)).replace(/ \(deleted\)$/, ''));
+  } catch {
+    return null;
+  }
+};
+
+const linuxExited = async (pid) => {
+  const text = await readText(`/proc/${pid}/stat`);
+  const close = text?.lastIndexOf(')') ?? -1;
+  return close !== -1 && LINUX_EXITED_STATES.has(text.charAt(close + 2));
+};
+
+const linuxRead = async (pid, boot) => {
+  if (!(await ownedByUser(pid))) return null;
+  const [text, exe] = await Promise.all([readText(`/proc/${pid}/stat`), exeName(pid)]);
+  return linuxEntry(pid, text, boot, exe);
+};
 
 const linuxCensus = async () => {
   const boot = await linuxBoot();
@@ -325,7 +358,8 @@ const readIdentityOnce = async (pid) => {
   // WHY: the identity readers return nothing both for a gone pid and for a failed tool run, so a signal-0 probe tells the two apart.
   if (!pidAlive(pid)) return GONE;
   // WHY: the /proc reader skips the processes of other users, which the plugin never records, so such a pid names another process.
-  if (process.platform === 'linux' && !(await ownedByUser(pid))) return GONE;
+  // WHY: a zombie still answers the signal-0 probe, but it has exited, so its pid holds no live process.
+  if (process.platform === 'linux' && (!(await ownedByUser(pid)) || (await linuxExited(pid)))) return GONE;
   return UNREADABLE;
 };
 
