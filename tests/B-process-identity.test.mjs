@@ -3,8 +3,9 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { census, commandLine, identity, killTreeIfSame, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
+import { census, commandLine, identity, killTreeIfSame, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
 import { alive, waitFor } from './runtime-fixture.mjs';
 
 const POSIX = process.platform !== 'win32';
@@ -82,4 +83,61 @@ test('IT3 check Windows CI: the CIM census finds a child, and the checked tree k
   const killed = await killTreeIfSame({ pid: live.pid, startedAt: live.startedAt, command: live.command });
   assert.equal(killed.sent, true, killed.reason);
   assert.ok(await waitFor(() => !alive(child.pid), 5000));
+});
+
+const identityFields = (found) => ({ pid: found.pid, startedAt: found.startedAt, command: found.command });
+
+test('IT3 check Process identity: a process that renames itself after start keeps one identity across reads and in the census', { skip: !POSIX }, async (t) => {
+  const child = spawn(process.execPath, ['-e', "setTimeout(() => { process.title = 'renamed-later'; }, 300); setTimeout(() => {}, 60000)"], { stdio: 'ignore', detached: true });
+  t.after(() => {
+    try {
+      process.kill(child.pid, 'SIGKILL');
+    } catch {
+      // WHY: the child may have ended already.
+    }
+  });
+  const early = await identityOnceReadable(child.pid);
+  assert.ok(early, 'the identity read finds the child before its rename');
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  const later = await identity(child.pid);
+  assert.deepEqual(identityFields(later), identityFields(early), 'the identity after the rename equals the identity before it');
+  const listed = (await census(process.platform)).entries.find((entry) => entry.identity.pid === child.pid);
+  assert.deepEqual(listed?.identity, identityFields(early), 'the census names the renamed child with the same identity');
+});
+
+test('IT3 check Process identity: the census start time of a new child lies within the start precision of its spawn', { skip: !POSIX }, async (t) => {
+  const before = Date.now();
+  const child = startChild(t, 'B-start-time');
+  const after = Date.now();
+  assert.ok(await identityOnceReadable(child.pid), 'the identity read finds the child');
+  const listed = (await census(process.platform)).entries.find((entry) => entry.identity.pid === child.pid);
+  assert.ok(listed, 'the census lists the child');
+  const low = before - listed.startPrecisionMs;
+  const high = after + listed.startPrecisionMs;
+  assert.ok(listed.startedAtMs >= low && listed.startedAtMs <= high, `startedAtMs is ${listed.startedAtMs - before} ms after the spawn began; the precision is ${listed.startPrecisionMs} ms`);
+});
+
+test('IT3 check Process identity: on Linux a zombie whose parent never collects it reads gone and stays out of the census', { skip: process.platform !== 'linux' }, async (t) => {
+  // WHY: the shell execs into a sleep that never waits for children, so its background child stays a zombie after it exits.
+  const holder = spawn('/bin/sh', ['-c', 'sleep 0.1 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, 'SIGKILL');
+    } catch {
+      // WHY: the group may have ended already.
+    }
+  });
+  const zombie = Number(await new Promise((resolve) => holder.stdout.once('data', (chunk) => resolve(String(chunk).trim()))));
+  const zombieState = () => {
+    try {
+      const text = readFileSync(`/proc/${zombie}/stat`, 'utf8');
+      return text.charAt(text.lastIndexOf(')') + 2);
+    } catch {
+      return null;
+    }
+  };
+  assert.ok(await waitFor(() => zombieState() === 'Z', 5000), 'the background child became a zombie');
+  assert.deepEqual(await readIdentity(zombie), { status: 'gone' });
+  const listed = (await census('linux')).entries.find((entry) => entry.identity.pid === zombie);
+  assert.equal(listed, undefined, 'the census leaves the zombie out');
 });
