@@ -1,6 +1,6 @@
 {
   "name": "agy-plugins",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Get code reviews and hand off coding tasks to a second agent from your session; works with the Google Antigravity CLI.",

@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "agy plugins to use in Claude Code for delegation and code review.",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "plugins": [
     {
       "name": "agy",
       "description": "Get code reviews and hand off coding tasks to a second agent from your session; works with the Google Antigravity CLI.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "author": {
         "name": "precious0612"
       },
