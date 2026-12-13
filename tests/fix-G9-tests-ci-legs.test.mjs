@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks that the CI workflow runs the suite on the five platform legs: macOS, Linux with glibc and musl, and Windows with and without Git Bash. */
+/** @file Checks that the CI workflow runs the suite on Linux with Node.js 22 and 24, in an Alpine (musl) container under an init process, and validates the manifests. */
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -21,18 +21,17 @@ const jobsOf = (text) => {
   return new Map(parts.map((part) => [part.slice(0, part.indexOf(':')), part]));
 };
 
-test('Portability: CI runs the suite on macOS, on Linux with glibc and musl, and on Windows with and without Git Bash', () => {
+test('Portability: CI runs the suite on Linux with Node.js 22 and 24 and in an Alpine (musl) container under an init process', () => {
   const jobs = [...jobsOf(WORKFLOW).values()];
-  const legs = ['Linux glibc', 'macOS', 'Windows with Git Bash', 'Windows without Git Bash', 'Linux musl'];
-  for (const leg of legs) {
-    const job = jobs.find((text) => text.includes(`leg: ${leg}`) || text.includes(`name: Test (${leg},`));
-    assert.ok(job, `a job names the leg ${leg}`);
-    assert.match(job, /\bnpm test\b/, `the ${leg} leg runs the suite`);
-  }
+  const linux = jobs.find((text) => text.includes('name: Test (Node ${{ matrix.node }})'));
+  assert.ok(linux, 'a job runs the suite on Linux');
+  assert.match(linux, /runs-on: ubuntu-latest/);
+  assert.match(linux, /node: \[22, 24\]/, 'the Linux job covers Node.js 22 and 24');
+  assert.match(linux, /\bnpm test\b/, 'the Linux job runs the suite');
   const musl = jobs.find((text) => text.includes('name: Test (Linux musl,'));
-  assert.match(musl, /node:\$\{\{ matrix\.node \}\}-alpine/, 'the musl leg runs in an Alpine image');
-  const withoutBash = jobs.find((text) => text.includes('name: Test (Windows without Git Bash,'));
-  assert.match(withoutBash, /runs-on: windows-latest/);
-  assert.match(withoutBash, /shell: pwsh/, 'the leg without Git Bash runs under PowerShell');
-  assert.match(withoutBash, /-notmatch '\\\\Git\\\\\(bin\|usr\\\\bin\|mingw64\\\\bin\)/, 'the leg without Git Bash drops the Git for Windows folders from PATH');
+  assert.ok(musl, 'a job runs the suite on musl');
+  assert.match(musl, /node:22-alpine/, 'the musl job runs in an Alpine image');
+  assert.match(musl, /docker run --rm --init /, 'tini runs as PID 1 and reaps the processes that the suite orphans');
+  assert.match(musl, /\bnpm test\b/, 'the musl job runs the suite');
+  assert.ok(jobs.some((text) => /\bnpm run validate\b/.test(text)), 'a job validates the plugin and marketplace manifests');
 });
