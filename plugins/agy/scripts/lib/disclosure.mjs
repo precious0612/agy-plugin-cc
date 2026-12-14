@@ -31,12 +31,12 @@ const lines = (...parts) => parts.join('\n');
 
 const FIRST_RUN = lines(
   'agy plugin: every job sends code and text to the Google Antigravity service.',
-  'Reviews send the diff and the files that agy reads. Rescue sends your task and what agy reads and runs.',
-  "The review gate is off until you turn it on. Then it sends Claude's edits and a masked copy of Claude's last message.",
+  'Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs.',
+  "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.",
   'Transfer sends a masked copy of this Claude session after you read the preview and confirm.',
   'Runs load your Antigravity configuration and every customization of the repository. Repository hooks run with your rights.',
   'Google stores these as Antigravity Interactions under its terms, which state no retention period.',
-  'agy keeps each conversation on this machine. /agy:setup --enable-conversation-cleanup removes review and gate conversations after each job.',
+  'agy keeps each conversation on this machine. /agy:setup --enable-conversation-cleanup applies to every repository and removes each review and gate conversation when its job ends.',
   'The plugin sends no telemetry of its own. The README section "What leaves your machine" lists every disclosure.',
 );
 
@@ -75,7 +75,7 @@ const EGRESS_ROWS = Object.freeze([
     'rescue',
     'The task text, or the fixed follow-up text.',
     'As for a review, plus command output, web content and MCP calls under your allow rules, and subagent work.',
-    'your `/agy:rescue` and its launch ticket',
+    '`/agy:rescue` or the `agy:agy-rescue` subagent, started by you or by Claude without a typed command, under your Claude Code permission rules',
     'The agy conversation, a resume target; the edits in the worktree; the job folder.',
   ],
   [
@@ -83,7 +83,7 @@ const EGRESS_ROWS = Object.freeze([
     'gate run',
     "The gate prompt, the window patches unmasked, Claude's last message masked and cut to 16 KiB, and the earlier findings.",
     "Repository files that agy reads; your and the repository's customizations.",
-    '`/agy:setup --enable-review-gate`, bound to the version of the gate disclosure',
+    '`/agy:setup --enable-review-gate` in that repository, run by you or by Claude, bound to the version of the gate disclosure',
     'One agy conversation per reviewed Stop; the job folder for 7 days, without the message and the prompt.',
   ],
   [
@@ -107,7 +107,7 @@ const EGRESS_ROWS = Object.freeze([
     'setup probes',
     '`agy models`, and `agy usage --json` on request, without a model turn.',
     'The sign-in, the model list and the quota view.',
-    'your `/agy:setup`',
+    '`/agy:setup`, run by you or by Claude',
     'The installation cache.',
   ],
   [
@@ -115,7 +115,7 @@ const EGRESS_ROWS = Object.freeze([
     'conversation cleanup',
     'Conversation ids for a local deletion.',
     'Unknown: whether `agy conversations clean` contacts the service is undocumented.',
-    '`/agy:setup --enable-conversation-cleanup`',
+    '`/agy:setup --enable-conversation-cleanup`, run by you or by Claude, for every repository',
     'The artifact files of each conversation, such as plans and walkthroughs.',
   ],
 ]);
@@ -252,16 +252,16 @@ const README_INTRO = lines(
 
 // INVARIANT: each stored version equals the first 16 hex characters of the sha256 of its template; a test recomputes every one.
 const VERSIONS = Object.freeze({
-  'first-run': '35bc0a1d07586b84',
+  'first-run': '57ef26d3e2a9b61b',
   gate: '7f366cc179ae56e4',
   transfer: '3ec4eca06fcdc8ee',
   'egress.review': '0575c25f83899a01',
-  'egress.rescue': '75df58a918a8ee8d',
-  'egress.gate': '41a6f0aba86bade6',
+  'egress.rescue': '23edb87f36d144c5',
+  'egress.gate': 'fcbb25d446fa0bfc',
   'egress.seed': '3e3cada7316e8196',
   'egress.probe': '8550700021666aab',
-  'egress.setup-probes': 'a3074326e8775fa7',
-  'egress.cleanup': '075210f99684fd29',
+  'egress.setup-probes': '1b701f599cc59221',
+  'egress.cleanup': '2d02dd8918eabc77',
   'readme.intro': '506eeab18f625b69',
   'readme.terms': '14a1bcc3d9bdedd4',
   'readme.inherited-customizations': '102044b555e4022e',
@@ -311,7 +311,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = '0419b991b8e2de33';
+const CATALOGUE_VERSION = '154bd38544b9102d';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 

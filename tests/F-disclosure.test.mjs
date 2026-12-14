@@ -48,6 +48,21 @@ test('every egress row names its consent point inside its row text', () => {
   for (const entry of entries().filter((candidate) => candidate.kind !== 'egress')) assert.equal(entry.consentPoint, null, entry.id);
 });
 
+test('the rescue and setup egress rows disclose starts by the user or by Claude', () => {
+  for (const [id, consentPoint] of [
+    ['egress.rescue', '`/agy:rescue` or the `agy:agy-rescue` subagent, started by you or by Claude without a typed command, under your Claude Code permission rules'],
+    ['egress.gate', '`/agy:setup --enable-review-gate` in that repository, run by you or by Claude, bound to the version of the gate disclosure'],
+    ['egress.setup-probes', '`/agy:setup`, run by you or by Claude'],
+    ['egress.cleanup', '`/agy:setup --enable-conversation-cleanup`, run by you or by Claude, for every repository'],
+  ]) {
+    assert.equal(entries().find((entry) => entry.id === id)?.consentPoint, consentPoint, id);
+  }
+});
+
+test('the review gate disclosure retains the version stored in existing consents', () => {
+  assert.equal(version('gate'), '7f366cc179ae56e4');
+});
+
 test('text fills the parameters, ends with a line break and refuses a missing value', () => {
   const gate = text('gate', { WORKSPACE_ROOT: '/repo', POLICY: 'block' });
   assert.ok(gate.startsWith('Review gate on for /repo. Failure policy: block.\n'));
@@ -67,7 +82,11 @@ test('the transfer disclosure names the hook risk, the unmapped-tool residual an
 });
 
 test('the first-run notice has the eight lines of the design', () => {
-  assert.equal(text('first-run').trimEnd().split('\n').length, 8);
+  const lines = text('first-run').trimEnd().split('\n');
+  assert.equal(lines.length, 8);
+  assert.equal(lines[1], 'Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs.');
+  assert.equal(lines[2], "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.");
+  assert.equal(lines[6], 'agy keeps each conversation on this machine. /agy:setup --enable-conversation-cleanup applies to every repository and removes each review and gate conversation when its job ends.');
 });
 
 test('the README items name the accepted residuals that the architect decided', () => {

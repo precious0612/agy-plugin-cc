@@ -179,7 +179,13 @@ Examples:
 /agy:rescue --terminal-sandbox run the unit tests and fix the first failure
 ```
 
-Delegation starts only from `/agy:rescue`. A request in plain words launches nothing.
+You can also just ask for a task to be delegated to agy:
+
+```text
+Ask agy to redesign the database connection to be more resilient.
+```
+
+Claude can also hand a task to the `agy:agy-rescue` subagent on its own, for example when it is stuck or wants a second pass. Outside `/agy:rescue`, your Claude Code permission rules and permission mode decide each call of the subagent: the request-file write and each plugin command that it runs (the ticket, the launch, each wait or status check, each sandbox retry and the result). In the default mode, Claude Code asks you before a call that no rule or earlier grant covers. An allow rule that you add for the subagent applies to the whole session.
 
 **Notes:**
 
@@ -190,6 +196,7 @@ Delegation starts only from `/agy:rescue`. A request in plain words launches not
 - to let write tasks run commands, add allow rules for the commands that you accept to `permissions.allow` in your agy settings, for example `"command(git status)"` or `"command(regex:npm run (build|lint|test))"`; the [agy permissions documentation](https://antigravity.google/docs/cli/permissions) gives the rule forms
 - `--terminal-sandbox` runs the commands of a write task in agy's terminal sandbox, where network access is denied, git cannot write its index and a tool under your home folder can fail
 - follow-up rescue requests can continue the latest agy conversation in the repo
+- a follow-up runs read-only only when it says so, for example `continue the investigation, read-only`
 
 ### `/agy:transfer`
 
@@ -254,6 +261,8 @@ Examples:
 Checks whether agy is installed, signed in and ready, together with Node.js, Claude Code, git, the sandbox placement and your policies. If agy is missing, it shows the install commands.
 
 You can also use `/agy:setup` to manage the optional review gate and the plugin defaults.
+
+Claude can also run `/agy:setup` on its own, for example when you ask whether agy is ready. A setup that Claude runs can turn the review gate of this repository on or off and change the defaults that apply to every repository: conversation cleanup, the update hold and the parallel limit.
 
 #### Enabling review gate
 
@@ -374,7 +383,7 @@ Each entry states the limitation, its impact, how it shows and when it gets reas
 
 - **Posture gap (IT3-O2).** Jobs have no posture cap, because no verified hook input shows the posture of the session. Impact: a job can exceed the posture of the session, for example a rescue in plan mode can edit files. Reassess when a host input shows the posture (HC-4).
 - **Forwarder failure (IT3-O5).** A rescue fails at ticket expiry after 10 min when nobody answers the prompt of the `agy-rescue` subagent, or when the auto-mode classifier denies its launch. Shows as: an expired ticket and no run. Reassess with the host-contract case HC-7.
-- **Launch tickets are a policy gate (IT1-O8, IT3-D1).** Claude can mint more tickets inside your rescue turn, replay the mint line or write a ticket file. A request in plain words launches nothing. Impact: a rescue that you did not request through the command can start. Reassess with HC-7.
+- **Claude starts agy work on its own (IT1-O8, IT3-D1).** Claude can run `/agy:rescue` and `/agy:setup`, and call the `agy:agy-rescue` subagent, without a typed command: when you ask in plain words, or when it decides to hand work over. Impact: the task text and repository content go to Google, a write task edits your worktree, and a setup run can turn on the review gate of the repository or change conversation cleanup, the update hold and the parallel limit for every repository. Control: your Claude Code permission rules and permission mode decide each call of the subagent outside `/agy:rescue`. A launch ticket freezes each request for 10 min and binds it to its workspace and session lineage, but it does not show that you typed a command. Reassess with HC-7.
 - **agy subagents in reviews (IT3-O9).** A review or gate run that starts an agy subagent ends `degraded`, because no evidence shows whether deny rules bind agy subagents. Writes of agy subagents outside the repository escape the drift records. Reassess with the live-contract cases LC-6 and LC-10.
 - **Edits in place (IT3-O10).** Write tasks edit the worktree in place. Impact: a task can overwrite a concurrent edit by Claude or by you to the same file. Shows as: the post-write digests name the overlap after the run.
 - **Writes outside the workspace (IT3-O17).** Your inherited agy allow rules stand. Impact: a write task can write outside the workspace when one of your allow rules permits it. Shows as: the class `outside_write` after the run. A cancel or a stop hides that class. Reassess with LC-12.
@@ -392,7 +401,7 @@ Each entry states the limitation, its impact, how it shows and when it gets reas
 
 ### Deferred review findings
 
-- **Args files without a start record.** When hooks are off by policy or the SessionStart input is unread, `/agy:adversarial-review`, `/agy:rescue` and `/agy:transfer` refuse their args file. Shows as: `usage_error`. Reassess with the host-contract suite.
+- **Args files without a start record.** When hooks are off by policy or the SessionStart input is unread, `/agy:adversarial-review`, `/agy:rescue`, the `agy:agy-rescue` subagent and `/agy:transfer` refuse an args file in the session scratchpad. Shows as: `usage_error`. Reassess with the host-contract suite.
 - **Host sleep and the hard caps.** The backstop and the class cap count wall time, host sleep included. Shows as: a `timeout` after a recorded suspension. Reassess after the first user reports.
 - **Partial clones.** The read-only git calls of a review can make git fetch missing objects from the remote of the repository, with your git credentials. Impact: network traffic to that remote during a review. Reassess if users ask for an offline guarantee.
 - **Unchecked record reads.** About ten reads in the reaper, the live-entry reader and the ticket launch do not use the checked readers (no link follow, regular file, size bound). The state folder has mode 0700 and an owner check. Reassess in the next maintenance pass.
@@ -445,12 +454,12 @@ Every job sends its input to the Google Antigravity service through agy. The plu
 | Job class | The plugin puts into the run | agy can add during the run | Consent point | Stays on this machine |
 | --- | --- | --- | --- | --- |
 | review, adversarial review | The rubric and the git context of the target: inline up to 2 files and 256 KiB, else as context files. Untracked text files up to 24 KiB. The focus text of an adversarial review. The patches go unmasked. | Repository files that agy reads, ignored files included; your and the repository's rules, skills and MCP tool lists. | your `/agy:review` or `/agy:adversarial-review` | The agy conversation; the job folder within the retention bounds. |
-| rescue | The task text, or the fixed follow-up text. | As for a review, plus command output, web content and MCP calls under your allow rules, and subagent work. | your `/agy:rescue` and its launch ticket | The agy conversation, a resume target; the edits in the worktree; the job folder. |
-| gate run | The gate prompt, the window patches unmasked, Claude's last message masked and cut to 16 KiB, and the earlier findings. | Repository files that agy reads; your and the repository's customizations. | `/agy:setup --enable-review-gate`, bound to the version of the gate disclosure | One agy conversation per reviewed Stop; the job folder for 7 days, without the message and the prompt. |
+| rescue | The task text, or the fixed follow-up text. | As for a review, plus command output, web content and MCP calls under your allow rules, and subagent work. | `/agy:rescue` or the `agy:agy-rescue` subagent, started by you or by Claude without a typed command, under your Claude Code permission rules | The agy conversation, a resume target; the edits in the worktree; the job folder. |
+| gate run | The gate prompt, the window patches unmasked, Claude's last message masked and cut to 16 KiB, and the earlier findings. | Repository files that agy reads; your and the repository's customizations. | `/agy:setup --enable-review-gate` in that repository, run by you or by Claude, bound to the version of the gate disclosure | One agy conversation per reviewed Stop; the job folder for 7 days, without the message and the prompt. |
 | transfer seed | The pending handoff file: masked user and assistant text, tool names and paths. | Your and the repository's customizations. The profile denies every permission action of agy. A step of an unmapped tool fails the seed only after it ran. | the confirm of a transfer preview | The seeded agy conversation, a resume target; the ledger record. |
 | permissions probe of each review, gate and seed job | The `/permissions` literal and no repository content. | The sign-in and configuration calls of an agy start. | the consent point of its job | The masked probe log. |
-| setup probes | `agy models`, and `agy usage --json` on request, without a model turn. | The sign-in, the model list and the quota view. | your `/agy:setup` | The installation cache. |
-| conversation cleanup | Conversation ids for a local deletion. | Unknown: whether `agy conversations clean` contacts the service is undocumented. | `/agy:setup --enable-conversation-cleanup` | The artifact files of each conversation, such as plans and walkthroughs. |
+| setup probes | `agy models`, and `agy usage --json` on request, without a model turn. | The sign-in, the model list and the quota view. | `/agy:setup`, run by you or by Claude | The installation cache. |
+| conversation cleanup | Conversation ids for a local deletion. | Unknown: whether `agy conversations clean` contacts the service is undocumented. | `/agy:setup --enable-conversation-cleanup`, run by you or by Claude, for every repository | The artifact files of each conversation, such as plans and walkthroughs. |
 
 - agy sends its turns to the Google Antigravity service, where they become Antigravity Interactions. Google records and stores user data, interaction data, related metadata and feedback as Interactions while the service runs. Google may use Interactions to improve its products and machine-learning technologies, and its employees and contractors may review them. The terms ask users not to submit confidential data. With Telemetry off, Google still uses the data to provide the service, to process feedback and to keep Antigravity safe. A third-party model applies the terms of that model. The terms state no retention period; you request deletion of Interactions by e-mail to Antigravity support. Google's general policy names about 2 months for a deletion and up to 6 months in backups; whether it covers Interactions is an interpretation. The enterprise tier falls under the Google Cloud Terms of Service, which state that Google trains no model on the prompts, code and transcripts of that tier; the statement covers the Antigravity enterprise tier, not the CLI alone. That everything in the model context reaches the service is an interpretation of the terms.
 - Every run inherits your rules, skills, plugins, hooks and MCP servers. Your hooks fire from the first user event on.
@@ -497,6 +506,6 @@ Every job sends its input to the Google Antigravity service through agy. The plu
 - The plugin keeps the newest 50 job folders per workspace for at most 30 days and the newest 20 gate job folders for at most 7 days, and all finished job folders within 512 MiB. Pending transfer files last 30 minutes, consent records 30 days and ledger records the newest two per session and workspace for at most 90 days. Gate and seed job folders drop their copies of sent text when the job ends. Review and rescue job folders keep the sent text until retention removes the folder. Raw agy logs become bounded, masked copies.
 - The plugin sends no telemetry of its own. agy's Telemetry setting governs agy, and the plugin never changes it.
 
-Catalogue version: 0419b991b8e2de33.
+Catalogue version: 154bd38544b9102d.
 
 Google is a trademark of Google LLC, and Google Antigravity is a Google product. This plugin is an independent project and is not endorsed by, sponsored by, or affiliated with Google.

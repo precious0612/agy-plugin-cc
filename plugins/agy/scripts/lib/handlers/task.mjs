@@ -38,7 +38,7 @@ export const grammar = Object.freeze({
 const unauthorized = (reason, message) => ({ type: 'launch_unauthorized', message, reason });
 
 const REFUSALS = Object.freeze({
-  noTicket: unauthorized('missing', 'A rescue job starts only through /agy:rescue.'),
+  noTicket: unauthorized('missing', 'A rescue job starts only with a launch ticket from /agy:rescue or the agy-rescue subagent.'),
   missing: unauthorized('missing', 'No launch ticket with this id exists in this workspace. Start the task with /agy:rescue.'),
   revoked: unauthorized('revoked', 'The launch ticket was cancelled. Start the task again with /agy:rescue.'),
   used: { type: 'ticket_used', message: 'The launch ticket already started its job.' },
@@ -101,12 +101,12 @@ export const runWith = (ports) => async (options, env) => {
  * Runs `task`: checks the ticket, consumes it, launches the job and prints its id.
  *
  * Without `--ticket` the call ends with `launch_unauthorized` before any write, and the message
- * names `/agy:rescue` only. A reference outside lowercase letters, digits and hyphens ends with
- * `usage_error` before any file access. A ticket of another workspace, outside the calling
- * session's lineage, past its expiry, revoked or missing ends with `launch_unauthorized` and its
- * reason. A consumed ticket ends with `ticket_used`. The launch keeps the ticket id as the job id.
- * When the job folder already exists, no worker starts and the output names the state that the
- * folder records. `task` never waits.
+ * names both start paths, `/agy:rescue` and the agy-rescue subagent. A reference outside lowercase
+ * letters, digits and hyphens ends with `usage_error` before any file access. A ticket of another
+ * workspace, outside the calling session's lineage, past its expiry, revoked or missing ends with
+ * `launch_unauthorized` and its reason. A consumed ticket ends with `ticket_used`. The launch
+ * keeps the ticket id as the job id. When the job folder already exists, no worker starts and the
+ * output names the state that the folder records. `task` never waits.
  *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call; CLAUDE_CODE_SESSION_ID names the session when `--session` is absent.
