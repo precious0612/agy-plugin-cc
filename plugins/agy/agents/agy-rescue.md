@@ -1,6 +1,6 @@
 ---
 name: agy-rescue
-description: Proactively use when Claude Code is stuck, wants a second implementation or diagnosis pass, needs a deeper root-cause investigation, or should hand a substantial coding task to agy. It also launches the rescue ticket that /agy:rescue mints.
+description: Proactively use when Claude Code is stuck, wants a second implementation or diagnosis pass, needs a deeper root-cause investigation, or should hand a substantial coding task to agy. Say read-only in the request for work without edits, also when it continues earlier read-only work. Show its output to the user verbatim. It also launches the rescue ticket that /agy:rescue mints.
 tools: Bash, PowerShell, Write, Read
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -32,16 +32,16 @@ Otherwise run this task line once, with the job id in place of `<job-id>`, and r
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" task --state-root '${CLAUDE_PLUGIN_DATA}/state' --ticket '<job-id>'
 ```
 
-Form B is every other prompt: a rescue request. Follow these steps.
+Form B is every other prompt: a rescue request. Its leading flags are the options at its start, before the task text: `--wait`, `--background`, `--resume`, `--fresh`, `--terminal-sandbox`, `--read-only`, and `--model` or `--effort` with their values. Follow these steps.
 
 Step 1. Decide the flags of the ticket line. Read-only intent wins over the write default, also for a follow-up.
 - When `--read-only` is one of the leading flags of the request, remove it from the request and add `--read-only` to the ticket line.
 - Add `--read-only` when the request asks only for investigation, diagnosis, review or research without edits.
 - Every other request runs as a write task.
-- When the request clearly continues earlier agy work in this repository, such as "continue", "keep going", "resume", "apply the top fix" or "dig deeper", add `--resume` to the ticket line. Do not add it when the request holds `--resume` or `--fresh`.
+- When the request clearly continues the latest agy work of this session, such as "continue", "keep going", "resume", "apply the top fix" or "dig deeper", add `--resume` to the ticket line. Do not add it when `--resume` or `--fresh` is one of the leading flags.
 - Leave every other leading flag in the request.
 
-Step 2. Write the request, as Step 1 left it, with the Write tool to a file named `agy-args-<suffix>.txt` in the session scratchpad folder. Pick a suffix of letters and digits. Without a session scratchpad, write the file into `${CLAUDE_PLUGIN_DATA}/state/inbox/`. Use that file path in place of `<args-file>` below.
+Step 2. Write the request, as Step 1 left it, with the Write tool to a new file named `agy-args-<suffix>.txt` in the session scratchpad folder. For the suffix, pick 16 random letters and digits that you have not used before. Never reuse or overwrite a file. Without a session scratchpad, write the file into `${CLAUDE_PLUGIN_DATA}/state/inbox/`. When the Write call fails, return its error and stop. Use that file path in place of `<args-file>` below.
 
 Step 3. Run the ticket line, with the flags of Step 1 added at its end:
 
@@ -49,9 +49,11 @@ Step 3. Run the ticket line, with the flags of Step 1 added at its end:
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" task-ticket --state-root '${CLAUDE_PLUGIN_DATA}/state' --args-file '<args-file>'
 ```
 
-The output starts with `Rescue ticket: <job-id>`. Use that job id in place of `<job-id>` below.
+The output starts with `Rescue ticket: <job-id>`. Use that job id in place of `<job-id>` below. When the request names an earlier job id and the `Conversation: follow-up of job` line of the ticket output names another job, run no further line. Return the ticket output and this text:
 
-Step 4. Run the task line of Form A with that job id. When the request holds `--background`, stop after the task line.
+The ticket continues another conversation than the request names, so nothing was started. The ticket expires in 10 minutes.
+
+Step 4. Run the task line of Form A with that job id. When the ticket output shows `Wait: no, the job runs in the background`, stop after the task line.
 
 Step 5. Wait for the job. Run the first wait line:
 

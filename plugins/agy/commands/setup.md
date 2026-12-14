@@ -28,6 +28,7 @@ Rules:
 
 - When the output starts with `sandbox_retry`, run the same setup line once more, unchanged, with the sandbox disabled.
 - When that output starts with `sandbox_retry` again, show it and stop.
+- When the `--json` output has `error.type` equal to `sandbox_retry`, treat it as an output that starts with `sandbox_retry`.
 - Never edit a settings file of Claude Code or of the agy CLI. Show the optional exclusion entry and the hardening lines as text only.
 - Never run an install or update command. Show the commands that the output names.
 - Show the output verbatim. Do not paraphrase, summarize or add commentary.

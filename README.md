@@ -185,7 +185,7 @@ You can also just ask for a task to be delegated to agy:
 Ask agy to redesign the database connection to be more resilient.
 ```
 
-Claude can also hand a task to the `agy:agy-rescue` subagent on its own, for example when it is stuck or wants a second pass. Outside `/agy:rescue`, your Claude Code permission rules and permission mode decide each call of the subagent. In the default mode, Claude Code asks you before the subagent writes its request file and before each plugin command that it runs: the ticket, the launch, each wait or status check, each sandbox retry and the result. An allow rule that you add for the subagent applies to the whole session.
+Claude can also hand a task to the `agy:agy-rescue` subagent on its own, for example when it is stuck or wants a second pass. Outside `/agy:rescue`, your Claude Code permission rules and permission mode decide each call of the subagent: the request-file write and each plugin command that it runs (the ticket, the launch, each wait or status check, each sandbox retry and the result). In the default mode, Claude Code asks you before a call that no rule or earlier grant covers. An allow rule that you add for the subagent applies to the whole session.
 
 **Notes:**
 
@@ -196,6 +196,7 @@ Claude can also hand a task to the `agy:agy-rescue` subagent on its own, for exa
 - to let write tasks run commands, add allow rules for the commands that you accept to `permissions.allow` in your agy settings, for example `"command(git status)"` or `"command(regex:npm run (build|lint|test))"`; the [agy permissions documentation](https://antigravity.google/docs/cli/permissions) gives the rule forms
 - `--terminal-sandbox` runs the commands of a write task in agy's terminal sandbox, where network access is denied, git cannot write its index and a tool under your home folder can fail
 - follow-up rescue requests can continue the latest agy conversation in the repo
+- a follow-up runs read-only only when it says so, for example `continue the investigation, read-only`
 
 ### `/agy:transfer`
 
@@ -382,7 +383,7 @@ Each entry states the limitation, its impact, how it shows and when it gets reas
 
 - **Posture gap (IT3-O2).** Jobs have no posture cap, because no verified hook input shows the posture of the session. Impact: a job can exceed the posture of the session, for example a rescue in plan mode can edit files. Reassess when a host input shows the posture (HC-4).
 - **Forwarder failure (IT3-O5).** A rescue fails at ticket expiry after 10 min when nobody answers the prompt of the `agy-rescue` subagent, or when the auto-mode classifier denies its launch. Shows as: an expired ticket and no run. Reassess with the host-contract case HC-7.
-- **Claude starts agy work on its own (IT1-O8, IT3-D1).** Claude can run `/agy:rescue` and `/agy:setup`, and call the `agy:agy-rescue` subagent, without a typed command: when you ask in plain words, or when it decides to hand work over. Impact: the task text and repository content go to Google, a write task edits your worktree, and a setup run can turn on the review gate of the repository or change conversation cleanup, the update hold and the parallel limit for every repository. Control: your Claude Code permission rules and permission mode decide each call of the subagent outside `/agy:rescue`. A launch ticket freezes each request for 10 min and binds it to its session and workspace, but it does not show that you typed a command. Reassess with HC-7.
+- **Claude starts agy work on its own (IT1-O8, IT3-D1).** Claude can run `/agy:rescue` and `/agy:setup`, and call the `agy:agy-rescue` subagent, without a typed command: when you ask in plain words, or when it decides to hand work over. Impact: the task text and repository content go to Google, a write task edits your worktree, and a setup run can turn on the review gate of the repository or change conversation cleanup, the update hold and the parallel limit for every repository. Control: your Claude Code permission rules and permission mode decide each call of the subagent outside `/agy:rescue`. A launch ticket freezes each request for 10 min and binds it to its workspace and session lineage, but it does not show that you typed a command. Reassess with HC-7.
 - **agy subagents in reviews (IT3-O9).** A review or gate run that starts an agy subagent ends `degraded`, because no evidence shows whether deny rules bind agy subagents. Writes of agy subagents outside the repository escape the drift records. Reassess with the live-contract cases LC-6 and LC-10.
 - **Edits in place (IT3-O10).** Write tasks edit the worktree in place. Impact: a task can overwrite a concurrent edit by Claude or by you to the same file. Shows as: the post-write digests name the overlap after the run.
 - **Writes outside the workspace (IT3-O17).** Your inherited agy allow rules stand. Impact: a write task can write outside the workspace when one of your allow rules permits it. Shows as: the class `outside_write` after the run. A cancel or a stop hides that class. Reassess with LC-12.
@@ -505,6 +506,6 @@ Every job sends its input to the Google Antigravity service through agy. The plu
 - The plugin keeps the newest 50 job folders per workspace for at most 30 days and the newest 20 gate job folders for at most 7 days, and all finished job folders within 512 MiB. Pending transfer files last 30 minutes, consent records 30 days and ledger records the newest two per session and workspace for at most 90 days. Gate and seed job folders drop their copies of sent text when the job ends. Review and rescue job folders keep the sent text until retention removes the folder. Raw agy logs become bounded, masked copies.
 - The plugin sends no telemetry of its own. agy's Telemetry setting governs agy, and the plugin never changes it.
 
-Catalogue version: c01fb57417465c84.
+Catalogue version: 3f102c6a8bf3ef8b.
 
 Google is a trademark of Google LLC, and Google Antigravity is a Google product. This plugin is an independent project and is not endorsed by, sponsored by, or affiliated with Google.
