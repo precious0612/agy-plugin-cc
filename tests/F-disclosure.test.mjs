@@ -85,7 +85,7 @@ test('the first-run notice has the eight lines of the design', () => {
   const lines = text('first-run').trimEnd().split('\n');
   assert.equal(lines.length, 8);
   assert.equal(lines[1], 'Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs.');
-  assert.equal(lines[2], "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Its other settings apply to every repository.");
+  assert.equal(lines[2], "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.");
   assert.equal(lines[6], 'agy keeps each conversation on this machine. /agy:setup --enable-conversation-cleanup applies to every repository and removes each review and gate conversation when its job ends.');
 });
 

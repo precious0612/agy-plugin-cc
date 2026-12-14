@@ -506,6 +506,6 @@ Every job sends its input to the Google Antigravity service through agy. The plu
 - The plugin keeps the newest 50 job folders per workspace for at most 30 days and the newest 20 gate job folders for at most 7 days, and all finished job folders within 512 MiB. Pending transfer files last 30 minutes, consent records 30 days and ledger records the newest two per session and workspace for at most 90 days. Gate and seed job folders drop their copies of sent text when the job ends. Review and rescue job folders keep the sent text until retention removes the folder. Raw agy logs become bounded, masked copies.
 - The plugin sends no telemetry of its own. agy's Telemetry setting governs agy, and the plugin never changes it.
 
-Catalogue version: 3f102c6a8bf3ef8b.
+Catalogue version: 154bd38544b9102d.
 
 Google is a trademark of Google LLC, and Google Antigravity is a Google product. This plugin is an independent project and is not endorsed by, sponsored by, or affiliated with Google.

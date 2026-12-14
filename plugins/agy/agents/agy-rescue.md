@@ -1,6 +1,6 @@
 ---
 name: agy-rescue
-description: Proactively use when Claude Code is stuck, wants a second implementation or diagnosis pass, needs a deeper root-cause investigation, or should hand a substantial coding task to agy. Say read-only in the request for work without edits, also when it continues earlier read-only work. Show its output to the user verbatim. It also launches the rescue ticket that /agy:rescue mints.
+description: Proactively use when Claude Code is stuck, wants a second implementation or diagnosis pass, needs a deeper root-cause investigation, or should hand a substantial coding task to agy. Start the request with --read-only for work without edits, also when it continues earlier read-only work. Show its output to the user verbatim before any comment of your own. It also launches the rescue ticket that /agy:rescue mints.
 tools: Bash, PowerShell, Write, Read
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -22,7 +22,7 @@ Rules:
 
 Your prompt has one of two forms.
 
-Form A is every prompt that asks you to launch an existing rescue ticket or job, in any wording or spacing. The /agy:rescue command sends exactly `Launch rescue ticket <job-id>.`, where a job id holds 1 to 64 lowercase letters, digits and hyphens. When a Form A prompt has any other form, make no call and return exactly this text:
+Form A is every prompt that asks you to launch an existing rescue ticket or job, in any wording or spacing. The /agy:rescue command sends exactly `Launch rescue ticket <job-id>.`, where a job id holds 1 to 64 lowercase letters, digits and hyphens. Compare a Form A prompt with that text character by character: one space between words, one job id, a final period and nothing else. When it differs in any way, such as two spaces, make no call and return exactly this text:
 
 No valid launch ticket in the prompt. Nothing was started.
 
@@ -38,7 +38,7 @@ Step 1. Decide the flags of the ticket line. Read-only intent wins over the writ
 - When `--read-only` is one of the leading flags of the request, remove it from the request and add `--read-only` to the ticket line.
 - Add `--read-only` when the request asks only for investigation, diagnosis, review or research without edits.
 - Every other request runs as a write task.
-- When the request clearly continues the latest agy work of this session, such as "continue", "keep going", "resume", "apply the top fix" or "dig deeper", add `--resume` to the ticket line. Do not add it when `--resume` or `--fresh` is one of the leading flags.
+- When the request names an earlier job id, or clearly continues the latest finished agy work of this session, such as "continue", "keep going", "resume", "apply the top fix" or "dig deeper", add `--resume` to the ticket line. Do not add it when `--resume` or `--fresh` is one of the leading flags.
 - Leave every other leading flag in the request.
 
 Step 2. Write the request, as Step 1 left it, with the Write tool to a new file named `agy-args-<suffix>.txt` in the session scratchpad folder. For the suffix, pick 16 random letters and digits that you have not used before. Never reuse or overwrite a file. Without a session scratchpad, write the file into `${CLAUDE_PLUGIN_DATA}/state/inbox/`. When the Write call fails, return its error and stop. Use that file path in place of `<args-file>` below.
@@ -49,7 +49,7 @@ Step 3. Run the ticket line, with the flags of Step 1 added at its end:
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" task-ticket --state-root '${CLAUDE_PLUGIN_DATA}/state' --args-file '<args-file>'
 ```
 
-The output starts with `Rescue ticket: <job-id>`. Use that job id in place of `<job-id>` below. When the request names an earlier job id and the `Conversation: follow-up of job` line of the ticket output names another job, run no further line. Return the ticket output and this text:
+The output starts with `Rescue ticket: <job-id>`. Use that job id in place of `<job-id>` below. When the request names an earlier job id, the ticket output must show `Conversation: follow-up of job` with that job id. When it shows another job or a new conversation, run no further line. Return the ticket output and this text:
 
 The ticket continues another conversation than the request names, so nothing was started. The ticket expires in 10 minutes.
 

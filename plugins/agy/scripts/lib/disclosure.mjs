@@ -32,7 +32,7 @@ const lines = (...parts) => parts.join('\n');
 const FIRST_RUN = lines(
   'agy plugin: every job sends code and text to the Google Antigravity service.',
   'Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs.',
-  "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Its other settings apply to every repository.",
+  "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.",
   'Transfer sends a masked copy of this Claude session after you read the preview and confirm.',
   'Runs load your Antigravity configuration and every customization of the repository. Repository hooks run with your rights.',
   'Google stores these as Antigravity Interactions under its terms, which state no retention period.',
@@ -252,7 +252,7 @@ const README_INTRO = lines(
 
 // INVARIANT: each stored version equals the first 16 hex characters of the sha256 of its template; a test recomputes every one.
 const VERSIONS = Object.freeze({
-  'first-run': '1c0d9a83604ed2f8',
+  'first-run': '57ef26d3e2a9b61b',
   gate: '7f366cc179ae56e4',
   transfer: '3ec4eca06fcdc8ee',
   'egress.review': '0575c25f83899a01',
@@ -311,7 +311,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = '3f102c6a8bf3ef8b';
+const CATALOGUE_VERSION = '154bd38544b9102d';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 
