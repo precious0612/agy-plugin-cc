@@ -13,7 +13,7 @@ import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
 import { REPO_ROOT } from './helpers.mjs';
 import { seeded } from './generators.mjs';
 import { lowPriority } from './fixtures/state/A-hook-inputs.mjs';
-import { STRESS_SOURCES, finalViews } from './fixtures/state/A-stress-harness.mjs';
+import { STRESS_SOURCES, checkWriterLinks, finalViews } from './fixtures/state/A-stress-harness.mjs';
 import { settleLeaks } from './B-hermetic.test.mjs';
 import { COMPANION, alive, jobDirs, makeRuntime, readJson, waitFor } from './runtime-fixture.mjs';
 
@@ -146,13 +146,14 @@ const runStress = async (t, { faults, aged, rescue = 0 }) => {
   writers.forEach((child, n) => {
     if (!killed.writers.includes(n)) assert.equal(child.exitCode, 0, Buffer.concat(stderr[n]).toString());
   });
-  const entries = logs.flatMap(readLog);
+  const writerLogs = logs.map(readLog);
+  const entries = writerLogs.flat();
   const workerPids = entries.filter((entry) => entry.type === 'launch').map((entry) => entry.workerPid);
   assert.ok(await waitFor(() => workerPids.every((pid) => !alive(pid)), 20_000), 'every worker has ended');
-  return { runtime, workspace, entries, agedDirs, killed, logs, rescue: rescueRun };
+  return { runtime, workspace, entries, agedDirs, killed, writerLogs, rescue: rescueRun };
 };
 
-const assertRun = ({ runtime, workspace, entries }) => {
+const assertRun = (t, { runtime, workspace, entries, writerLogs }) => {
   assert.deepEqual(entries.filter((entry) => entry.type === 'violation'), []);
   const launches = entries.filter((entry) => entry.type === 'launch');
   assert.ok(launches.length > 0);
@@ -162,15 +163,12 @@ const assertRun = ({ runtime, workspace, entries }) => {
     assert.equal(request?.sessionId, sessionId, `${jobId} keeps its request and owner`);
     assert.equal(views.get(jobId)?.terminal, true, `${jobId} is terminal`);
   }
-  for (const { sessionId, predecessorId, required } of entries.filter((entry) => entry.type === 'link')) {
-    const link = readJson(join(runtime.stateRoot, 'sessions', sessionId, 'link.json'));
-    if (link === undefined && !required) continue;
-    assert.equal(link?.predecessorId, predecessorId, `the link of ${sessionId}`);
-    assert.equal(link.clearedAtMs, Math.min(link.endHalfAtMs, link.startHalfAtMs));
-  }
-  for (const { sessionId } of entries.filter((entry) => entry.type === 'nolink')) {
-    assert.equal(existsSync(join(runtime.stateRoot, 'sessions', sessionId, 'link.json')), false, `no link for ${sessionId}`);
-  }
+  const readLink = (sessionId) => readJson(join(runtime.stateRoot, 'sessions', sessionId, 'link.json'));
+  const reports = writerLogs.map((writerEntries) => checkWriterLinks(writerEntries, readLink));
+  const exactPairs = reports.reduce((total, report) => total + report.exactPairs, 0);
+  const relaxedPairs = reports.reduce((total, report) => total + report.relaxedPairs, 0);
+  t.diagnostic(`Exact pairs: ${exactPairs}, relaxed pairs: ${relaxedPairs}`);
+  assert.deepEqual(reports.flatMap((report) => report.violations), []);
   const later = prune(runtime.stateRoot, null, Date.now() + 2 * 3_600_000, STRESS_SOURCES);
   assert.deepEqual(later.skipped, []);
   assert.deepEqual(listTemporaries(runtime.stateRoot), []);
@@ -183,7 +181,7 @@ const gitStatus = () => spawnSync('git', ['status', '--porcelain', '--untracked-
 test('Stress test: ten writers with the aged-fixture run lose no record, and the prune removes exactly the aged folders', { timeout: 180_000 }, async (t) => {
   const before = gitStatus();
   const run = await runStress(t, { faults: false, aged: true });
-  const launches = assertRun(run);
+  const launches = assertRun(t, run);
   const removed = [...new Set(run.entries.filter((entry) => entry.type === 'prune').flatMap((entry) => entry.removed))];
   // WHY: a concurrent prune may delete the trash folder that another prune is still deleting, which the next-prune row allows.
   const trashed = removed.filter((path) => path.includes(`${sep}trash${sep}`));
@@ -200,7 +198,7 @@ test('Stress test: ten writers with the aged-fixture run lose no record, and the
 test('Stress test: the fault-injection variant kills two workers and one writer and still loses no printed record', { skip: !POSIX, timeout: 180_000 }, async (t) => {
   const run = await runStress(t, { faults: true, aged: false });
   assert.equal(run.killed.writers.length, 1);
-  assertRun(run);
+  assertRun(t, run);
   const jobs = join(run.runtime.stateRoot, 'workspaces', run.workspace.key, 'jobs');
   assert.ok(finalViews(run.runtime.stateRoot, run.workspace.key, Date.now() + 31_000).every((view) => view.terminal), 'every job folder, printed or not, is terminal');
   const killedJobs = run.entries.filter((entry) => entry.type === 'launch' && run.killed.workers.includes(entry.workerPid));
@@ -225,7 +223,7 @@ test('Stress test: rescue launches, real cancels and reaper starts among the 10 
     assert.ok(Number.isInteger(workerPid) && workerPid > 0, `${jobId} names its worker`);
     assert.ok(await waitFor(() => !alive(workerPid), 10_000), `the worker of ${jobId} exited`);
   }
-  assertRun(run);
+  assertRun(t, run);
   for (const jobId of run.rescue.jobIds) {
     const dir = folderOf(jobId);
     const outcomes = [readJson(join(dir, 'result.json')), readJson(join(dir, 'reap.json'))].filter(Boolean);
