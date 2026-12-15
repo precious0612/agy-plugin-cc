@@ -178,7 +178,7 @@ const pathLine = (path) => `- ${oneLine(path, LIMITS.path)}`;
  */
 const resultLines = (result, resume, inherited = []) => [
   `Conversation: ${oneLine(result.conversationId ?? 'none', LIMITS.line)}   agy ${oneLine(result.agyVersion, LIMITS.line)}`,
-  result.response && result.response.trim() !== '' ? clean(result.response, LIMITS.response) : '(no response)',
+  result.response && result.response.trim() !== '' ? clean(result.response) : '(no response)',
   ...section('Files written by agy:', result.written, (entry) => `${pathLine(entry.path)}${entry.outside ? ' (outside the workspace root)' : ''}`),
   ...section('Files changed again after agy wrote them:', result.overlaps, pathLine),
   ...section('Other changes during the job:', result.otherChanges, pathLine),
@@ -215,13 +215,14 @@ const headLines = ({ jobId, profile, outcome }) => {
 };
 
 /**
- * Renders a classified task outcome: the response verbatim inside the delegate block, the files written by agy and the resume lines.
+ * Renders a classified task outcome with the whole cleaned response inside the delegate block.
  *
  * Changed paths, overlaps, denials, subagents, the inherited-configuration candidates that the
  * notices name and both resume lines sit inside the block, and so does the message of a
  * preparation failure, because it can name a folder. A root with a control
  * character or a line break gets no resume line and a notice instead. Notices, the rescue notice,
  * `/agy:rescue --resume` and the review suggestion after a completed write task sit outside.
+ * An empty or whitespace-only response renders as `(no response)`.
  *
  * @param {TaskRenderInput} outcome - The classified task outcome with its TaskResult.
  * @param {string} nonce - The rendering nonce that the shell drew.

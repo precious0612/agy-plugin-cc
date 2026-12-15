@@ -77,7 +77,11 @@ test('the confirm line with --wait prints the transfer result of a finished seed
   assert.equal(first.status, 0, first.stderr);
   const confirmed = drive(context, `--confirm ${transferIdOf(first.stdout)}`, { wait: true });
   assert.equal(confirmed.status, 0, confirmed.stderr);
-  assert.equal(confirmed.stdout, '# Transfer\nOutcome: completed\n');
+  assert.match(confirmed.stdout, /^# Transfer\nOutcome: completed   Class: none   Job: seed-cmd-\d+-1\n/);
+  const lines = confirmed.stdout.split('\n');
+  const markers = lines.filter((line) => /^(?:BEGIN|END) AGY OUTPUT\b/.test(line));
+  assert.match(markers.join('\n'), /^BEGIN AGY OUTPUT ([0-9a-f]{16})\nEND AGY OUTPUT \1$/);
+  assert.ok(lines.slice(lines.indexOf(markers[0]) + 1, lines.indexOf(markers[1])).includes('Seeded the conversation.'));
   const again = drive(context, `--confirm ${transferIdOf(first.stdout)}`, { wait: true });
   assert.equal(again.status, 1);
   assert.match(again.stderr, /^transfer_used: /);

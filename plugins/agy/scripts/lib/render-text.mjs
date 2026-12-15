@@ -2,8 +2,8 @@
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
 /** @file Provides the text primitives that every view renderer shares: cleaning, bounds, the delegate block and failure texts. */
 
-/** The bound of each kind of delegate field, in characters. */
-export const LIMITS = Object.freeze({ line: 300, path: 500, text: 4000, response: 20000 });
+/** The shared bounds for delegate lines, paths and texts, in characters. */
+export const LIMITS = Object.freeze({ line: 300, path: 500, text: 4000 });
 
 /** The plugin sentence that states the data rule of the delegate block. */
 export const BOUNDARY_NOTE =
@@ -35,13 +35,14 @@ const asText = (value) => {
 };
 
 /**
- * Makes delegate text safe to show: removes escape sequences, replaces control characters and bounds the length.
+ * Removes escape sequences, normalizes CRLF to LF and replaces control characters other than LF and tab.
  *
  * @param {unknown} value - The delegate value.
- * @param {number} limit - The maximum count of characters to keep.
+ * @param {number} [limit=Infinity] - The maximum count of characters to keep.
  * @returns {string} The cleaned text, with a note when the bound removed text.
+ * @throws {TypeError} When an object cannot be converted to text by JSON serialization.
  */
-export const clean = (value, limit) => {
+export const clean = (value, limit = Infinity) => {
   const plain = asText(value).replace(ESCAPE_SEQUENCE, '').replaceAll('\r\n', '\n').replace(CONTROL_CHARACTER, '�');
   return plain.length > limit ? `${plain.slice(0, limit)} [${plain.length - limit} more characters not shown]` : plain;
 };
