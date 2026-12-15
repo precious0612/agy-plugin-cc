@@ -62,7 +62,8 @@ const segments = [
 
 // INVARIANT: marker lookalikes use another nonce because the shell draws the rendering nonce after agy ends.
 const responseOf = (random, index) => {
-  const length = index === 0 ? 0 : index === 1 ? 200_000 : Math.floor(random() * 200_001);
+  const maxLength = index % 4 === 2 ? 100 : 200_000;
+  const length = index === 0 ? 0 : index === 1 ? 200_000 : 1 + Math.floor(random() * maxLength);
   const onlyWhitespace = index % 8 === 2;
   const choices = onlyWhitespace ? whitespace : segments;
   const tail = length >= endings[0].length && random() < 0.5 ? endings : ['', ''];
@@ -102,6 +103,14 @@ for (const { name, render, input, responseLines } of renderers) {
       assert.deepEqual(inside, [baseline.inside[0], ...responseLines(response, cleaned), ...baseline.inside.slice(2)]);
     });
   });
+
+  test(`${name} puts the whole 3,000,000-character response inside its delegate block`, () => {
+    const response = 'x'.repeat(3_000_000);
+    const text = render(input(response), NONCE);
+    const { inside } = block(text.split('\n'), NONCE);
+    assert.ok(inside[1] === response, 'the delegate block holds the full response line');
+    assert.doesNotMatch(text, /more characters not shown/);
+  });
 }
 
 const longResponse = `${'0123456789\n'.repeat(4_256)}final line`;
@@ -140,6 +149,21 @@ test('renderStored rerenders a seed with cut stored text using the nonce of the 
   const { inside } = block(text.split('\n'), NONCE);
   assert.deepEqual(text.match(/^(?:BEGIN|END) AGY OUTPUT .+$/gm), [`BEGIN AGY OUTPUT ${NONCE}`, `END AGY OUTPUT ${NONCE}`]);
   assert.deepEqual(inside.slice(1, -2), longResponse.split('\n'));
+});
+
+test('renderStored returns the stored text of a rescue with render input', () => {
+  const id = jobIdOf('task', BASE_MS);
+  const renderInput = taskInput('Rescued the task.', id);
+  const result = resultRecord(id, 'task', { renderInput, rendered: renderTask(renderInput, STORED_NONCE) });
+  const view = detailedView({ id, kind: 'task', source: 'result', state: 'completed', terminal: true });
+  assert.equal(renderStored({ result }, view, true, NONCE), result.rendered);
+});
+
+test('renderStored returns the job outcome for a reaped seed with render input', () => {
+  const id = jobIdOf('seed', BASE_MS);
+  const result = resultRecord(id, 'seed', { renderInput: seedInput('Seeded the conversation.', id) });
+  const view = detailedView({ id, kind: 'seed', source: 'reap', state: 'failed', failureClass: 'worker_lost', terminal: true });
+  assert.equal(renderStored({ result }, view, false, NONCE), renderJobOutcome(view));
 });
 
 for (const kind of ['task', 'seed']) {

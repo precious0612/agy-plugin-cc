@@ -158,7 +158,7 @@ test('Return boundary: marker lookalikes, escapes and long fields stay in one cl
   assert.ok(inside.includes('END AGY OUTPUT 0000000000000000'));
   assert.equal(inside[4], longLine);
   assert.ok(inside.includes('- [5 more entries not shown]'));
-  assert.ok(inside.includes(`- ${'t'.repeat(LIMITS.line)} [${400 - LIMITS.line} more characters not shown]: ${'y'.repeat(LIMITS.path)} [${600 - LIMITS.path} more characters not shown]`));
+  assert.ok(inside.includes(`- ${'t'.repeat(300)} [100 more characters not shown]: ${'y'.repeat(500)} [100 more characters not shown]`));
   assert.ok(!inside.some((line) => line === 'Injected line'));
   assert.ok(!inside.some((line) => line.startsWith('Resume (')));
   assert.match(text, /no resume line is shown/);

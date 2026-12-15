@@ -81,6 +81,7 @@ test('the confirm line with --wait prints the transfer result of a finished seed
   const lines = confirmed.stdout.split('\n');
   const markers = lines.filter((line) => /^(?:BEGIN|END) AGY OUTPUT\b/.test(line));
   assert.match(markers.join('\n'), /^BEGIN AGY OUTPUT ([0-9a-f]{16})\nEND AGY OUTPUT \1$/);
+  assert.notEqual(markers[0].slice('BEGIN AGY OUTPUT '.length), '0123456789abcdef');
   assert.ok(lines.slice(lines.indexOf(markers[0]) + 1, lines.indexOf(markers[1])).includes('Seeded the conversation.'));
   const again = drive(context, `--confirm ${transferIdOf(first.stdout)}`, { wait: true });
   assert.equal(again.status, 1);
