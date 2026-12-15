@@ -109,17 +109,19 @@ const cancelTicket = async (root, call, entry, providers) => {
 /**
  * Runs `cancel`: revokes a pending ticket, or writes the cancel record, waits for the acknowledgment and starts the reaper when needed.
  *
- * Without a job id the call takes the only active job or pending ticket of the session lineage. An
- * exact id reaches every session of the workspace, a prefix only the lineage. The call writes
- * `cancel.json` first, so the request survives a failed stop. A dead worker of a job without
- * `result.json` gets `reap.json` with cancelled at once. A worker that does not acknowledge within
- * 2 s hands the stop to the reaper. A root that refuses a write stops the call with `sandbox_retry`
- * before any record.
+ * Without a job id the call reads every listed folder with a live entry before the bounded scan
+ * and takes the only active job or pending ticket of the session lineage. An exact id reaches every
+ * session of the workspace, a prefix only the lineage. Matching folders are read outside the scan
+ * bounds. The call writes `cancel.json` first, so the request survives a failed stop. A dead worker
+ * of a job without `result.json` gets `reap.json` with cancelled at once. A worker that does not
+ * acknowledge within 2 s hands the stop to the reaper. A root that refuses a write stops the call
+ * with `sandbox_retry` before any record.
  *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call.
  * @param {CancelProviders} [providers] - The providers of the cancel chain.
  * @returns {Promise<number>} The exit status.
+ * @throws {Error} When the state scan, cancel chain or a provider fails unexpectedly.
  */
 export const run = async (options, env, providers = CANCEL_PROVIDERS) => {
   const json = Boolean(options.json);
@@ -135,7 +137,7 @@ export const run = async (options, env, providers = CANCEL_PROVIDERS) => {
   if (!gate.verdict.ok) return fail(json, gate.verdict.error);
   const opened = { root: gate.root };
   // WHY: the selection scan writes no reap.json, so a dead worker's record names cancelled once the cancel record exists.
-  const call = callOf(options, env, startedMs, false);
+  const call = callOf(options, env, startedMs, false, reference, reference === null);
   const scan = await readViews(opened.root, call, providers);
   const target = providers.cancelTarget(scan.views, scan.lineage, reference);
   if (!target.ok) return fail(json, target.error);

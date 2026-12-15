@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
-/** @file Handles the `status` subcommand with the bounded view scan that the result and cancel handlers reuse: the overview of the session lineage, or one job with an optional wait slice. */
+/** @file Handles the `status` subcommand with the view scan that the result and cancel handlers reuse: the overview of the session lineage, or one job with an optional wait slice. */
 
 import { Buffer } from 'node:buffer';
 import { closeSync, fstatSync, openSync, readSync, readdirSync } from 'node:fs';
@@ -282,7 +282,7 @@ export const detailEntry = (entry, scan, call, providers) => {
 };
 
 const readWithin = (entries, deadlineMs, read) => {
-  // WHY: the scan stops at its deadline, so this shell loop breaks out instead of mapping every folder.
+  // WHY: the bounded pass stops at its deadline, so this loop breaks out instead of mapping every folder.
   const done = [];
   for (const entry of entries) {
     if (Date.now() >= deadlineMs) break;
@@ -406,27 +406,49 @@ const ticketReader = (root, call, scanned, providers) => (dir, id, options) => {
  */
 
 /**
- * Reads the job views of one workspace within the reader bounds, with the context that every view of the call needs.
+ * The facts that determine which workspace job views a call reads and how it reads them.
  *
- * The scan reads the newest 100 job folders by the time part of their ids plus every job with a
- * live entry, and stops at 600 ms from the start of the handler. On POSIX it reads the identity of
- * the workers of the 4 jobs with the oldest heartbeats older than 15 s and folds the answer into
+ * @typedef {object} ViewCall
+ * @property {string | null} sessionId - The session of the call.
+ * @property {string} workspaceKey - The workspace of the call.
+ * @property {boolean} write - Whether the readers may write `reap.json`.
+ * @property {number} startedMs - The start of the handler in epoch milliseconds.
+ * @property {string | null} home - The home folder used to shorten paths and mask text.
+ * @property {string | null} reference - The checked job reference, or null without one.
+ * @property {boolean} everyLive - Whether this is a cancel call without a reference.
+ */
+
+/**
+ * Reads the job views of one workspace, with the context that every view of the call needs.
+ *
+ * The scan first reads all listed folders that match the checked reference, or all listed folders
+ * with a live entry for a cancel without a reference. It then reads the remaining folders among
+ * the newest 100 and the older folders with live entries, stopping at 600 ms from the start of
+ * the handler. The time bound notice counts only this second pass. Folder views are newest first by
+ * the time part of their ids, followed by the ticket entries. On POSIX the scan reads the identity
+ * of the workers of the 4 jobs with the oldest heartbeats older than 15 s and folds the answer into
  * their views, so a pid that another process now holds reads as a lost worker. A writing scan
  * starts the reaper for each `reap.json` it wrote and, once the root accepts a write, for each
  * heartbeat older than 60 s; a reading scan writes nothing and starts no reaper.
  *
  * @param {string} root - The opened state root.
- * @param {{sessionId: string | null, workspaceKey: string, write: boolean, startedMs: number, home: string | null}} call - The facts of the call.
+ * @param {ViewCall} call - The facts of the call.
  * @param {ViewProviders} providers - The providers of the views.
  * @returns {Promise<ViewScan>} The scan.
+ * @throws {Error} When a state read or provider fails unexpectedly.
  */
 export const readViews = async (root, call, providers) => {
   const lineageOfCall = providers.lineage(root, call.sessionId);
   const listed = listJobs(root, { workspaceKey: call.workspaceKey }).toSorted(newestEntryFirst);
   const live = new Set(providers.liveJobIds(root));
-  const chosen = [...listed.slice(0, SCAN_FOLDERS), ...listed.slice(SCAN_FOLDERS).filter((entry) => live.has(entry.id))];
+  const isRequired = ({ id }) => (call.reference !== null && id.startsWith(call.reference)) || (call.everyLive && live.has(id));
+  const required = listed.filter(isRequired);
+  const chosen = listed.filter((entry, index) => (index < SCAN_FOLDERS || live.has(entry.id)) && !isRequired(entry));
   const options = { write: call.write, identityRead: false };
-  const read = readWithin(chosen, call.startedMs + SCAN_DEADLINE_MS, (entry) => ({ ...entry, observation: providers.observe(entry.dir, entry.id, options) }));
+  const observe = (entry) => ({ ...entry, observation: providers.observe(entry.dir, entry.id, options) });
+  const requiredRead = required.map(observe);
+  const boundedRead = readWithin(chosen, call.startedMs + SCAN_DEADLINE_MS, observe);
+  const read = [...requiredRead, ...boundedRead].toSorted(newestEntryFirst);
   const identities = await recheckIdentities(read, call, providers);
   const entries = [...identities.read, ...ticketEntries(root, call, new Set(listed.map((entry) => entry.id)), providers)];
   const details = entries.map((entry) => jobDetail(entry.observation.view.kind, entry.observation.records));
@@ -440,25 +462,30 @@ export const readViews = async (root, call, providers) => {
   return {
     ...partial,
     views: entries.map((entry) => detailEntry(entry, partial, call, providers)),
-    notices: [...(read.length < chosen.length ? [`Status read ${read.length} of ${chosen.length} job folders within its time bound.`] : []), ...identities.notices],
+    notices: [...(boundedRead.length < chosen.length ? [`Status read ${boundedRead.length} of ${chosen.length} job folders within its time bound.`] : []), ...identities.notices],
   };
 };
 
 /**
- * Builds the facts of one view call from its options and environment.
+ * Builds the facts of one view call from its options, environment and checked reference.
  *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call.
  * @param {number} startedMs - The start of the handler in epoch milliseconds.
  * @param {boolean} write - Whether the readers of the call may write `reap.json`.
- * @returns {{sessionId: string | null, workspaceKey: string, write: boolean, startedMs: number, home: string | null}} The facts of the call.
+ * @param {string | null} reference - The checked job reference, or null without one.
+ * @param {boolean} [everyLive] - True for a cancel without a reference.
+ * @returns {ViewCall} The facts of the call.
+ * @throws {Error} When the working directory cannot be resolved.
  */
-export const callOf = (options, env, startedMs, write) => ({
+export const callOf = (options, env, startedMs, write, reference, everyLive = false) => ({
   sessionId: sessionOf(options.session, env),
   workspaceKey: workspaceKey(process.cwd()).key,
   write,
   startedMs,
   home: homeOf(env),
+  reference,
+  everyLive,
 });
 
 /**
@@ -596,7 +623,7 @@ export const runInject = async (options, env, providers = PROVIDERS) => {
   try {
     const extra = ['args', 'args-file', 'timeout-ms', 'poll-interval-ms'].some((name) => options[name] !== undefined) || options.wait || options.all;
     if (extra) return fail(false, usageError('status --inject takes no arguments, no job id and no --wait.'), INJECT);
-    const call = callOf(options, env, Date.now(), false);
+    const call = callOf(options, env, Date.now(), false, null);
     const opened = openForRead(options);
     if (!opened.ok && !opened.error.missing) return fail(false, opened.error, INJECT);
     const root = opened.ok ? opened.root : null;
@@ -610,10 +637,13 @@ export const runInject = async (options, env, providers = PROVIDERS) => {
 /**
  * Runs `status`: lists the jobs of the session lineage, or shows one job and waits one slice when asked.
  *
+ * The overview uses the bounded scan. A checked reference can reach any matching folder in the workspace.
+ *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call.
  * @param {ViewProviders} [providers] - The providers of the views.
  * @returns {Promise<number>} The exit status.
+ * @throws {Error} When the state scan or a provider fails unexpectedly.
  */
 export const run = async (options, env, providers = PROVIDERS) => {
   if (options.inject) return runInject(options, env, providers);
@@ -630,7 +660,7 @@ export const run = async (options, env, providers = PROVIDERS) => {
   const opened = openForRead(options);
   if (!opened.ok && !opened.error.missing) return fail(json, opened.error);
   if (!opened.ok && request.reference) return fail(json, usageError(`No job ${request.reference} exists.`));
-  const call = callOf(options, env, startedMs, true);
+  const call = callOf(options, env, startedMs, true, request.reference);
   const root = opened.ok ? opened.root : null;
   const scan = root ? await readViews(root, call, providers) : emptyScan(call);
   if (request.reference) return reportJob(json, root, call, scan, request, env, providers);

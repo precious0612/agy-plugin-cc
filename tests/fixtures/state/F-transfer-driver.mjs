@@ -5,6 +5,7 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { run } from '../../../plugins/agy/scripts/lib/handlers/transfer.mjs';
+import { renderTransferResult } from '../../../plugins/agy/scripts/lib/render-transfer.mjs';
 import { createExclusive } from '../../../plugins/agy/scripts/lib/state.mjs';
 import { READER } from './F-fixtures.mjs';
 
@@ -31,7 +32,21 @@ const terminalLaunch = ({ stateRoot, workspace, request, moves = [] }) => {
     return { jobId, jobDir, workerPid: process.pid };
   }
   writeFileSync(join(jobDir, 'state.json'), JSON.stringify({ schemaVersion: 1, jobId, kind: 'seed', state: 'completed', phase: 'done', createdAt: at, updatedAt: at }));
-  writeFileSync(join(jobDir, 'result.json'), JSON.stringify({ schemaVersion: 1, jobId, kind: 'seed', outcome: { state: 'completed', failureClass: null }, rendered: '# Transfer\nOutcome: completed\n' }));
+  const outcome = { state: 'completed', failureClass: null };
+  const renderInput = {
+    form: 'seed',
+    jobId,
+    outcome: { ...outcome, schemaErrors: [] },
+    conversationId: '00000000-0000-4000-8000-0000000000aa',
+    agyVersion: '1.5.25',
+    response: 'Seeded the conversation.',
+    workspaceRoot: request.workspaceRoot,
+    handoff: request.handoffSummary,
+    ledger: { number: request.ledgerNumber + 1, created: true },
+    superseded: null,
+  };
+  const rendered = renderTransferResult(renderInput, '0123456789abcdef');
+  writeFileSync(join(jobDir, 'result.json'), JSON.stringify({ schemaVersion: 1, jobId, kind: 'seed', outcome, renderInput, rendered }));
   return { jobId, jobDir, workerPid: null };
 };
 

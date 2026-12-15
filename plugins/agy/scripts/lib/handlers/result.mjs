@@ -50,7 +50,7 @@ export const runInject = async (options, env, providers = PROVIDERS) => {
     if (['args', 'args-file'].some((name) => options[name] !== undefined)) return fail(false, usageError('result --inject takes no arguments and no job id.'), INJECT);
     const opened = openForRead(options);
     if (!opened.ok) return fail(false, opened.error.missing ? usageError('No job has run yet.') : opened.error, INJECT);
-    const scan = await readViews(opened.root, callOf(options, env, Date.now(), false), providers);
+    const scan = await readViews(opened.root, callOf(options, env, Date.now(), false, null), providers);
     const chosen = chooseFinished(scan, null, providers);
     if (!chosen.ok) return fail(false, chosen.error, INJECT);
     return report(false, null, `Newest finished job: ${chosen.view.id}\n\n${rendering(scan.entries.get(chosen.view.id), chosen.view)}`);
@@ -62,10 +62,13 @@ export const runInject = async (options, env, providers = PROVIDERS) => {
 /**
  * Runs `result`: renders the named job, or the newest finished job of the session lineage.
  *
+ * The default choice uses the bounded scan. A checked reference can reach any matching folder in the workspace.
+ *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call.
  * @param {import('./status.mjs').ViewProviders} [providers] - The providers of the views.
  * @returns {Promise<number>} The exit status.
+ * @throws {Error} When the state scan or a provider fails unexpectedly.
  */
 export const run = async (options, env, providers = PROVIDERS) => {
   if (options.inject) return runInject(options, env, providers);
@@ -80,7 +83,7 @@ export const run = async (options, env, providers = PROVIDERS) => {
   if (referenceError) return fail(json, referenceError);
   const opened = openForRead(options);
   if (!opened.ok) return fail(json, opened.error.missing ? usageError('No job has run yet.') : opened.error);
-  const scan = await readViews(opened.root, callOf(options, env, startedMs, true), providers);
+  const scan = await readViews(opened.root, callOf(options, env, startedMs, true, reference), providers);
   const chosen = chooseFinished(scan, reference, providers);
   if (!chosen.ok) return fail(json, chosen.error);
   const entry = scan.entries.get(chosen.view.id);

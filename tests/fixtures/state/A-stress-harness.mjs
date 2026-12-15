@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Runs one writer, one fake worker or one shared-index writer of the state-root stress test as its own process. */
+/** @file Provides the harness for the state-root stress test. */
 
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -8,13 +8,13 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { cancelTarget, selectJobs } from '../../../plugins/agy/scripts/lib/job-control.mjs';
 import { observeJob } from '../../../plugins/agy/scripts/lib/job-reader.mjs';
-import { lineage } from '../../../plugins/agy/scripts/lib/session-links.mjs';
+import { PAIR_WINDOW_MS, lineage } from '../../../plugins/agy/scripts/lib/session-links.mjs';
 import { readLinks } from '../../../plugins/agy/scripts/lib/state-sessions.mjs';
 import { prune } from '../../../plugins/agy/scripts/lib/state-prune.mjs';
 import { SCHEMA_VERSION, createExclusive, createTerminal, newJobId, readJobFiles, writeAtomic, writeTerminal } from '../../../plugins/agy/scripts/lib/state.mjs';
 import { PLUGIN_ROOT } from '../../helpers.mjs';
 import { seeded } from '../../generators.mjs';
-import { endInput, linkRequired, startInput, uuidOf } from './A-hook-inputs.mjs';
+import { endInput, startInput, uuidOf, withinEndDeadline } from './A-hook-inputs.mjs';
 
 const HARNESS = fileURLToPath(import.meta.url);
 const SESSION_HOOK = join(PLUGIN_ROOT, 'scripts', 'session-lifecycle-hook.mjs');
@@ -23,6 +23,73 @@ const LAUNCH_CAP = 4;
 
 /** The record readers that the prune of the stress test consults instead of the stubs of other packages. */
 export const STRESS_SOURCES = { listLive: () => ({ entries: [], invalid: [] }), listLeases: () => [], readGate: () => ({ status: 'absent', value: null, problem: null }), pruneSessionFiles: () => [] };
+
+/**
+ * Determines whether a clear pair ran within its bounds and wrote the expected records.
+ *
+ * A resumed session can already have end records, so only records created by this run count.
+ *
+ * @param {object} facts - The observations from the pair.
+ * @param {{durationMs: number}} facts.endRun - The SessionEnd run duration.
+ * @param {Readonly<Record<string, {reason: string | null}>>} facts.endRecordsBefore - End records by filename before SessionEnd.
+ * @param {Readonly<Record<string, {reason: string | null}>>} facts.endRecordsAfter - End records by filename after SessionEnd.
+ * @param {{source: string | null} | undefined} facts.startRecord - The new session's first start record.
+ * @param {number} facts.elapsedMs - Wall-clock milliseconds from the start of SessionEnd through the end of SessionStart.
+ * @returns {boolean} Whether the pair is clean.
+ */
+export const isCleanPair = ({ endRun, endRecordsBefore, endRecordsAfter, startRecord, elapsedMs }) => {
+  const added = Object.keys(endRecordsAfter).filter((name) => !Object.hasOwn(endRecordsBefore, name));
+  return (
+    withinEndDeadline(endRun) &&
+    added.length === 1 &&
+    endRecordsAfter[added[0]].reason === 'clear' &&
+    startRecord?.source === 'clear' &&
+    elapsedMs >= 0 &&
+    elapsedMs <= PAIR_WINDOW_MS
+  );
+};
+
+/**
+ * Checks one writer's clear links and counts its exact and relaxed pairs.
+ *
+ * A degraded pair can leave a half that affects later pairs. Such links can name a session from
+ * anywhere in the writer's history, including a session logged after the pair being checked.
+ *
+ * @param {ReadonlyArray<{type: string, sessionId?: string, predecessorId?: string, clean?: boolean}>} entries - The writer's log in order.
+ * @param {(sessionId: string) => Pick<import('../../../plugins/agy/scripts/lib/state-sessions.mjs').SessionLink, 'predecessorId' | 'clearedAtMs' | 'endHalfAtMs' | 'startHalfAtMs'> | undefined} readLink - Returns the session's link if present.
+ * @returns {{violations: {sessionId: string, reason: string}[], exactPairs: number, relaxedPairs: number}} The violations and pair counts.
+ * @throws {Error} If the supplied link reader throws.
+ */
+export const checkWriterLinks = (entries, readLink) => {
+  const sessions = new Set(entries.flatMap(({ sessionId, predecessorId }) => [sessionId, predecessorId]).filter((id) => id !== undefined));
+  const firstDegraded = entries.findIndex(({ type, clean }) => type === 'clear' && !clean);
+  const exactEnd = firstDegraded === -1 ? entries.length : firstDegraded;
+  const exactPairs = entries.slice(0, exactEnd).filter(({ type }) => type === 'clear').length;
+  const relaxedPairs = entries.slice(exactEnd).filter(({ type }) => type === 'clear').length;
+
+  const violations = entries.flatMap(({ type, sessionId, predecessorId }, index) => {
+    if (type !== 'clear' && type !== 'droppedEnd') return [];
+    const link = readLink(sessionId);
+    if (type === 'droppedEnd') {
+      return link === undefined ? [] : [{ sessionId, reason: 'droppedEnd session has a link' }];
+    }
+
+    const exact = index < exactEnd;
+    if (link === undefined) {
+      return exact ? [{ sessionId, reason: 'missing link for an exact pair' }] : [];
+    }
+
+    return [
+      exact && link.predecessorId !== predecessorId && 'wrong predecessor for an exact pair',
+      !sessions.has(link.predecessorId) && 'predecessor is outside the writer session history',
+      link.predecessorId === sessionId && 'link names its own session',
+      link.clearedAtMs !== Math.min(link.endHalfAtMs, link.startHalfAtMs) && 'clearedAtMs differs from the earlier half time',
+    ]
+      .filter(Boolean)
+      .map((reason) => ({ sessionId, reason }));
+  });
+  return { violations, exactPairs, relaxedPairs };
+};
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -43,7 +110,7 @@ const run = spawnSync(process.execPath, process.argv.slice(1), { input: process.
 process.exit(run.status ?? 1);`;
 
 const runHook = (context, event, input, { otherHost = false } = {}) => {
-  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: context.data, AGY_STRESS_INPUT: JSON.stringify(input) };
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: context.data, CLAUDE_CODE_SESSION_ID: input.session_id, AGY_STRESS_INPUT: JSON.stringify(input) };
   const args = otherHost ? ['-e', VIA_OTHER_HOST, SESSION_HOOK, event] : [SESSION_HOOK, event];
   const started = performance.now();
   const run = spawnSync(process.execPath, args, { env, input: JSON.stringify(input), cwd: context.cwd, encoding: 'utf8' });
@@ -66,6 +133,13 @@ const launch = (context) => {
 };
 
 const lineageOf = (context) => lineage(context.session, readLinks(context.root, context.session));
+
+const endRecords = (dir) =>
+  Object.fromEntries(
+    (existsSync(dir) ? readdirSync(dir) : [])
+      .filter((name) => /^end-\d+\.json$/.test(name))
+      .map((name) => [name, JSON.parse(readFileSync(join(dir, name), 'utf8'))]),
+  );
 
 const operations = {
   launch: (context) => (context.launches < LAUNCH_CAP ? (launch(context), { ...context, launches: context.launches + 1 }) : context),
@@ -91,19 +165,23 @@ const operations = {
   },
   clear: (context) => {
     const next = uuidOf(context.random);
-    const ended = runHook(context, 'SessionEnd', endInput({ sessionId: context.session, reason: 'clear', cwd: context.cwd }));
+    const endedDir = join(context.root, 'sessions', context.session);
+    const endRecordsBefore = endRecords(endedDir);
+    const startedAtMs = Date.now();
+    const endRun = runHook(context, 'SessionEnd', endInput({ sessionId: context.session, reason: 'clear', cwd: context.cwd }));
+    const endRecordsAfter = endRecords(endedDir);
     runHook(context, 'SessionStart', startInput({ sessionId: next, source: 'clear', cwd: context.cwd }));
-    // WHY: an entry that misses its bound rightly writes no half, and the unclaimed half of such a pair makes the next pairs of this host ambiguous, which yields no link; so only clean pairs of a writer without such a half must yield the link, and no pair may yield a wrong link.
-    const startRecord = join(context.root, 'sessions', next, 'start-1.json');
-    const started = existsSync(startRecord) ? JSON.parse(readFileSync(startRecord, 'utf8')) : undefined;
-    const clean = linkRequired(ended, started);
-    log(context.logPath, { type: 'link', sessionId: next, predecessorId: context.session, required: clean && !context.degradedClear });
-    return { ...context, session: next, degradedClear: context.degradedClear || !clean };
+    const elapsedMs = Date.now() - startedAtMs;
+    const startPath = join(context.root, 'sessions', next, 'start-1.json');
+    const startRecord = existsSync(startPath) ? JSON.parse(readFileSync(startPath, 'utf8')) : undefined;
+    const clean = isCleanPair({ endRun, endRecordsBefore, endRecordsAfter, startRecord, elapsedMs });
+    log(context.logPath, { type: 'clear', sessionId: next, predecessorId: context.session, clean });
+    return { ...context, session: next };
   },
   droppedEnd: (context) => {
     const next = uuidOf(context.random);
     runHook(context, 'SessionStart', startInput({ sessionId: next, source: 'clear', cwd: context.cwd }), { otherHost: true });
-    log(context.logPath, { type: 'nolink', sessionId: next });
+    log(context.logPath, { type: 'droppedEnd', sessionId: next });
     return { ...context, session: next };
   },
   resume: (context) => {
@@ -142,7 +220,8 @@ const pick = (random) => {
 
 const runWriter = ([root, key, cwd, data, seedText, logPath]) => {
   const random = seeded(Number(seedText));
-  const context = { root, key, cwd, data, logPath, random, session: uuidOf(random), launches: 0, degradedClear: false };
+  const context = { root, key, cwd, data, logPath, random, session: uuidOf(random), launches: 0 };
+  log(logPath, { type: 'start', sessionId: context.session });
   runHook(context, 'SessionStart', startInput({ sessionId: context.session, source: 'startup', cwd }));
   const finished = Array.from({ length: OPERATIONS }).reduce((current) => operations[pick(random)](current), context);
   log(logPath, { type: 'done', sessionId: finished.session, launches: finished.launches });

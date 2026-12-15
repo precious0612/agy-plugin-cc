@@ -165,13 +165,19 @@ const failureLine = (outcome) =>
     ? []
     : [FAILURE_EXTRA[outcome.failureClass] ?? FAILURE_TEXT[outcome.failureClass] ?? `The seed ended with ${outcome.failureClass}.`];
 
+/**
+ * Builds the seed's delegate lines with the whole cleaned response and its trailing whitespace removed.
+ *
+ * @param {Extract<TransferResultInput, {form: 'seed'}>} input - The seed result.
+ * @returns {string[]} The delegate lines, with no response line when the input response is empty.
+ */
 const seedBlock = (input) => {
   const { outcome, conversationId, workspaceRoot } = input;
   const usable = outcome.state === 'completed' || outcome.state === 'degraded';
   const lost = usable && input.ledger !== null && input.ledger.created === false;
   return [
     ...(conversationId ? [`Conversation: ${oneLine(conversationId, LIMITS.line)}   agy ${oneLine(input.agyVersion ?? 'unknown', LIMITS.line)}`] : []),
-    ...(input.response ? [clean(input.response, LIMITS.response).trimEnd()] : []),
+    ...(input.response ? [clean(input.response).trimEnd()] : []),
     ...(usable && conversationId ? resumeLines(workspaceRoot, conversationId) : []),
     ...((outcome.state === 'failed' || lost) && conversationId ? cleanLine(conversationId) : []),
   ];
@@ -212,6 +218,8 @@ const renderSeed = (input, nonce) => {
  * and the clean command as text; a cancelled seed shows only its conversation id. A completed seed
  * whose ledger create lost also shows the clean command. A superseded seed shows the reuse output of
  * the newer record. Text from agy stays inside the delegate block.
+ * The delegate block holds the whole cleaned response with trailing whitespace removed.
+ * An empty input response contributes no line.
  *
  * @param {TransferResultInput} outcome - The seed result or the reuse output.
  * @param {string} nonce - The rendering nonce that the shell drew.
