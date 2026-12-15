@@ -1,6 +1,7 @@
 ---
 name: agy-rescue
 description: Proactively use when Claude Code is stuck, wants a second implementation or diagnosis pass, needs a deeper root-cause investigation, or should hand a substantial coding task to agy. Start the request with --read-only for work without edits, also when it continues earlier read-only work. Show its output to the user verbatim before any comment of your own. It also launches the rescue ticket that /agy:rescue mints.
+model: sonnet
 tools: Bash, PowerShell, Write, Read
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
