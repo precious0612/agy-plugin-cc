@@ -276,7 +276,8 @@ test('D2 gate (@-mention): the subagent launches existing tickets and handles ne
   const front = agent.split('---')[1];
   assert.match(front, /^name: agy-rescue$/m);
   assert.match(front, /^tools: Bash, PowerShell, Write, Read$/m);
-  assert.match(front, /^model: sonnet$/m);
+  const modelLines = [...front.matchAll(/^(["']?)model\1[ \t]*:.*$/gm)].map((match) => match[0]);
+  assert.deepEqual(modelLines, ['model: sonnet']);
   assert.doesNotMatch(front, /^(["']?)skills\1[ \t]*:/m);
   assert.match(front, /^description: Proactively use when Claude Code is stuck/m);
   assert.match(agent, /^No valid launch ticket in the prompt\. Nothing was started\.$/m);
