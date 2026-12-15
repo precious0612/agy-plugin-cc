@@ -1,7 +1,7 @@
 {
   "name": "agy",
   "displayName": "Agy",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Get code reviews and hand off coding tasks to a second agent from your session; works with the Google Antigravity CLI.",
   "author": {
     "name": "precious0612"
