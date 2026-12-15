@@ -55,17 +55,23 @@ const refused = (message) => ({ ok: false, error: { type: 'usage_error', message
 
 test('A reference selects its job after the scan deadline at any age and across sessions', async (t) => {
   const cases = [];
-  forAll(48, 6299, (random) => {
-    const size = 1 + draw(random, 120);
-    cases.push({ size, position: draw(random, size), owner: OWNERS[draw(random, OWNERS.length)], finished: random() < 0.5, exact: random() < 0.5 });
+  forAll(48, 6299, (random, index) => {
+    const olderTarget = index % 3 === 0;
+    const size = olderTarget ? 101 + draw(random, 20) : 1 + draw(random, 120);
+    const position = olderTarget ? 100 + draw(random, size - 100) : draw(random, Math.min(size, 100));
+    const owner = OWNERS[draw(random, OWNERS.length)];
+    const finished = random() < 0.5;
+    const exact = random() < 0.5;
+    const live = random() < 0.5 && !finished;
+    cases.push({ size, position, owner, finished, exact, live });
   });
   for (const [index, generated] of cases.entries()) {
-    const { size, position, owner, finished, exact } = generated;
+    const { size, position, owner, finished, exact, live } = generated;
     const root = makeViewRoot(t);
     linkCaller(root);
     for (let slot = 0; slot < size; slot += 1) {
       const target = slot === position;
-      storeJob(root, { createdMs: BASE_MS - slot, sessionId: target ? owner : CALLER, finished: target && finished });
+      storeJob(root, { createdMs: BASE_MS - slot, sessionId: target ? owner : CALLER, finished: target && finished, live: target && live });
     }
 
     const id = jobIdOf('review', BASE_MS - position);
@@ -175,7 +181,7 @@ for (const [name, run, usePrefix] of [['status', status, true], ['result', resul
 for (const named of [true, false]) {
   test(`cancel ${named ? 'with a reference' : 'without a reference'} finds the job after a 650 ms provider delay`, async (t) => {
     const root = makeViewRoot(t);
-    const target = storeJob(root, { createdMs: BASE_MS, live: !named });
+    const target = storeJob(root, { createdMs: BASE_MS, live: true });
     storeJob(root, { createdMs: BASE_MS + 1, finished: true });
     const providers = delayed({ ...CANCEL_PROVIDERS, ackWaitMs: 0, startReaper: () => ({ started: false, requested: false }) });
     const options = { ...optionsFor(root, named ? target.id : ''), json: true };
@@ -185,6 +191,36 @@ for (const named of [true, false]) {
     assert.equal(readJsonIf(join(target.dir, 'cancel.json'))?.requestedBy, CALLER);
   });
 }
+
+test('status without a reference leaves a live job unread after a 650 ms provider delay', async (t) => {
+  const root = makeViewRoot(t);
+  storeJob(root, { createdMs: BASE_MS, live: true });
+  const options = { ...optionsFor(root, ''), json: true };
+  const output = await captureRun(() => status(options, {}, delayed(PROVIDERS)), root.repo);
+  assert.equal(output.code, 0, output.stdout);
+  const { jobs, notices } = JSON.parse(output.stdout);
+  assert.deepEqual(jobs, []);
+  assert.ok(notices.includes('Status read 0 of 1 job folders within its time bound.'));
+});
+
+test('cancel with an exact id reads only the named folder after a 650 ms provider delay', async (t) => {
+  const root = makeViewRoot(t);
+  const target = storeJob(root, { createdMs: BASE_MS, finished: true });
+  storeJob(root, { createdMs: BASE_MS + 1, live: true });
+  const observed = [];
+  const providers = delayed({
+    ...CANCEL_PROVIDERS,
+    observe: (dir, id, options, known) => {
+      observed.push(dir);
+      return CANCEL_PROVIDERS.observe(dir, id, options, known);
+    },
+  });
+  const options = { ...optionsFor(root, target.id), json: true };
+  const output = await captureRun(() => cancel(options, {}, providers), root.repo);
+  assert.equal(output.code, 0, output.stdout);
+  assert.equal(JSON.parse(output.stdout).job.id, target.id);
+  assert.deepEqual(observed, [target.dir]);
+});
 
 test('A reference without a job folder or a ticket fails in each handler', async (t) => {
   const root = makeViewRoot(t);
@@ -210,10 +246,22 @@ test('Status with a reference and no state root reports that the job does not ex
 
 test('The time bound notice counts only the bounded candidates and reads', async (t) => {
   const root = makeViewRoot(t);
-  const { id } = storeJob(root, { createdMs: BASE_MS, finished: true });
+  const reference = 'task';
+  const { id } = storeJob(root, { createdMs: BASE_MS, finished: true, kind: 'task' });
+  const createdMs = BASE_MS + 1;
+  writeJob(root, { id: jobIdOf('review', createdMs, 'task01'), kind: 'review', sessionId: CALLER, createdMs });
   for (let slot = 1; slot <= 101; slot += 1) storeJob(root, { createdMs: BASE_MS - slot, finished: true });
-  const call = callFor(root, id);
-  const named = await readViews(root.stateRoot, call, PROVIDERS);
+  const call = callFor(root, reference);
+  const observed = [];
+  const providers = {
+    ...PROVIDERS,
+    observe: (dir, jobId, options, known) => {
+      observed.push(jobId);
+      return PROVIDERS.observe(dir, jobId, options, known);
+    },
+  };
+  const named = await readViews(root.stateRoot, call, providers);
+  assert.deepEqual(observed, [id]);
   assert.deepEqual(named.views.map((view) => view.id), [id]);
   assert.deepEqual(named.notices, ['Status read 0 of 99 job folders within its time bound.']);
 
@@ -236,7 +284,7 @@ test('The required and bounded passes observe each folder once and return newest
         return PROVIDERS.observe(dir, id, options, known);
       },
     };
-    const scan = await readViews(root.stateRoot, callFor(root, reference, everyLive, Date.now()), providers);
+    const scan = await readViews(root.stateRoot, callFor(root, reference, everyLive, Date.UTC(2100, 0, 1)), providers);
     assert.deepEqual([...counts], observationOrder.map((id) => [id, 1]));
     assert.deepEqual([...scan.entries.keys()], [newest, middle, oldest]);
     assert.deepEqual(scan.notices, []);
