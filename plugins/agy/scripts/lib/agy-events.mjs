@@ -406,15 +406,18 @@ const actionDenials = (result) =>
     };
   });
 
-const targetlessMatch = (entries, action) => {
-  const sameAction = [...entries.values()].filter((entry) => entry.action === action);
+const denialKey = (action, target, kind) => JSON.stringify([action, target, kind]);
+
+const targetlessMatch = (entries, action, kind) => {
+  const sameKind = [...entries.values()].filter((entry) => entry.kind === kind);
+  const sameAction = sameKind.filter((entry) => entry.action === action);
   return sameAction.find((entry) => entry.target === null)
     ?? (sameAction.length === 1 ? sameAction[0] : undefined)
-    ?? (action === null && entries.size === 1 ? entries.values().next().value : undefined);
+    ?? (action === null && sameKind.length === 1 ? sameKind[0] : undefined);
 };
 
 /**
- * Groups denied steps by action and target, then attaches targetless evidence in its supplied order.
+ * Groups denied steps by evidence kind, action and target, then attaches targetless evidence in its supplied order.
  * A step label takes precedence because the step identifies the denied target.
  *
  * @param {DenialEvidence[]} denials - The normalized evidence of the run.
@@ -433,7 +436,7 @@ export const mergeDenials = (denials, steps) => {
     const tool = denial.tool ?? step?.name ?? null;
     const action = denial.action ?? (denial.source === 'notice' ? null : permissionAction(tool, isStep ? denial.text : null));
     const target = isStep ? step?.path ?? denial.target ?? null : null;
-    const prior = isStep ? entries.get(JSON.stringify([action, target])) : targetlessMatch(entries, action);
+    const prior = isStep ? entries.get(denialKey(action, target, denial.kind)) : targetlessMatch(entries, action, denial.kind);
     const label = prior?.label ?? denial.label;
     const entry = {
       action: prior ? prior.action : action,
@@ -444,7 +447,7 @@ export const mergeDenials = (denials, steps) => {
       allowRule: prior?.allowRule ?? denial.allowRule ?? null,
       ...(label != null ? { label } : {}),
     };
-    entries.set(JSON.stringify([entry.action, entry.target]), entry);
+    entries.set(denialKey(entry.action, entry.target, entry.kind), entry);
   }
   return [...entries.values()];
 };

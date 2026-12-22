@@ -18,6 +18,7 @@ for (const [location, folder, reason] of [
   ['HOME/Library/Caches', 'Library/Caches', 'location_cache'],
   ['custom TMPDIR', 'scratch', 'location_temp'],
   ['missing TMPDIR', 'work', null],
+  ['looping temporary and cache folders', 'outside', null],
 ]) {
   test(`preflight decides the command mode with ${location}`, async (t) => {
     // WHY: a workspace in the system temporary folder would mask the cache and sandbox decisions.
@@ -32,6 +33,10 @@ for (const [location, folder, reason] of [
       else process.env.TMPDIR = previous;
     });
     process.env.TMPDIR = join(home, 'scratch');
+    if (folder === 'outside') {
+      mkdirSync(join(home, 'Library'));
+      for (const path of [process.env.TMPDIR, join(home, '.cache'), join(home, 'Library', 'Caches')]) symlinkSync(path, path);
+    }
     if (reason !== null) mkdirSync(process.env.TMPDIR, { recursive: true });
     const env = fakeAgyEnv({ version: '1.5.32', extra: { HOME: home, USERPROFILE: home } });
     const spec = { kind: 'review', permissionProfile: 'review-read-only', cwd };

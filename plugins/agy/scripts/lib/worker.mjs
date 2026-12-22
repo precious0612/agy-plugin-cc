@@ -153,6 +153,12 @@ const runSpecOf = (job, settings, limits, defaults) => ({
   ...(settings.initCheck ? { initCheck: settings.initCheck } : {}),
 });
 
+const planFor = (spec, { userLists, transport, installation, commandMode }) => Object.freeze({
+  ...spec, userLists, transport, installation, commandMode,
+  ...(spec.initCheck ? { initCheck: Object.freeze({ ...spec.initCheck, commandMode }) } : {}),
+  permissionsProbe: spec.permissionsProbe === true || commandMode === 'sandboxed',
+});
+
 const activityOf = (version, step) => {
   if (!step) return 'none';
   if (step.commandTool) return 'command';
@@ -354,8 +360,8 @@ const candidatesOf = (want, workspaceKey, budget) =>
  * The worker writes the running state with its process identity, beats a heartbeat and watches for
  * `cancel.json`, which it acknowledges at once. It prepares the kind, takes its leases in the fixed
  * order (write slot, conversation, kind leases, run slot) while it waits in phase
- * `waiting-for-slot`, checks preflight, records the stdin event, confirms permissions when
- * required and starts the run through the port. Each supervision tick asks the liveness rules
+ * `waiting-for-slot`, checks preflight, confirms permissions when required,
+ * records the stdin event and starts the run through the port. Each supervision tick asks the liveness rules
  * for a stop and runs the stop sequence of the plan through the port. After the drain it writes
  * `drain.json`, releases its leases in reverse order, classifies the facts with the supervision
  * facts and writes `result.json`, within the reader bound, before the terminal `state.json`. It
@@ -727,6 +733,56 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
       if (handler.onEvent) handler.onEvent(job, event);
     };
 
+    const interrupted = () => {
+      if (reaped()) return { stop: true };
+      return watch.cancel || exists(file('cancel.json')) ? { settings: before.settings, cancelled: true } : null;
+    };
+
+    /**
+     * Confirms the final policy before prompt construction, checking a replacement overlay only when required.
+     *
+     * @param {import('./backend.mjs').RunSpec} spec - The job specification before policy selection.
+     * @param {import('./preflight.mjs').PreflightResult} selected - The initial preflight decision.
+     * @returns {Promise<{planned: ReturnType<typeof planFor>, probeFacts: import('./backend-print-probe.mjs').ProbeFacts | null} | {stop: true} | {settings: object, cancelled?: true, refused?: true}>} The confirmed plan and evidence, or an early worker outcome.
+     * @throws {Error} When preflight or permission confirmation fails.
+     */
+    const confirmPolicy = async (spec, selected) => {
+      const publish = (checked, probe) => {
+        checkedFacts = preflightJobFacts(checked, probe);
+        const { commandMode, commandModeReason, expectedPermissionMode } = checkedFacts;
+        const { record, ...summary } = checkedFacts.preflight;
+        const inheritance = { parts: record.parts, readErrors: record.readErrors };
+        save({ preflight: summary, inheritance, commandMode, commandModeReason, expectedPermissionMode });
+      };
+      const afterSelection = interrupted();
+      if (afterSelection?.stop) return afterSelection;
+      if (selected.refused || selected.error || afterSelection) {
+        publish(selected);
+        if (selected.refused) return { settings: before.settings, refused: true };
+        if (selected.error) throw selected.error;
+        return afterSelection;
+      }
+      // WHY: a sandboxed overlay can reveal restrictions absent from the saved settings.
+      const initial = planFor(spec, selected);
+      const first = selected.commandMode === 'sandboxed' ? await backend.confirmProfile(initial).catch((error) => {
+        if (!reaped()) publish(selected);
+        throw error;
+      }) : null;
+      if (reaped()) return { stop: true };
+      const checked = first ? preflight.applyProbeRules(selected, spec, first.rules) : selected;
+      const changed = checked.commandMode !== selected.commandMode;
+      const planned = changed ? planFor(spec, checked) : initial;
+      const confirmed = changed ? null : first;
+      publish(checked, confirmed);
+      const afterSelectionCheck = interrupted();
+      if (afterSelectionCheck) return afterSelectionCheck;
+      const probeFacts = planned.permissionsProbe && !confirmed
+        ? await backend.confirmProfile({ ...planned, reconfirm: changed })
+        : confirmed;
+      if (probeFacts && !confirmed) checkedFacts = preflightJobFacts(checked, probeFacts);
+      return Object.freeze({ planned, probeFacts });
+    };
+
     const started = await (async () => {
       const { settings } = before;
       try {
@@ -734,31 +790,21 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
         const defaults = readDefaults(stateRoot);
         cleanupJob.cleanup = defaults.values['conversation-cleanup']?.value === true;
         const spec = runSpecOf(job, settings, limits, defaults);
-        if (reaped()) return { stop: true };
-        if (watch.cancel || exists(file('cancel.json'))) return { settings, cancelled: true };
-        const checked = await preflight.runPreflight(job, spec, process.env, platform);
-        checkedFacts = preflightJobFacts(checked);
-        const { installation, commandMode, commandModeReason, expectedPermissionMode } = checkedFacts;
-        const { record, ...summary } = checkedFacts.preflight;
-        const inheritance = { parts: record.parts, readErrors: record.readErrors };
-        save({ preflight: summary, inheritance, commandMode, commandModeReason, expectedPermissionMode });
-        if (checked.refused) return { settings, refused: true };
-        if (checked.error) throw checked.error;
-        if (reaped()) return { stop: true };
-        if (watch.cancel || exists(file('cancel.json'))) return { settings, cancelled: true };
+        const initialStop = interrupted();
+        if (initialStop) return initialStop;
+        const selected = await preflight.runPreflight(job, spec, process.env, platform);
+        const policy = await confirmPolicy(spec, selected);
+        if (!('planned' in policy)) return policy;
+        const { planned, probeFacts } = policy;
+        const afterConfirmation = interrupted();
+        if (afterConfirmation) return afterConfirmation;
         const template = settings.template ?? readFileSync(settings.templatePath, 'utf8');
-        const turnText = handler.buildPrompt(request, template, settings.promptValues ?? {}, commandMode);
-        const planned = Object.freeze({
-          ...spec, turnText, userLists: checked.userLists, transport: checked.transport, installation, commandMode,
-          ...(spec.initCheck ? { initCheck: { ...spec.initCheck, commandMode } } : {}),
-          permissionsProbe: spec.permissionsProbe === true || (spec.permissionProfile === 'task-read-only' && commandMode === 'sandboxed'),
-        });
-        createExclusive(file('prompt.ndjson'), promptRecordOf(backend.encodeTurn(planned), settings.promptRecord));
-        const probeFacts = planned.permissionsProbe ? await backend.confirmProfile(planned) : null;
-        if (probeFacts) checkedFacts = preflightJobFacts(checked, probeFacts);
-        if (reaped()) return { stop: true };
-        if (watch.cancel || exists(file('cancel.json'))) return { settings, cancelled: true };
-        const handle = await backend.start(probeFacts ? { ...planned, probeFacts } : planned, onEvent);
+        const turnText = handler.buildPrompt(request, template, settings.promptValues ?? {}, planned.commandMode);
+        const run = Object.freeze({ ...planned, turnText, probeFacts });
+        createExclusive(file('prompt.ndjson'), promptRecordOf(backend.encodeTurn(run), settings.promptRecord));
+        const beforeStart = interrupted();
+        if (beforeStart) return beforeStart;
+        const handle = await backend.start(run, onEvent);
         return { settings, handle, preflight: checkedFacts.preflight };
       } catch (error) {
         return { settings, error };

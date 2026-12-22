@@ -21,14 +21,15 @@ export const ACTIVE = true;
  * What one masking pass wrote and removed.
  *
  * @typedef {object} LogCopies
- * @property {string[]} written - The masked copies that the pass created: `agy-log.txt` and `probe-log.txt`, or their `reap-` forms.
- * @property {string[]} removed - The raw logs that the pass removed: `agy.log` and `probe.log`.
+ * @property {string[]} written - The masked copies that the pass created, prefixed with `reap-` for a dead worker.
+ * @property {string[]} removed - The raw logs that the pass removed.
  */
 
 /** Each raw agy log of a job folder and the name of its masked copy. */
 const LOGS = Object.freeze([
   ['agy.log', 'agy-log.txt'],
   ['probe.log', 'probe-log.txt'],
+  ['probe-denied.log', 'probe-denied-log.txt'],
 ]);
 // WHY: the head holds the startup and settings lines and the tail holds the end of the run; diagnosis needs both and no more.
 const HEAD_BYTES = 64 * 1024;
@@ -197,10 +198,10 @@ export const readRunLog = (dir) => {
  * Each copy keeps a bounded head and tail of its raw log, masked with the redaction table,
  * because a raw agy log can hold the account address. The head and the tail hold whole lines
  * only, and a key block that is open where the tail starts stays masked, so no cut leaves part
- * of a masked value readable. The worker writes `agy-log.txt` and
- * `probe-log.txt` after the drain. The reaper of a dead worker writes `reap-agy-log.txt` and
- * `reap-probe-log.txt`. Every copy comes from an exclusive create, so a second pass keeps the
- * first copy. A raw log leaves only once its masked copy exists. A missing raw log yields no copy.
+ * of a masked value readable. The worker writes the masked copies after the drain.
+ * The reaper of a dead worker prefixes each copy with `reap-`. Every copy comes from an
+ * exclusive create, so a second pass keeps the first copy.
+ * A raw log leaves only once its masked copy exists. A missing raw log yields no copy.
  *
  * @param {string} dir - The job folder.
  * @param {LogCopyOptions} options - The name prefix of the copies and the home-folder prefix to mask.

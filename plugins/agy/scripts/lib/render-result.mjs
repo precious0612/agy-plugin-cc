@@ -20,8 +20,8 @@ const KINDS_WITH_RESUME = new Set(['review', 'task', 'seed', 'gate']);
 // WHY: the review renderer prints its own diagnostics, so the additions leave them out to avoid a second copy.
 const KINDS_WITH_DIAGNOSTICS = new Set(['review']);
 const LOG_NAMES = ['agy-log.txt', 'reap-agy-log.txt', 'stderr.log', 'events.ndjson', 'worker.log'];
-const PROBE_LOG_NAMES = ['probe-log.txt', 'reap-probe-log.txt'];
-const PROBE_KINDS = new Set(['review', 'gate', 'seed']);
+const PROBE_LOG_NAMES = ['probe-log.txt', 'probe-denied-log.txt', 'reap-probe-log.txt', 'reap-probe-denied-log.txt'];
+const PROBE_KINDS = new Set(['review', 'gate', 'seed', 'task']);
 
 /**
  * Renders the outcome of a terminal job when its kind rendering is unavailable.

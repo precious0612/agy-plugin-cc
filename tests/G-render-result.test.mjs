@@ -46,7 +46,7 @@ test('Result content: for every failure class the diagnostics sit outside the bl
     const outside = head.join('\n');
     assert.match(outside, new RegExp(`^- Exit: code 3\\. agy status: error\\. Class: ${failureClass}\\.$`, 'm'));
     assert.match(outside, /^- Logs: ~\/s\/jobs\/x\/agy-log\.txt, ~\/s\/jobs\/x\/stderr\.log, ~\/s\/jobs\/x\/worker\.log/m);
-    assert.equal(outside.includes('probe-log.txt'), kind !== 'task', 'only review, gate and seed jobs name the probe log');
+    assert.match(outside, /^- Logs: .*\/probe-log\.txt$/m, kind);
     for (const marker of Object.values(AGY)) {
       assert.ok(!outside.includes(marker), `${marker} stays out of the head`);
       assert.ok(block.join('\n').includes(marker), `${marker} sits in the block`);
@@ -172,4 +172,12 @@ test('QA-13 and billing fields: a finished single-job view shows the billing lin
   assert.match(renderJobStatus({ ...finished, timing: { elapsedMs: 1000 } }, 'n'), /^Billing route: plan quota\. Tokens: 1234\.$/m);
   const active = detailedView({ facts: { usageSoFar: 77, subagents: { active: 0, seen: 0 }, eventCount: null, lastStep: null } });
   assert.match(renderJobStatus({ ...active, timing: { elapsedMs: 1000, quietLine: null } }, 'n'), /^Tokens so far: 77\.$/m);
+});
+
+test('task diagnostics list only existing masked probe logs', () => {
+  const record = recordFor('task', 'failed', 'profile_unconfirmed');
+  for (const logs of [[], ['~/job/probe-log.txt'], ['~/job/reap-probe-log.txt']]) {
+    const { head } = resultAdditions(record, viewFor('task', record, { context: { logs } }));
+    assert.equal(head.at(-1), `- Logs: ${logs[0] ?? 'none exist'}`);
+  }
 });

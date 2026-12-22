@@ -6,7 +6,7 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'no
 import { isAbsolute, join, sep } from 'node:path';
 import process from 'node:process';
 import { HOOK_EVENTS } from './agy-conflicts.mjs';
-import { ACTION_KINDS } from './agy-tools.mjs';
+import { ruleSummary } from './agy-tools.mjs';
 import { AdapterError } from './backend-error.mjs';
 import { SCHEMA_VERSION } from './state.mjs';
 
@@ -543,10 +543,9 @@ const listSummary = (rules) => {
   const kinds = {};
   const targetsAll = new Set();
   for (const rule of rules) {
-    const match = /^([a-z_]+)\((.*)\)$/s.exec(rule.trim());
-    const kind = match && ACTION_KINDS.includes(match[1]) ? match[1] : 'other';
+    const { action: kind, targetsAll: wildcard } = ruleSummary(rule);
     kinds[kind] = (kinds[kind] ?? 0) + 1;
-    if (match && match[2].trim() === '*') targetsAll.add(kind);
+    if (wildcard) targetsAll.add(kind);
   }
   return { count: rules.length, kinds, targetsAll: [...targetsAll].sort() };
 };

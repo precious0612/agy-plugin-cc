@@ -136,21 +136,34 @@ const rule2Class = (run) => {
 
 const failure = (failureClass, message, facts) => Object.assign(new AdapterError(failureClass, message), { reason: 'permissions_probe', probeFacts: facts });
 
-const mismatchText = (confirmation) => confirmation.problems.map((entry) => (typeof entry.found === 'string' && entry.found.includes(' ') ? entry.found : entry.fact)).join('; ');
+const MISMATCHES = Object.freeze({
+  'probe.result': 'no probe result within the bound',
+  'probe.output': 'unreadable probe output',
+  'probe.exit': 'unsuccessful exit',
+  'probe.status': 'unexpected status',
+  'probe.num_turns': 'unexpected turn count',
+  'probe.conversation_id': 'unexpected conversation id',
+  'probe.global_allow': 'unexpected global allow list',
+  'probe.global_ask': 'unexpected global ask list',
+  'probe.global_deny': 'rules missing from the global deny list',
+});
+
+const mismatchText = ({ problems }) => problems.map(({ fact }) => MISMATCHES[fact] ?? 'unexpected permission facts').join('; ');
 
 /**
  * Runs the permissions probe of a run before its prompt. This is the `confirmProfile` operation of the backend port.
  *
  * The probe uses the overlay of the run plus `disableSlashCommands` false, writes
  * `profile-probe.json`, `probe.json` and, through agy, `probe.log`, and runs in the empty folder
- * `probe/` of the job within the startup bound. The bound is `supervision.startup.boundMs` of the
+ * `probe/` of the job within the startup bound. A replacement overlay uses the same folder
+ * and adds `-denied` before each file extension. The bound is `supervision.startup.boundMs` of the
  * RunSpec, so the shipped bounds and their shortened test values reach the probe; a RunSpec
  * without bounds gets `STARTUP_BOUND_MS`. A probe that exits non-zero or by a signal that the
  * plugin did not send fails with its rule-2 class. A probe whose output cannot be read, that misses
  * the bound, or whose facts contradict the profile fails with `profile_unconfirmed`, so no review
  * process starts.
  *
- * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec of the run.
+ * @param {Partial<import('./backend.mjs').RunSpec> & {reconfirm?: boolean}} runSpec - The job settings and whether the overlay changed.
  * @returns {Promise<ProbeFacts>} The probe facts of a passed check.
  * @throws {AdapterError} With a rule-2 class or `profile_unconfirmed` when the probe check fails, and with `capability_missing` when no agy runs; the error carries the probe facts.
  */
@@ -158,18 +171,20 @@ export const confirmProfile = async (runSpec) => {
   if (!hasProfile(runSpec.permissionProfile)) throw new AdapterError('capability_missing', `The permission profile ${runSpec.permissionProfile} is not available.`);
   const env = process.env;
   const jobDir = dirname(runSpec.settingsPath);
+  const probeName = runSpec.reconfirm ? 'probe-denied' : 'probe';
   const probeDir = join(jobDir, 'probe');
   mkdirSync(probeDir, { recursive: true, mode: 0o700 });
   const userLists = runSpec.userLists ?? readUserLists(env);
   const profileOverlay = overlay(runSpec.permissionProfile, userLists, runSpec);
-  const profilePath = join(jobDir, 'profile-probe.json');
+  const profilePath = join(jobDir, `profile-${probeName}.json`);
   createExclusive(profilePath, { ...profileOverlay, disableSlashCommands: false });
   const installation = runSpec.installation ?? pickInstallation(env);
   const { candidate, identity, version } = installation;
   const started = Date.now();
-  const args = ['-p', '/permissions', '--output-format', 'json', '--settings', profilePath, '--log-file', join(jobDir, 'probe.log')];
+  const args = ['-p', '/permissions', '--output-format', 'json', '--settings', profilePath, '--log-file', join(jobDir, `${probeName}.log`)];
   checkInstallation(installation);
-  const run = await runProbe(candidate, args, probeDir, agyProbeEnv(env), runSpec.supervision?.startup?.boundMs ?? STARTUP_BOUND_MS, env.HOME ?? env.USERPROFILE ?? null);
+  const homePrefix = env.HOME ?? env.USERPROFILE ?? null;
+  const run = await runProbe(candidate, args, probeDir, agyProbeEnv(env), runSpec.supervision?.startup?.boundMs ?? STARTUP_BOUND_MS, homePrefix);
   const sameBinary = sameIdentity(identity, binaryIdentity(candidate.path));
   const parsed = toProbeFacts(run.stdout);
   const facts = {
@@ -188,7 +203,7 @@ export const confirmProfile = async (runSpec) => {
   const ownFailure = !run.pluginStop && (run.exit.code !== 0 || Boolean(run.exit.signal));
   const confirmation = ownFailure ? null : confirmProbe(runSpec.initCheck ?? { profile: runSpec.permissionProfile, commandMode: runSpec.commandMode }, facts, { ...runSpec, probeFacts: facts });
   const recorded = { ...facts, ...(confirmation ? { confirmation } : {}) };
-  createExclusive(join(jobDir, 'probe.json'), { schemaVersion: SCHEMA_VERSION, envelope: run.stdout.slice(0, STDOUT_LIMIT), facts: recorded });
+  createExclusive(join(jobDir, `${probeName}.json`), { schemaVersion: SCHEMA_VERSION, envelope: run.stdout.slice(0, STDOUT_LIMIT), facts: recorded });
   if (!sameBinary) throw Object.assign(failure('profile_unconfirmed', 'The agy binary changed during the permissions probe.', recorded), { reason: 'binary_changed' });
   if (ownFailure) throw failure(rule2Class(run), 'The permissions probe ended before it answered.', recorded);
   if (!confirmation.ok) throw failure('profile_unconfirmed', `The permissions probe did not confirm the profile: ${mismatchText(confirmation)}.`, recorded);

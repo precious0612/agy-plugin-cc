@@ -93,7 +93,7 @@ const REAPER_AGE_MS = 60_000;
 const EVENTS_TAIL_BYTES = 16 * 1024;
 const INJECT = Object.freeze({ inject: true });
 const RELATIONS = Object.freeze({ this: 'this session', linked: 'linked session', other: 'other session', none: 'no session' });
-const LOG_NAMES = new Set(['agy-log.txt', 'reap-agy-log.txt', 'stderr.log', 'events.ndjson', 'worker.log', 'probe-log.txt', 'reap-probe-log.txt']);
+const LOG_NAMES = new Set(['agy-log.txt', 'reap-agy-log.txt', 'stderr.log', 'events.ndjson', 'worker.log', 'probe-log.txt', 'probe-denied-log.txt', 'reap-probe-log.txt', 'reap-probe-denied-log.txt']);
 const PENDING_NOTICE = 'The worker is gone; terminal record pending.';
 const GATE_OFF = Object.freeze({ enabled: false, failurePolicy: null, newestStop: null, breaker: null });
 // WHY: a ticket has no worker, no live entry and no lease, so only the clock of the reader decides its view.

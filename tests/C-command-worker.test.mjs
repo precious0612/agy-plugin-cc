@@ -3,11 +3,13 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { readPromptTemplate, readSchema } from '../plugins/agy/scripts/lib/assets.mjs';
+import { overlay } from '../plugins/agy/scripts/lib/agy-profiles.mjs';
 import * as resultHandler from '../plugins/agy/scripts/lib/handlers/result.mjs';
 import * as statusHandler from '../plugins/agy/scripts/lib/handlers/status.mjs';
 import { ensureWorkspace, newJobId, openRoot } from '../plugins/agy/scripts/lib/state.mjs';
@@ -21,7 +23,7 @@ const text = 'Investigate {{X}} verbatim';
 const targets = ['distinctive-allow', 'distinctive-ask', 'distinctive-deny'];
 const permissions = { allow: [`command(${targets[0]})`], ask: [`read_file(${targets[1]})`], deny: [`read_file(${targets[2]})`] };
 
-const exercise = async (t, { kind = 'task', settings = { permissions }, reported = 'proceed-in-sandbox', version = '1.5.32', swap, extra, cancel = false, missingTemplate = false, steps = [] } = {}) => {
+const exercise = async (t, { kind = 'task', settings = { permissions }, reported = 'proceed-in-sandbox', version = '1.5.32', swap, extra, cancel = false, missingTemplate = false, steps = [], envelopes, stopAtProbe } = {}) => {
   const base = makeTempDir(t);
   // WHY: the OS temporary folder is a writable mount and cannot exercise the sandboxed policy.
   const root = realpathSync(mkdtempSync(join(REPO_ROOT, 'tests', '.command-workspace-')));
@@ -38,12 +40,19 @@ const exercise = async (t, { kind = 'task', settings = { permissions }, reported
   const dir = join(ensureWorkspace(stateRoot, workspace), 'jobs', jobId);
   mkdirSync(join(dir, 'assets'), { recursive: true });
   const task = kind === 'task';
-  const assets = task ? ['task-continue', 'read-only-task', 'tool-rules-sandboxed', 'tool-rules-denied'] : ['review', 'boundary-instructions'];
+  const gate = kind === 'gate';
+  const assets = gate ? ['stop-review-gate', 'tool-rules-denied', 'tool-rules-sandboxed'] : task ? ['task-continue', 'read-only-task', 'tool-rules-sandboxed', 'tool-rules-denied'] : ['review', 'boundary-instructions'];
   for (const name of assets) if (!missingTemplate || name !== 'review') writeFileSync(join(dir, 'assets', `${name}.md`), readPromptTemplate(name));
-  if (!task) writeFileSync(join(dir, 'assets', 'review-output.schema.json'), JSON.stringify(readSchema('review-output')));
+  const schema = gate ? 'stop-gate-output' : 'review-output';
+  if (!task) writeFileSync(join(dir, 'assets', `${schema}.schema.json`), JSON.stringify(readSchema(schema)));
+  if (gate) writeFileSync(join(dir, 'message.txt'), text);
   const request = {
     schemaVersion: 1, jobId, kind, sessionId: '11111111-1111-4111-8111-111111111111', createdAt: new Date().toISOString(),
     workspaceKey: workspace.key, workspaceRoot: root, cwd: root, profile: task ? 'task-read-only' : 'review-read-only',
+    ...(gate ? {
+      message: { size: Buffer.byteLength(text), digest: createHash('sha256').update(text).digest('hex') },
+      window: { note: 'no_mark', baseCommit: '', head: '', paths: [], jobPaths: [] },
+    } : {}),
     taskText: text, target: { kind: 'working-tree', scope: 'working-tree' }, flags: {},
   };
   writeFileSync(join(dir, 'request.json'), JSON.stringify(request));
@@ -56,7 +65,21 @@ const exercise = async (t, { kind = 'task', settings = { permissions }, reported
   const launcher = join(base, 'launcher.mjs');
   const inherited = join(dir, 'inherited.json');
   writeFileSync(launcher, `
-    import { existsSync, writeFileSync } from 'node:fs';
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    const dir = ${JSON.stringify(dir)};
+    const envelopes = ${JSON.stringify(envelopes)};
+    if (envelopes && process.argv.includes('/permissions')) {
+      const second = existsSync(dir + '/probe.json');
+      const state = JSON.parse(readFileSync(dir + '/state.json', 'utf8'));
+      if (existsSync(dir + '/prompt.ndjson') || state.commandMode === 'sandboxed') process.exit(2);
+      process.env.FAKE_AGY_PROBE_ENVELOPE = JSON.stringify(envelopes[Number(second)]);
+      const stop = ${JSON.stringify(stopAtProbe)};
+      if (stop && stop.at === Number(second) + 1) writeFileSync(dir + '/' + stop.name + '.json', '{}');
+    }
+    if (envelopes && process.argv.includes('--input-format')) {
+      writeFileSync(dir + '/stream-path.json', JSON.stringify(process.env.PATH));
+      if (${gate}) writeFileSync(dir + '/gate-digest.json', readFileSync(dir + '/prompt.ndjson'));
+    }
     if (process.argv.includes('--version') && ${cancel}) writeFileSync(${JSON.stringify(join(dir, 'cancel.json'))}, '{}');
     if (process.argv.includes('--version') && !existsSync(${JSON.stringify(inherited)})) process.exit(2);
     await import(${JSON.stringify(pathToFileURL(FAKE_AGY).href)});
@@ -77,6 +100,9 @@ const exercise = async (t, { kind = 'task', settings = { permissions }, reported
   const read = (file) => readJson(join(dir, file));
   const state = read('state.json');
   const result = read('result.json');
+  const callsPath = join(base, 'calls.ndjson');
+  const calls = existsSync(callsPath) ? parseNdjson(readFileSync(callsPath, 'utf8')) : [];
+  if (stopAtProbe?.name === 'reap') return { read, result, calls };
   assert.ok(existsSync(inherited), JSON.stringify(result?.outcome));
   for (const name of ['inherited.json', 'state.json', 'result.json']) {
     for (const target of targets) assert.ok(!readFileSync(join(dir, name), 'utf8').includes(target), name);
@@ -85,8 +111,7 @@ const exercise = async (t, { kind = 'task', settings = { permissions }, reported
   for (const target of targets) assert.ok(!JSON.stringify(jobFacts).includes(target));
   assert.equal(jobFacts.commandMode, state.commandMode);
   assert.equal(jobFacts.expectedPermissionMode, state.expectedPermissionMode);
-  const calls = join(base, 'calls.ndjson');
-  return { read, state, result, root, stateRoot, request, dir, calls: existsSync(calls) ? parseNdjson(readFileSync(calls, 'utf8')) : [] };
+  return { read, state, result, root, stateRoot, request, dir, calls };
 };
 
 for (const sandbox of [true, false]) {
@@ -209,6 +234,7 @@ test('a sandboxed rescue keeps its decision on a permissions mismatch and sends 
   assert.equal(result.outcome.failureClass, 'profile_unconfirmed');
   assert.deepEqual(calls.map(({ kind }) => kind), ['version', 'permissions']);
   assert.equal(read('probe.json').facts.confirmation.ok, false);
+  assert.equal(read('prompt.ndjson'), undefined);
 });
 
 test('cancellation after selection keeps the decision without creating a prompt', async (t) => {
@@ -224,7 +250,7 @@ test('a missing review template after selection keeps the decision and ends the 
   assert.equal(state.commandMode, 'sandboxed');
   assert.equal(result.outcome.failureClass, 'preparation_failed');
   assert.equal(read('prompt.ndjson'), undefined);
-  assert.deepEqual(calls.map(({ kind }) => kind), ['version']);
+  assert.deepEqual(calls.map(({ kind }) => kind), ['version', 'permissions']);
 });
 
 for (const list of ['ask', 'deny']) {
@@ -268,4 +294,121 @@ test('the worker stores denial labels for reviews and read-only rescues, and res
     assert.match(legacy.stdout, /Denied actions:\n- read_file:/);
     assert.doesNotMatch(legacy.stdout, /user ask rule/);
   }
+});
+
+const privateTarget = 'scope-target.invalid';
+const scopeEnvelopes = (scope, list, action = 'read_url') => ['sandboxed', 'denied'].map((commandMode) => {
+  const effective = overlay('review-read-only', permissions, { commandMode }).permissions;
+  const rule = `${action}(${privateTarget})`;
+  const global = { scope: 'global', ...effective };
+  const shared = { scope: 'shared' };
+  const entry = scope === 'global' ? global : shared;
+  entry[list] = [...(entry[list] ?? []), rule];
+  return { status: 'SUCCESS', num_turns: 0, command: { data: { permissions: [shared, global] } } };
+});
+
+for (const kind of ['review', 'task', 'gate']) {
+  for (const [scope, list] of [['shared', 'deny'], ['shared', 'ask'], ['global', 'deny']]) {
+    test(`${kind} switches off commands for a ${scope} read_url ${list} before building its prompt`, async (t) => {
+      const path = `/custom/bin:${process.env.PATH}`;
+      const { read, state, calls, result, stateRoot, root, request, dir } = await exercise(t, {
+        kind, reported: 'request-review', envelopes: scopeEnvelopes(scope, list), extra: { FAKE_AGY_MODE: 'F-log-writer', PATH: path },
+      });
+      const second = kind !== 'task';
+      assert.deepEqual(calls.map((call) => call.kind), ['version', 'permissions', ...(second ? ['permissions'] : []), 'stream']);
+      for (const record of [state, state.preflight]) {
+        assert.equal(record.commandMode, 'denied');
+        assert.equal(record.commandModeReason, 'read_url_rule');
+      }
+      assert.equal(state.preflight.pinned.terminalSandbox, false);
+      assert.equal(state.preflight.pinned.toolPermission, 'request-review');
+      assert.equal(state.expectedPermissionMode, 'request-review');
+      assert.equal(state.initPermissionMode, state.expectedPermissionMode);
+      assert.equal(result.facts.confirmation.ok, true);
+      assert.ok(result.notices.some(({ id }) => id === 'commands_off_rule'));
+      assert.equal(read('probe.json').facts.confirmation.ok, true);
+      assert.equal(read('profile-probe.json').permissions.deny.includes('command(*)'), false);
+      assert.equal(read('probe-denied.json')?.facts.confirmation.ok, second ? true : undefined);
+      const profile = read('profile.json');
+      assert.ok(profile.permissions.deny.includes('command(*)'));
+      if (second) assert.deepEqual(read('profile-probe-denied.json').permissions, profile.permissions);
+      const sent = calls.at(-1);
+      assert.equal(sent.argv.includes('--sandbox'), false);
+      assert.equal(read('stream-path.json'), path);
+      const prompt = JSON.parse(sent.stdin);
+      assert.ok(prompt.message.content.includes(readPromptTemplate('tool-rules-denied').trimEnd()));
+      assert.ok(!prompt.message.content.includes(readPromptTemplate('tool-rules-sandboxed').trimEnd()));
+      if (kind === 'gate') {
+        assert.equal(read('gate-digest.json').sha256, createHash('sha256').update(sent.stdin).digest('hex'));
+        assert.equal(read('prompt.ndjson'), undefined);
+      } else assert.deepEqual(read('prompt.ndjson'), prompt);
+      for (const name of ['state.json', 'inherited.json', 'result.json']) {
+        assert.ok(!readFileSync(join(dir, name), 'utf8').includes(privateTarget), name);
+      }
+      const args = { 'state-root': stateRoot, session: request.sessionId, args: request.jobId };
+      for (const handler of [statusHandler, resultHandler]) {
+        const shown = await captureRun(() => handler.run(args, {}), root);
+        assert.equal(shown.code, 0, shown.stderr);
+        assert.doesNotMatch(shown.stdout, /^Probe logs:/m);
+        if (handler === statusHandler) assert.match(shown.stdout, /^Commands: denied$/m);
+        else if (result.outcome.state === 'completed') assert.doesNotMatch(shown.stdout, /^- Logs:/m);
+        else {
+          const logs = shown.stdout.match(/^- Logs: .*$/m)?.[0] ?? '';
+          assert.match(logs, /probe-log\.txt/);
+          assert.equal(logs.includes('probe-denied-log.txt'), second);
+        }
+      }
+      assert.ok(existsSync(join(dir, 'probe-log.txt')));
+      assert.equal(existsSync(join(dir, 'probe-denied-log.txt')), second);
+      if (second) {
+        const { argv } = calls[2];
+        assert.equal(argv[argv.indexOf('--log-file') + 1], join(dir, 'probe-denied.log'));
+        assert.ok(!existsSync(join(dir, 'probe-denied.log')));
+        assert.doesNotMatch(readFileSync(join(dir, 'probe-denied-log.txt'), 'utf8'), /fixture\.person/);
+      }
+    });
+  }
+
+  test(`${kind} keeps the sandbox with a shared read_file deny and no second confirmation`, async (t) => {
+    const { state, result, calls } = await exercise(t, { kind, envelopes: scopeEnvelopes('shared', 'deny', 'read_file') });
+    assert.equal(state.commandMode, 'sandboxed');
+    assert.equal(state.commandModeReason, null);
+    assert.deepEqual(calls.map((call) => call.kind), ['version', 'permissions', 'stream']);
+    assert.ok(calls.at(-1).argv.includes('--sandbox'));
+    assert.equal(result.facts.confirmation.ok, true);
+  });
+}
+
+test('a failed replacement confirmation keeps both records and stops before the prompt', async (t) => {
+  const envelopes = scopeEnvelopes('shared', 'ask');
+  const { read, calls, result, state } = await exercise(t, { kind: 'review', envelopes: [envelopes[0], envelopes[0]] });
+  assert.equal(state.commandMode, 'denied');
+  assert.equal(result.outcome.failureClass, 'profile_unconfirmed');
+  assert.deepEqual(calls.map(({ kind }) => kind), ['version', 'permissions', 'permissions']);
+  assert.equal(read('probe.json').facts.confirmation.ok, true);
+  assert.equal(read('probe-denied.json').facts.confirmation.ok, false);
+  assert.equal(read('prompt.ndjson'), undefined);
+});
+
+for (const name of ['cancel', 'reap']) {
+  for (const at of [1, 2]) {
+    test(`${name} during permissions call ${at} prevents the next step`, async (t) => {
+      const { read, calls, result } = await exercise(t, { kind: 'review', envelopes: scopeEnvelopes('shared', 'deny'), stopAtProbe: { name, at } });
+      assert.deepEqual(calls.map(({ kind }) => kind), ['version', ...Array(at).fill('permissions')]);
+      assert.equal(read('prompt.ndjson'), undefined);
+      if (name === 'cancel') assert.equal(result.outcome.state, 'cancelled');
+      else assert.equal(result, undefined);
+    });
+  }
+}
+
+test('a multiline status remains in the permission record and never reaches plugin text', async (t) => {
+  const status = 'unexpected status from agy\nforged message';
+  const [envelope] = scopeEnvelopes('shared', 'deny');
+  const { read, result } = await exercise(t, { kind: 'review', envelopes: [{ ...envelope, status }] });
+  assert.equal(result.outcome.failureClass, 'profile_unconfirmed');
+  assert.equal(read('probe.json').facts.status, status);
+  assert.match(result.rendered, /unexpected status/);
+  assert.doesNotMatch(JSON.stringify(result), /forged message|status from agy/);
+  assert.equal(read('prompt.ndjson'), undefined);
 });

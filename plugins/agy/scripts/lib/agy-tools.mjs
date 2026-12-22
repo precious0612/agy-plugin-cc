@@ -5,6 +5,18 @@
 export const ACTION_KINDS = Object.freeze(['read_file', 'write_file', 'command', 'unsandboxed', 'mcp', 'execute_url', 'read_url', 'custom']);
 
 /**
+ * Classifies a permission rule without retaining its target.
+ *
+ * @param {string} rule - A permission list entry.
+ * @returns {Readonly<{action: string, targetsAll: boolean}>} The known action or other, and whether its target is a wildcard.
+ */
+export const ruleSummary = (rule) => {
+  const match = /^([a-z_]+)\((.*)\)$/s.exec(rule.trim());
+  const action = match && ACTION_KINDS.includes(match[1]) ? match[1] : 'other';
+  return Object.freeze({ action, targetsAll: match?.[2].trim() === '*' });
+};
+
+/**
  * The class of a tool: read, effect, web, fan-out or unknown.
  *
  * @typedef {'read' | 'effect' | 'web' | 'fanout' | 'unknown'} ToolClass
@@ -117,13 +129,13 @@ export const isSandboxedCommand = (step, version, mode) => mode === 'sandboxed' 
  * Reads the path that a tool step names, from the path parameter that the tool table of the version lists first among the parameters of the step.
  *
  * @param {string} version - The agy version of the run.
- * @param {string | null} name - The tool name of the step; web tools have no workspace path.
+ * @param {string | null} name - The tool name of the step; command and web tools have no workspace path.
  * @param {object | null} parameters - The parameters of the step.
  * @returns {string | null} The path as the step names it, or null when the step names none.
  */
 export const toolPath = (version, name, parameters) => {
   const { table } = tableFor(version);
-  if (table.web.includes(name)) return null;
+  if (name === table.command || table.web.includes(name)) return null;
   const key = table.pathParameters.find((parameter) => typeof parameters?.[parameter] === 'string');
   return key ? parameters[key] : null;
 };

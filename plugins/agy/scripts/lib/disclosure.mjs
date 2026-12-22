@@ -144,7 +144,7 @@ const README_ITEMS = Object.freeze([
   ],
   [
     'read-only-commands',
-    "On macOS with agy 1.5.32 or later, reviews, gate runs and read-only rescues run commands in the terminal sandbox of agy, unless the workspace lies in a temporary or cache folder, your saved Tool Permission is `always-proceed`, or you have a `read_url` deny or ask rule. Sandboxed commands cannot write the repository; they can write agy's temporary folder and build caches, and they read environment values and mounted files outside the repository without a report. The plugin rule `read_url(*)` lets agy's sandbox policy open every domain to them, so their requests can carry what they read to other sites. agy can run a command outside the sandbox, with your full rights, where a shared `command` grant of the Antigravity app covers it and no deny rule does; there it can read and change any file and reach any site, and its output does not mark such a run. Grant only commands that can neither write, read private data, reach the network nor start other programs.",
+    "On macOS with agy 1.5.32 or later, reviews, gate runs and read-only rescues run commands in the terminal sandbox of agy, unless the workspace lies in a temporary or cache folder, your saved Tool Permission is `always-proceed`, or your agy settings file or the shared scope of agy holds a `read_url` deny or ask rule. The plugin does not see rules of the project scope of agy. Sandboxed commands cannot write the repository; they can write agy's temporary folder and build caches, and they read environment values and mounted files outside the repository without a report. The plugin rule `read_url(*)` lets agy's sandbox policy open every domain to them, so their requests can carry what they read to other sites. agy can run a command outside the sandbox, with your full rights, where a shared `command` grant of the Antigravity app covers it and no deny rule does; there it can read and change any file and reach any site, and its output does not mark such a run. Grant only commands that can neither write, read private data, reach the network nor start other programs. The system folders lead the PATH of agy in these runs, so a system tool can take the place of your own tool of the same name.",
   ],
   ['state-root-in-workspace', 'A workspace that contains the plugin state folder exposes it to reviews. Setup refuses the gate there.'],
   [
@@ -167,7 +167,7 @@ const README_ITEMS = Object.freeze([
   ],
   [
     'terminal-sandbox',
-    "Write rescues run their commands in the terminal sandbox of agy. There commands can write the workspace, the temporary folder, build caches and the paths of your `write_file` allow rules; they read environment values and mounted files outside the repository without a report; a tool under your home folder can fail; git cannot write its index; network access is off except for the domains of your `read_url` allow rules, and a `read_url` deny or ask rule may not stop a command from reaching a domain that a broader `read_url` allow rule opens. agy runs a command outside the sandbox, with your full rights and network, only where your own `command` or `unsandboxed` allow rule, a shared grant included, covers it and no deny rule does, and its output does not mark such a run.",
+    "Write rescues run their commands in the terminal sandbox of agy. There commands can write the workspace, the temporary folder, build caches and the paths of your `write_file` allow rules; they read environment values and mounted files outside the repository without a report; a tool under your home folder can fail; the system folders lead the PATH of agy, so a system tool can take the place of your own tool of the same name; git cannot write its index; network access is off except for the domains of your `read_url` allow rules, and a `read_url` deny or ask rule may not stop a command from reaching a domain that a broader `read_url` allow rule opens. agy runs a command outside the sandbox, with your full rights and network, only where your own `command` or `unsandboxed` allow rule, a shared grant included, covers it and no deny rule does, and its output does not mark such a run.",
   ],
   ['untracked-race', 'The inline read of untracked files keeps a race window: a file can change between the check and the read.'],
   [
@@ -277,7 +277,7 @@ const VERSIONS = Object.freeze({
   'readme.hook-input': '6607492b94ceec55',
   'readme.review-reads': '97aa7acc8d70181f',
   'readme.web-reads': 'eaccf7b1a94bdd9c',
-  'readme.read-only-commands': 'cb7c9b23f17334ef',
+  'readme.read-only-commands': '27000d72b7e472ef',
   'readme.state-root-in-workspace': 'f3e3162936600afe',
   'readme.sandbox': '28b7fd330705b4ee',
   'readme.rescue-residuals': '9694cadce420a891',
@@ -285,7 +285,7 @@ const VERSIONS = Object.freeze({
   'readme.gate-placement': 'a0794858815498eb',
   'readme.unreadable-settings': '3cafd55d1046c6ec',
   'readme.environment': 'f3dd78873f3c86ca',
-  'readme.terminal-sandbox': '2cfbb8598e364caa',
+  'readme.terminal-sandbox': '0b05dde51bb29319',
   'readme.untracked-race': '26f8738f3e0c7140',
   'readme.billing': '34e5f48a370f5aed',
   'readme.node': 'f0c8976aede72aa4',
@@ -321,7 +321,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = 'd82c17fcb957ff53';
+const CATALOGUE_VERSION = '290b30d4f1328140';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 

@@ -304,3 +304,33 @@ test('merged denials prefer the step label and fall back to the targetless label
   assert.equal(mergeDenials([{ ...step, label: undefined }, notice], steps)[0].label, 'approval needed');
   assert.ok(!Object.hasOwn(mergeDenials([{ ...step, label: undefined }], steps)[0], 'label'));
 });
+
+test('targetless evidence joins only its own kind, including ambiguous actions and missing targets', () => {
+  const denied = { source: 'step', stepIndex: 1, kind: 'deny_rule', action: 'read_file', target: 'a' };
+  const approval = { ...denied, stepIndex: 2, kind: 'approval_unavailable', target: 'b' };
+  const notice = { source: 'notice', kind: approval.kind, action: denied.action, displayName: 'Read' };
+  const rejected = { ...notice, source: 'request', kind: 'request_rejected' };
+  for (const target of ['a', null]) {
+    const step = { ...denied, target };
+    for (const action of [null, denied.action]) {
+      const refusal = { ...notice, action };
+      assert.deepEqual(mergeDenials([step, refusal, rejected], []).map(({ kind }) => kind), [denied.kind, approval.kind, rejected.kind]);
+      assert.deepEqual(mergeDenials([step, approval, refusal], []).map(({ kind, displayName }) => [kind, displayName]),
+        [[denied.kind, null], [approval.kind, 'Read']]);
+    }
+  }
+  assert.equal(mergeDenials([denied, { ...approval, target: denied.target }, notice], []).length, 2);
+});
+
+test('a command with file parameters never supplies a workspace write path', () => {
+  for (const agyVersion of ['1.5.25', '1.5.32']) {
+    const { table } = tableFor(agyVersion);
+    const events = [table.command, 'write_file'].map((name, index) => toEvent(JSON.stringify({
+      event: 'step_update', step_update: {
+        state: 'DONE', step_index: index, step_type: 'tool', tool_name: name,
+        tool_info: { name, parameters: { Path: 'output.txt' } },
+      },
+    })));
+    assert.deepEqual(factsOf(events, { agyVersion }).toolSteps.map(({ path }) => path), [null, 'output.txt']);
+  }
+});

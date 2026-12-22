@@ -70,7 +70,7 @@ Step 5. Wait for the job. Run the first wait line:
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" status --state-root '${CLAUDE_PLUGIN_DATA}/state' --session '${CLAUDE_SESSION_ID}' --args '<job-id>' --wait --timeout-ms 20000
 ```
 
-- If the raw arguments hold `--background`, stop after this line. Return the launch output once. Then tell the user the job id and that `/agy:status <job-id>` shows its progress.
+- When the ticket output shows `Wait: no, the job runs in the background`, stop after this line. Return the launch output once. Then tell the user the job id and that `/agy:status <job-id>` shows its progress.
 - Otherwise, while the output names the job or its ticket as still active, `awaiting-launch` or `launching`, run the next wait line again:
 
 ```bash

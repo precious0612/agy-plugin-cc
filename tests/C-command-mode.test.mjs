@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decideCommandMode } from '../plugins/agy/scripts/lib/agy-command-mode.mjs';
+import { commandModeForRules, decideCommandMode } from '../plugins/agy/scripts/lib/agy-command-mode.mjs';
 import { confirm, overlay } from '../plugins/agy/scripts/lib/agy-profiles.mjs';
 import { buildArgv } from '../plugins/agy/scripts/lib/backend-print.mjs';
 import { forAll, randomString } from './generators.mjs';
@@ -81,3 +81,27 @@ for (const variant of ['review', 'adversarial-review', 'gate', 'task']) {
     }
   }
 }
+
+test('only a read_url deny or ask in an effective scope restricts sandboxed commands', () => {
+  forAll(5000, 421532, (random) => {
+    const list = (make, max) => Array.from({ length: Math.floor(random() * (max + 1)) }, make);
+    const scopes = list(() => {
+      const scope = pick(random, ['shared', 'global', 'project', randomString(random, 'scope xyz', 25)]);
+      const rules = list(() => {
+        const kind = pick(random, ['allow', 'ask', 'deny']);
+        const action = pick(random, ['read_url', 'read_url_content', 'read_file', 'command', 'execute_url', 'custom', 'READ_URL', 'other']);
+        const target = pick(random, ['*', 'read_url(*)', randomString(random, '🚀a()_ *\n\t\0/', 60)]);
+        const rule = pick(random, [`${action}(${target})`, ` \t${action}(${target})\n`, `${action} (${target})`, action, `${action}(${target})extra`]);
+        return { scope, kind, rule };
+      }, 8);
+      return rules;
+    }, 6);
+    const restricted = scopes.some((entries) => entries.some(({ kind, rule }) =>
+      kind !== 'allow' && rule.trim().startsWith('read_url(') && rule.trim().endsWith(')')));
+    const decision = commandModeForRules(scopes.flat());
+    assert.ok(Object.isFrozen(decision));
+    assert.deepEqual(decision, restricted
+      ? { commandMode: 'denied', commandModeReason: 'read_url_rule' }
+      : { commandMode: 'sandboxed', commandModeReason: null });
+  });
+});

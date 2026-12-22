@@ -308,7 +308,9 @@ test('IT4 check Denial sources: seven fixtures cover the seven source labels', (
   ];
   const sources = denialSources(denials, saved, 'review-read-only', context);
   assert.deepEqual(sources.map((source) => source.label), ['profile', 'user deny rule', 'user ask rule', 'other scope', 'approval needed', 'inherited conflict', 'answer table']);
-  assert.equal(sources[4].allowRule, 'command(make check)');
+  assert.equal(sources[4].allowRule, null);
+  assert.equal(denialSources([denials[4]], saved, 'task-read-only', context)[0].allowRule, null);
+  assert.equal(denialSources([denials[4]], saved, 'task-write', context)[0].allowRule, 'command(make check)');
   assert.equal(sources[5].conflict.id, 'K8');
   assert.deepEqual(sources.map((source) => source.denial), denials.map((_, index) => index));
   assert.deepEqual(new Set(sources.map((source) => source.label)), new Set(SOURCE_LABELS));

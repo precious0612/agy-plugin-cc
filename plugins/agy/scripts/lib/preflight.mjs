@@ -5,7 +5,7 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
-import { decideCommandMode } from './agy-command-mode.mjs';
+import { commandModeForRules, decideCommandMode } from './agy-command-mode.mjs';
 import { agyEnv } from './agy-env.mjs';
 import * as conflicts from './agy-conflicts.mjs';
 import { inventory as readInventory } from './agy-inventory.mjs';
@@ -129,20 +129,38 @@ const pinnedValues = (runSpec, userLists) => {
   const overlay = part.overlay(userLists, runSpec);
   const argv = part.argv(runSpec);
   const modeAt = argv.indexOf('--mode');
-  return {
+  return Object.freeze({
     agentMode: overlay.agentMode,
     toolPermission: overlay.toolPermission,
     allowNonWorkspaceAccess: overlay.allowNonWorkspaceAccess,
     mode: modeAt >= 0 ? argv[modeAt + 1] : null,
     terminalSandbox: argv.includes('--sandbox'),
-  };
+  });
 };
 
-const canonicalFolder = (path) => {
+const withPolicy = (checked, spec, policy) => Object.freeze({
+  ...checked, ...policy, pinned: pinnedValues({ ...spec, ...policy }, checked.userLists),
+});
+
+/**
+ * Pins the final read-only policy to the same settings and installation after checking effective rules.
+ *
+ * @param {PreflightResult} checked - The sandboxed preflight.
+ * @param {import('./backend.mjs').RunSpec} spec - The job specification.
+ * @param {import('./backend-print-probe.mjs').ProbeFacts['rules']} rules - Confirmed permission entries.
+ * @returns {PreflightResult} The original preflight or its restricted replacement.
+ */
+export const applyProbeRules = (checked, spec, rules) => {
+  const policy = commandModeForRules(rules);
+  return policy.commandMode === checked.commandMode ? checked : withPolicy(checked, spec, policy);
+};
+
+const canonicalFolder = (path, optional = false) => {
   try {
     return realpathSync.native(path);
   } catch (error) {
-    if (error.code === 'ENOENT') return path;
+    // WHY: a temporary or cache folder that cannot be resolved cannot contain the resolved workspace.
+    if (optional || error.code === 'ENOENT') return path;
     throw error;
   }
 };
@@ -155,8 +173,8 @@ const commandPolicy = (job, runSpec, settings, version, env, platform) => {
     version,
     toolPermission: settings.toolPermission,
     workspace: canonicalFolder(job.request.workspaceRoot ?? runSpec.cwd),
-    tempRoots: [canonicalFolder(tmpdir()), '/tmp', '/private/tmp', '/private/var/folders'],
-    cacheRoots: [canonicalFolder(join(home, '.cache')), canonicalFolder(join(home, 'Library', 'Caches'))],
+    tempRoots: [canonicalFolder(tmpdir(), true), '/tmp', '/private/tmp', '/private/var/folders'],
+    cacheRoots: [canonicalFolder(join(home, '.cache'), true), canonicalFolder(join(home, 'Library', 'Caches'), true)],
     readUrlDeny: Boolean(settings.permissions.deny.kinds.read_url),
     readUrlAsk: Boolean(settings.permissions.ask.kinds.read_url),
   });
@@ -191,8 +209,7 @@ export const runPreflight = async (job, runSpec, env, platform = process.platfor
     const installation = pickInstallation(env);
     selected = { ...base, installation };
     const policy = commandPolicy(job, runSpec, record.settings, installation.version, env, platform);
-    selected = { ...selected, ...policy };
-    return Object.freeze({ ...selected, pinned: pinnedValues({ ...runSpec, ...policy }, userLists) });
+    return withPolicy(selected, runSpec, policy);
   } catch (error) {
     return Object.freeze({ ...selected, error });
   }

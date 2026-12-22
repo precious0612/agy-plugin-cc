@@ -2,10 +2,24 @@
 /** @file Decides whether read-only shell commands are available and names the first condition that prevents them. */
 
 import { entryAtOrBelow } from './agy-profiles-task.mjs';
+import { ruleSummary } from './agy-tools.mjs';
 
 // WHY: commands stay denied on older versions because terminal sandbox write protection is confirmed only from this version onward.
 const SANDBOX_SUPPORT = Object.freeze({ '1.5.32': true });
 const inside = (path, roots) => roots.some((root) => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`));
+
+const denied = (commandModeReason) => Object.freeze({ commandMode: 'denied', commandModeReason });
+const SANDBOXED = Object.freeze({ commandMode: 'sandboxed', commandModeReason: null });
+
+/**
+ * Restricts a sandboxed job when any effective scope limits URL reads.
+ *
+ * @param {import('./backend-print-probe.mjs').ProbeFacts['rules']} rules - Confirmed permission entries across scopes.
+ * @returns {ReturnType<typeof decideCommandMode>} The final command policy.
+ */
+export const commandModeForRules = (rules) =>
+  rules.some(({ kind, rule }) => (kind === 'deny' || kind === 'ask') && ruleSummary(rule).action === 'read_url')
+    ? denied('read_url_rule') : SANDBOXED;
 
 /**
  * Selects one mode for a read-only job from resolved paths and settings summaries.
@@ -14,12 +28,11 @@ const inside = (path, roots) => roots.some((root) => path === root || path.start
  * @returns {Readonly<{commandMode: 'denied' | 'sandboxed', commandModeReason: string | null}>} The decision, with a reason only when commands stay off.
  */
 export const decideCommandMode = ({ platform, version, toolPermission, workspace, tempRoots, cacheRoots, readUrlDeny, readUrlAsk }) => {
-  const denied = (commandModeReason) => Object.freeze({ commandMode: 'denied', commandModeReason });
   if (platform !== 'darwin') return denied('platform');
   if (!entryAtOrBelow(SANDBOX_SUPPORT, version)) return denied('version');
   if (toolPermission === 'always-proceed') return denied('saved_mode');
   if (inside(workspace, tempRoots)) return denied('location_temp');
   if (inside(workspace, cacheRoots)) return denied('location_cache');
   if (readUrlDeny || readUrlAsk) return denied('read_url_rule');
-  return Object.freeze({ commandMode: 'sandboxed', commandModeReason: null });
+  return SANDBOXED;
 };
