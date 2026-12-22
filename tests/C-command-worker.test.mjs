@@ -256,7 +256,10 @@ test('a sandboxed rescue keeps its decision on a permissions mismatch and sends 
   assert.equal(state.preflight.pinned.terminalSandbox, true);
   assert.equal(result.outcome.failureClass, 'profile_unconfirmed');
   assert.deepEqual(calls.map(({ kind }) => kind), ['version', 'permissions']);
-  assert.equal(read('probe.json').facts.confirmation.ok, false);
+  const { confirmation } = read('probe.json').facts;
+  assert.equal(confirmation.ok, false);
+  const missing = confirmation.problems.find(({ fact }) => fact === 'probe.global_deny');
+  assert.deepEqual(missing?.expected, permissions.ask);
   assert.equal(read('prompt.ndjson'), undefined);
 });
 

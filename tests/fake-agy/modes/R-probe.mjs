@@ -18,8 +18,8 @@ const waitForSignal = () =>
 /**
  * Lists the deny rules that a probe variant reports in the global deny list.
  *
- * The mismatch variant leaves out the first rule the account would report, and the drop variant
- * leaves out the rule that FAKE_AGY_DROP_RULE names.
+ * The mismatch variant leaves out the last rule the account would report so it can omit an
+ * appended user rule. The drop variant leaves out the rule that FAKE_AGY_DROP_RULE names.
  *
  * @param {readonly string[]} deny - The deny rules supported by the account.
  * @param {string} variant - The probe variant.
@@ -28,7 +28,7 @@ const waitForSignal = () =>
  * @throws {Error} When the drop variant names no rule that the account would report.
  */
 const reportedDeny = (deny, variant, env) => {
-  if (variant === 'mismatch') return deny.slice(1);
+  if (variant === 'mismatch') return Object.freeze(deny.slice(0, -1));
   if (variant !== 'drop') return deny;
   if (!deny.includes(env.FAKE_AGY_DROP_RULE)) throw new Error(`fake agy: the account reports no deny rule ${env.FAKE_AGY_DROP_RULE} to drop`);
   return deny.filter((rule) => rule !== env.FAKE_AGY_DROP_RULE);

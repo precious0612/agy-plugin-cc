@@ -91,8 +91,8 @@ const probeProblems = (expected, facts) => {
   const wanted = facts.expectedDeny ?? expected.deny ?? [];
   const reportedDeny = facts.globalDeny ?? [];
   const found = new Set(reportedDeny);
-  // WHY: Accounts without this action omit its rules entirely, and even an allow rule for it grants nothing.
-  const supportsUnsandboxed = reportedDeny.some(isUnsandboxed);
+  // WHY: Accounts that ignore this action omit it everywhere. Any reported rule for it means the overlay must deny it.
+  const supportsUnsandboxed = reportedDeny.some(isUnsandboxed) || (facts.rules ?? []).some(({ rule }) => isUnsandboxed(rule));
   const missing = wanted.filter((rule) => !found.has(rule) && (supportsUnsandboxed || !isUnsandboxed(rule)));
   return [
     ...(facts.exit && (facts.exit.code !== 0 || facts.exit.signal) ? [problem('probe.exit', 0, facts.exit.signal ?? facts.exit.code)] : []),

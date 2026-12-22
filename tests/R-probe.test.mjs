@@ -112,7 +112,9 @@ test('E6: a probe mismatch, an unreadable output and a model turn each fail clos
   ]) {
     const { dir, outcome } = await probeWith(t, mode);
     assert.equal(outcome.error?.failureClass, 'profile_unconfirmed', mode);
-    assert.ok(outcome.error.probeFacts.confirmation.problems.some((entry) => entry.fact === fact), `${mode}: ${outcome.error.message}`);
+    const problem = outcome.error.probeFacts.confirmation.problems.find((entry) => entry.fact === fact);
+    assert.ok(problem, `${mode}: ${outcome.error.message}`);
+    if (mode === 'R-probe-mismatch') assert.deepEqual(problem.expected, [USER_RULE]);
     assert.ok(existsSync(join(dir, 'probe.json')), 'the probe facts stay on record');
   }
   const { outcome } = await probeWith(t, 'R-probe-unreadable');
