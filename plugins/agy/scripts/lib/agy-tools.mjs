@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Holds the tool table per agy version and resolves tool classes, permission actions and path parameters, without effects. */
 
-/** The documented permission actions of a rule `action(target)`. */
+/** The permission actions of a rule `action(target)`: the documented ones, and `custom`, which agy names only in denials of tools without an action of their own. */
 export const ACTION_KINDS = Object.freeze(['read_file', 'write_file', 'command', 'unsandboxed', 'mcp', 'execute_url', 'read_url', 'custom']);
 
 /**

@@ -31,7 +31,7 @@ const lines = (...parts) => parts.join('\n');
 
 const FIRST_RUN = lines(
   'agy plugin: every job sends code and text to the Google Antigravity service.',
-  "Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs; a write rescue edits your files, runs commands without asking each time, and can write the temporary and cache folders and, where your agy rules allow, other paths. Commands can read files outside the repository and environment values. Reviews, gate runs and read-only rescues can read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that can write temporary and cache folders; page requests and command network can carry what agy reads to other sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
+  "Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs; a write rescue edits your files, runs commands without asking each time, and can write the temporary and cache folders and, where your agy rules allow, other paths. Commands can read files outside the repository and environment values. Every review, gate run and rescue can search the web. Reviews, gate runs and read-only rescues can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that can write temporary and cache folders; searches, page requests and command network can carry what agy reads to other services and sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
   "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.",
   'Transfer sends a masked copy of this Claude session after you read the preview and confirm.',
   'Runs load your Antigravity configuration and every customization of the repository. Repository hooks run with your rights.',
@@ -44,7 +44,7 @@ const GATE = lines(
   'Review gate on for {{WORKSPACE_ROOT}}. Failure policy: {{POLICY}}.',
   'At each Stop with new edits, agy reviews them from the Stop hook, outside the Claude Code sandbox, with your full user access.',
   'The review runs in this repository and loads every repository customization, so its hooks and MCP server commands run with your rights.',
-  "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google. It can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that read files outside the repository and environment values and can write temporary and cache folders; page requests and command network can carry your edits, Claude's last message or what agy reads to other sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
+  "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google. It can also search the web, read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that read files outside the repository and environment values and can write temporary and cache folders; searches, page requests and command network can carry your edits, Claude's last message or what agy reads to other services and sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
   "Each review leaves a conversation in agy's history.",
   'Each review costs one or two permissions probes and one agy turn, and Claude waits up to 12 minutes at Stop.',
   'Run /agy:setup --disable-review-gate to turn the gate off.',
@@ -54,7 +54,7 @@ const TRANSFER = lines(
   'After the confirm, agy sends the pending handoff file to the Google Antigravity service as an Antigravity Interaction.',
   'The file holds masked user and assistant text of this session, tool names and paths. Redaction can miss secrets.',
   'The seed runs in this repository and loads every repository customization. Repository hooks and MCP server commands run with your rights.',
-  'The seed profile denies every permission action that agy documents. A step of an unmapped tool fails the seed only after it ran.',
+  'The seed profile denies every permission action that agy documents. A step outside them, such as a web search, fails the seed only after it ran.',
   'Google stores Interactions under its terms, which state no retention period. The README section "What leaves your machine" names their use.',
   'agy keeps the seeded conversation on this machine, and the opt-in cleanup never removes it.',
   'Your answer is a policy gate, not a security boundary. Inside this turn, the command\'s rule lets Claude run the confirm line without it.',
@@ -66,7 +66,7 @@ const EGRESS_ROWS = Object.freeze([
     'review',
     'review, adversarial review',
     'The rubric and the git context of the target: inline up to 2 files and 256 KiB, else as context files. Untracked text files up to 24 KiB. The focus text of an adversarial review. The patches go unmasked. The prompt rules of the job.',
-    "Repository files that agy reads, ignored files included; your and the repository's rules, skills and MCP tool lists; the URLs and the content of the pages that agy reads; command output, environment values and files outside the repository that commands read, and the network requests of commands, including commands that your shared command grants let run outside the sandbox.",
+    "Repository files that agy reads, ignored files included; your and the repository's rules, skills and MCP tool lists; web searches and their results; the URLs and the content of the pages that agy reads; command output, environment values and files outside the repository that commands read, and the network requests of commands, including commands that your shared command grants let run outside the sandbox.",
     'your `/agy:review` or `/agy:adversarial-review`',
     "The agy conversation; the job folder, with tool output and web content, within the retention bounds.",
   ],
@@ -74,7 +74,7 @@ const EGRESS_ROWS = Object.freeze([
     'rescue',
     'rescue',
     "The task text or the fixed follow-up text, after the prompt rules of the job.",
-    "A read-only rescue: as for a review. A write rescue: repository files that agy reads, ignored files included; your and the repository's customizations; command output, environment values and files outside the repository that commands read; web reads, page content and command network for the domains of your read_url allow rules, where a narrower read_url deny or ask rule may not stop a command; MCP calls under your rules; the full network of commands that your command or unsandboxed allow rules, shared grants included, let run outside the sandbox; subagent work.",
+    "A read-only rescue: as for a review. A write rescue: repository files that agy reads, ignored files included; your and the repository's customizations; command output, environment values and files outside the repository that commands read; web searches and their results; web page reads, page content and command network for the domains of your read_url allow rules, where a narrower read_url deny or ask rule may not stop a command; MCP calls under your rules; the full network of commands that your command or unsandboxed allow rules, shared grants included, let run outside the sandbox; subagent work.",
     '`/agy:rescue` or the `agy:agy-rescue` subagent, started by you or by Claude without a typed command, under your Claude Code permission rules',
     "The agy conversation, a resume target; the edits in the worktree; the job folder, with tool output and web content.",
   ],
@@ -90,7 +90,7 @@ const EGRESS_ROWS = Object.freeze([
     'seed',
     'transfer seed',
     'The pending handoff file: masked user and assistant text, tool names and paths.',
-    "Your and the repository's customizations. The profile denies every permission action of agy. A step of an unmapped tool fails the seed only after it ran.",
+    "Your and the repository's customizations. The profile denies every permission action that agy documents. A step outside them, such as a web search, fails the seed only after it ran.",
     'the confirm of a transfer preview',
     'The seeded agy conversation, a resume target; the ledger record.',
   ],
@@ -140,7 +140,7 @@ const README_ITEMS = Object.freeze([
   ],
   [
     'web-reads',
-    "Reviews, gate runs and read-only rescues may read public web pages under the plugin rule `read_url(*)`. Your own `read_url` deny and ask rules apply there as deny rules. A URL that agy requests can reach its site, and the content of a page that agy reads enters the agy conversation. agy's web search needs a permission that the plugin cannot grant, so a search attempt is refused and can end the run without an answer.",
+    "Reviews, gate runs and rescues may search the web. A search query reaches the search service that agy uses, and agy documents no permission rule for searches, so do not rely on your `read_url` rules to limit them. Reviews, gate runs and read-only rescues may also read public web pages under the plugin rule `read_url(*)`. Your own `read_url` deny and ask rules apply there as deny rules. A URL that agy requests can reach its site. Search results and the content of a page that agy reads enter the agy conversation. An agy hook that answers `ask` can make agy refuse a search, and the run can then end without an answer.",
   ],
   [
     'read-only-commands',
@@ -213,7 +213,7 @@ const README_ITEMS = Object.freeze([
   ['seed-resume-settings', 'The seeded conversation runs under your own agy settings and modes when you resume it.'],
   [
     'seed-profile',
-    'The seed profile denies every permission action that agy documents. A step of a tool outside those actions fails the seed only after it ran.',
+    'The seed profile denies every permission action that agy documents. A step outside them, such as a web search, fails the seed only after it ran.',
   ],
   [
     'agy-retention',
@@ -260,13 +260,13 @@ const README_INTRO = lines(
 
 // INVARIANT: each stored version equals the first 16 hex characters of the sha256 of its template; a test recomputes every one.
 const VERSIONS = Object.freeze({
-  'first-run': '94862dbae7efe42e',
-  gate: '83aa9e192780b9a4',
-  transfer: '3ec4eca06fcdc8ee',
-  'egress.review': '4c1e187194c02182',
-  'egress.rescue': '4520cc4a0a6d4042',
+  'first-run': 'f359060aad493979',
+  gate: '0cafb5731c222471',
+  transfer: 'ed427fb309fc8274',
+  'egress.review': 'be97756d8f2f52a7',
+  'egress.rescue': '97dfda7a6a3ac4a0',
   'egress.gate': 'b6dba1f6b826187b',
-  'egress.seed': '3e3cada7316e8196',
+  'egress.seed': '4cd1c567820b3d0a',
   'egress.probe': '43c90ebef8b75aa0',
   'egress.setup-probes': '1b701f599cc59221',
   'egress.cleanup': '2d02dd8918eabc77',
@@ -276,7 +276,7 @@ const VERSIONS = Object.freeze({
   'readme.repository-customizations': '60e1d255bbe883ee',
   'readme.hook-input': '6607492b94ceec55',
   'readme.review-reads': '97aa7acc8d70181f',
-  'readme.web-reads': 'eaccf7b1a94bdd9c',
+  'readme.web-reads': 'e8ee308fccde6abd',
   'readme.read-only-commands': '27000d72b7e472ef',
   'readme.state-root-in-workspace': 'f3e3162936600afe',
   'readme.sandbox': '28b7fd330705b4ee',
@@ -304,7 +304,7 @@ const VERSIONS = Object.freeze({
   'readme.redaction': '9c877d71227bb4f9',
   'readme.handoff-lag': 'f1beaa06a0a3d42c',
   'readme.seed-resume-settings': '705a6c1dca39fea3',
-  'readme.seed-profile': '1efff95d3d4d2320',
+  'readme.seed-profile': 'e0ab54de8cc05f74',
   'readme.agy-retention': '74d6c96d33dff548',
   'readme.cleanup-limits': '0fc63ca9baadbd3b',
   'readme.cleanup-scope': '70611c257cd68b07',
@@ -321,7 +321,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = '2c37da41f0caa56e';
+const CATALOGUE_VERSION = '2f697e00b70786b2';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 
