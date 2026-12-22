@@ -223,7 +223,7 @@ const effectTargets = (facts, commandMode) =>
     .filter((entry) => entry.toolClass === 'effect' && !isSandboxedCommand(entry, facts.agyVersion, commandMode) && (entry.lastState === 'done' || entry.open))
     .map((entry) => ({ tool: entry.name, target: entry.path, state: entry.open ? 'open' : entry.lastState }));
 
-const LOG_FILES = ['agy-log.txt', 'probe-log.txt', 'probe-denied-log.txt', 'stderr.log', 'events.ndjson', 'worker.log'];
+const LOG_FILES = Object.freeze(['agy-log.txt', 'probe-log.txt', 'stderr.log', 'events.ndjson', 'worker.log']);
 
 const diagnosticsOf = (facts, jobId) =>
   facts

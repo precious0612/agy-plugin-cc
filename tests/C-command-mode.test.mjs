@@ -22,13 +22,19 @@ test('the first unmet condition alone determines the command mode and reason', (
     const workspace = root + choose('', '/repo', '2', '-other/sub', '/x/y');
     const readUrlDeny = random() < 0.35;
     const readUrlAsk = random() < 0.35;
-    const decision = decideCommandMode({ platform, version, toolPermission, workspace, tempRoots, cacheRoots, readUrlDeny, readUrlAsk });
+    const unresolvedTemp = choose(false, true);
+    const unresolvedCache = choose(false, true);
+    const decision = decideCommandMode({
+      platform, version, toolPermission, workspace, readUrlDeny, readUrlAsk,
+      tempRoots: unresolvedTemp ? [...tempRoots, null] : tempRoots,
+      cacheRoots: unresolvedCache ? [...cacheRoots, null] : cacheRoots,
+    });
     const unmet = [
       [platform !== 'darwin', 'platform'],
       [/^1\.5\.(?:2[5-9]|3[01])$/.test(version), 'version'],
       [toolPermission === 'always-proceed', 'saved_mode'],
-      [/^\/(?:var\/scratch|tmp|private\/(?:tmp|var\/folders))(?:\/|$)/.test(workspace), 'location_temp'],
-      [/^\/home\/me\/(?:\.cache|Library\/Caches)(?:\/|$)/.test(workspace), 'location_cache'],
+      [unresolvedTemp || /^\/(?:var\/scratch|tmp|private\/(?:tmp|var\/folders))(?:\/|$)/.test(workspace), 'location_temp'],
+      [unresolvedCache || /^\/home\/me\/(?:\.cache|Library\/Caches)(?:\/|$)/.test(workspace), 'location_cache'],
       [readUrlDeny || readUrlAsk, 'read_url_rule'],
     ].find(([failed]) => failed);
     assert.deepEqual(decision, { commandMode: unmet ? 'denied' : 'sandboxed', commandModeReason: unmet?.[1] ?? null });

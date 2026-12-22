@@ -13,12 +13,14 @@ const SESSION = '11111111-1111-4111-8111-111111111111';
 const SETTINGS = '.gemini/antigravity-cli/settings.json';
 const ISOLATION_FLAGS = ['--include-default-customizations', '--agent', '--gemini-dir', '--app-data-dir'];
 
-for (const [location, folder, reason] of [
+for (const [location, folder, reason, loops = [], version = '1.5.32'] of [
   ['linked HOME/.cache', 'store', 'location_cache'],
   ['HOME/Library/Caches', 'Library/Caches', 'location_cache'],
   ['custom TMPDIR', 'scratch', 'location_temp'],
   ['missing TMPDIR', 'work', null],
-  ['looping temporary and cache folders', 'outside', null],
+  ['looping temporary and cache folders', 'outside', 'location_temp', ['scratch', '.cache', 'Library/Caches']],
+  ['a looping cache folder', 'outside', 'location_cache', ['.cache']],
+  ['a looping cache folder on an older agy', 'outside', 'version', ['.cache'], '1.5.31'],
 ]) {
   test(`preflight decides the command mode with ${location}`, async (t) => {
     // WHY: a workspace in the system temporary folder would mask the cache and sandbox decisions.
@@ -33,12 +35,13 @@ for (const [location, folder, reason] of [
       else process.env.TMPDIR = previous;
     });
     process.env.TMPDIR = join(home, 'scratch');
-    if (folder === 'outside') {
-      mkdirSync(join(home, 'Library'));
-      for (const path of [process.env.TMPDIR, join(home, '.cache'), join(home, 'Library', 'Caches')]) symlinkSync(path, path);
+    if (!loops.includes('scratch') && reason !== null) mkdirSync(process.env.TMPDIR, { recursive: true });
+    for (const loop of loops) {
+      const path = join(home, loop);
+      mkdirSync(dirname(path), { recursive: true });
+      symlinkSync(path, path);
     }
-    if (reason !== null) mkdirSync(process.env.TMPDIR, { recursive: true });
-    const env = fakeAgyEnv({ version: '1.5.32', extra: { HOME: home, USERPROFILE: home } });
+    const env = fakeAgyEnv({ version, extra: { HOME: home, USERPROFILE: home } });
     const spec = { kind: 'review', permissionProfile: 'review-read-only', cwd };
     const checked = await runPreflight({ dir: home, request: { workspaceRoot: cwd } }, spec, env, 'darwin');
     assert.ifError(checked.error);

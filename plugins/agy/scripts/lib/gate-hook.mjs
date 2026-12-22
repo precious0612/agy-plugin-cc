@@ -98,6 +98,7 @@ const WRITES_READ_BYTES = 2 * WRITES_CAP_BYTES;
 // WHY: the probe record holds up to 1 MiB of probe output, which JSON escaping can grow several times.
 const PROBE_READ_BYTES = 16 * 1024 * 1024;
 const PROBE_FILE = 'probe.json';
+const DENIED_PROBE_FILE = 'probe-denied.json';
 // WHY: a drift record lists up to 100,000 entries, each with its path, type, size and time.
 const DRIFT_READ_BYTES = 32 * 1024 * 1024;
 
@@ -386,7 +387,7 @@ const GATHERERS = Object.freeze({
 });
 
 /**
- * Tells whether the permissions probe of a gate job missed its startup bound, as `probe.json` records it.
+ * Tells whether the last recorded permissions probe of a gate job missed its startup bound.
  *
  * A probe stop with sign-in, network or sandbox evidence takes its startup class, so a
  * `profile_unconfirmed` with a missed probe bound has no startup evidence.
@@ -395,7 +396,10 @@ const GATHERERS = Object.freeze({
  * @returns {boolean} True when the probe record passes the reader checks and names a missed bound.
  */
 const probeMissedBound = (jobDir) => {
-  const read = readChecked(join(jobDir, PROBE_FILE), { maxBytes: PROBE_READ_BYTES });
+  const limits = { maxBytes: PROBE_READ_BYTES };
+  const denied = readChecked(join(jobDir, DENIED_PROBE_FILE), limits);
+  // WHY: the initial probe cannot explain a failed confirmation of the replacement overlay.
+  const read = denied.status === 'absent' ? readChecked(join(jobDir, PROBE_FILE), limits) : denied;
   return read.status === 'valid' && read.value?.facts?.missedBound === true;
 };
 

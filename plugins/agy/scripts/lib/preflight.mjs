@@ -159,8 +159,8 @@ const canonicalFolder = (path, optional = false) => {
   try {
     return realpathSync.native(path);
   } catch (error) {
-    // WHY: a temporary or cache folder that cannot be resolved cannot contain the resolved workspace.
-    if (optional || error.code === 'ENOENT') return path;
+    if (error.code === 'ENOENT') return path;
+    if (optional) return null;
     throw error;
   }
 };

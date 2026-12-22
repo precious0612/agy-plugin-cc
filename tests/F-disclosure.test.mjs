@@ -60,7 +60,7 @@ test('the rescue and setup egress rows disclose starts by the user or by Claude'
 });
 
 test('the review gate disclosure retains the version stored in existing consents', () => {
-  assert.deepEqual(acceptedVersions('gate'), [version('gate'), '7f366cc179ae56e4']);
+  assert.deepEqual(acceptedVersions('gate'), ['83aa9e192780b9a4', '7f366cc179ae56e4']);
   assert.equal(new Set(acceptedVersions('gate')).size, 2);
   for (const entry of entries()) {
     const accepted = acceptedVersions(entry.id);
@@ -75,6 +75,7 @@ test('text fills the parameters, ends with a line break and refuses a missing va
   assert.ok(gate.startsWith('Review gate on for /repo. Failure policy: block.\n'));
   assert.ok(gate.endsWith('\n'));
   assert.equal(gate.split('\n')[3], "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google. It can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that read files outside the repository and environment values and can write temporary and cache folders; page requests and command network can carry your edits, Claude's last message or what agy reads to other sites, and a shared agy command grant can let a command run outside the sandbox and change any file.");
+  assert.equal(gate.split('\n')[5], 'Each review costs one or two permissions probes and one agy turn, and Claude waits up to 12 minutes at Stop.');
   assert.deepEqual(entries().find((entry) => entry.id === 'gate').params, ['WORKSPACE_ROOT', 'POLICY']);
   assert.throws(() => text('gate', { POLICY: 'block' }), /WORKSPACE_ROOT/);
   assert.throws(() => text('no-such-text'), /no text/);
@@ -126,6 +127,8 @@ test('the README section renders the egress table, every item and the catalogue 
     assert.ok(section.includes(`\n- ${entry.template}\n`), entry.id);
   }
   assert.ok(section.includes(catalogueVersion()));
+  assert.ok(text('egress.probe').startsWith('| permissions probes of each review, gate and seed job, and of a read-only rescue that can run commands |'));
+  assert.ok(text('readme.billing').endsWith('Each gate run costs one or two permissions probes and one agy turn.\n'));
 });
 
 test('the README ends with the section exactly as the catalogue renders it', () => {

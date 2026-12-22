@@ -57,7 +57,7 @@ import { clean, delegateBlock, oneLine, LIMITS } from './render-text.mjs';
  * @property {import('./outcome.mjs').Notice[]} [notices] - The permission notices of the gate job.
  * @property {boolean} deadline - Whether the Stop entry reached the gate deadline and created `cancel.json`.
  * @property {GateVerdict | null} verdict - The schema-checked verdict of a completed or degraded job, else null.
- * @property {boolean} startupBoundMissed - Whether a `profile_unconfirmed` comes from a missed startup bound without startup evidence, as `probe.json` records the cause.
+ * @property {boolean} startupBoundMissed - Whether a `profile_unconfirmed` comes from a missed startup bound without startup evidence, using the last probe record for a probe failure.
  * @property {number} durationMs - The time from the launch to the end of the wait.
  * @property {string | null} [fix] - The fix text of the failure class from the guidance table, or null for the fixed text of this module.
  */

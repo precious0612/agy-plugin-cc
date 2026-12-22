@@ -46,7 +46,7 @@ const GATE = lines(
   'The review runs in this repository and loads every repository customization, so its hooks and MCP server commands run with your rights.',
   "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google. It can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that read files outside the repository and environment values and can write temporary and cache folders; page requests and command network can carry your edits, Claude's last message or what agy reads to other sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
   "Each review leaves a conversation in agy's history.",
-  'Each review costs one permissions probe and one agy turn, and Claude waits up to 12 minutes at Stop.',
+  'Each review costs one or two permissions probes and one agy turn, and Claude waits up to 12 minutes at Stop.',
   'Run /agy:setup --disable-review-gate to turn the gate off.',
 );
 
@@ -96,7 +96,7 @@ const EGRESS_ROWS = Object.freeze([
   ],
   [
     'probe',
-    "permissions probe of each review, gate, seed and sandboxed read-only rescue job",
+    'permissions probes of each review, gate and seed job, and of a read-only rescue that can run commands',
     'The `/permissions` literal and no repository content.',
     'The sign-in and configuration calls of an agy start.',
     'the consent point of its job',
@@ -172,7 +172,7 @@ const README_ITEMS = Object.freeze([
   ['untracked-race', 'The inline read of untracked files keeps a race window: a file can change between the check and the read.'],
   [
     'billing',
-    'Each job reports its billing route and its token usage. Under AI credits the payment source can stay unknown. Each gate run costs one permissions probe and one agy turn.',
+    'Each job reports its billing route and its token usage. Under AI credits the payment source can stay unknown. Each gate run costs one or two permissions probes and one agy turn.',
   ],
   ['node', 'A Node.js line past its end of life gets no fixes. A Node.js older than 12.17 cannot parse the entry guard.'],
   ['agy-settings-writes', "Every agy start, probes included, can rewrite the key order of agy's settings file and write caches under `~/.gemini`."],
@@ -261,13 +261,13 @@ const README_INTRO = lines(
 // INVARIANT: each stored version equals the first 16 hex characters of the sha256 of its template; a test recomputes every one.
 const VERSIONS = Object.freeze({
   'first-run': '94862dbae7efe42e',
-  gate: '05c47b60e67abea8',
+  gate: '83aa9e192780b9a4',
   transfer: '3ec4eca06fcdc8ee',
   'egress.review': '4c1e187194c02182',
   'egress.rescue': '4520cc4a0a6d4042',
   'egress.gate': 'b6dba1f6b826187b',
   'egress.seed': '3e3cada7316e8196',
-  'egress.probe': 'd010c30e60dd8b58',
+  'egress.probe': '2da2ba54d2b0df6e',
   'egress.setup-probes': '1b701f599cc59221',
   'egress.cleanup': '2d02dd8918eabc77',
   'readme.intro': '506eeab18f625b69',
@@ -287,7 +287,7 @@ const VERSIONS = Object.freeze({
   'readme.environment': 'f3dd78873f3c86ca',
   'readme.terminal-sandbox': '0b05dde51bb29319',
   'readme.untracked-race': '26f8738f3e0c7140',
-  'readme.billing': '34e5f48a370f5aed',
+  'readme.billing': '6d6ac99feb0c57c3',
   'readme.node': 'f0c8976aede72aa4',
   'readme.agy-settings-writes': '00fb26e52bcc2343',
   'readme.namespace': 'a17d362a16a053f7',
@@ -321,7 +321,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = '290b30d4f1328140';
+const CATALOGUE_VERSION = 'eb834651eff0bec1';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 

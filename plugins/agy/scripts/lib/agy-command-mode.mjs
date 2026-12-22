@@ -6,7 +6,8 @@ import { ruleSummary } from './agy-tools.mjs';
 
 // WHY: commands stay denied on older versions because terminal sandbox write protection is confirmed only from this version onward.
 const SANDBOX_SUPPORT = Object.freeze({ '1.5.32': true });
-const inside = (path, roots) => roots.some((root) => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`));
+// WHY: an unresolved writable root could contain the workspace, so commands stay off.
+const inside = (path, roots) => roots.some((root) => root === null || path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`));
 
 const denied = (commandModeReason) => Object.freeze({ commandMode: 'denied', commandModeReason });
 const SANDBOXED = Object.freeze({ commandMode: 'sandboxed', commandModeReason: null });
@@ -24,7 +25,7 @@ export const commandModeForRules = (rules) =>
 /**
  * Selects one mode for a read-only job from resolved paths and settings summaries.
  *
- * @param {{platform: string, version: string, toolPermission: string | null, workspace: string, tempRoots: string[], cacheRoots: string[], readUrlDeny: boolean, readUrlAsk: boolean}} inputs - Facts available after installation selection.
+ * @param {{platform: string, version: string, toolPermission: string | null, workspace: string, tempRoots: (string | null)[], cacheRoots: (string | null)[], readUrlDeny: boolean, readUrlAsk: boolean}} inputs - Facts available after installation selection, with null for an unresolved root.
  * @returns {Readonly<{commandMode: 'denied' | 'sandboxed', commandModeReason: string | null}>} The decision, with a reason only when commands stay off.
  */
 export const decideCommandMode = ({ platform, version, toolPermission, workspace, tempRoots, cacheRoots, readUrlDeny, readUrlAsk }) => {

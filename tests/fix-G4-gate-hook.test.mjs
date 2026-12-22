@@ -13,7 +13,7 @@ import { confirmProfile } from '../plugins/agy/scripts/lib/backend-print-probe.m
 import { onSessionStart, runGatedStop } from '../plugins/agy/scripts/lib/gate-hook.mjs';
 import { msToIso } from '../plugins/agy/scripts/lib/gate-policy.mjs';
 import { markOf, takeMark } from '../plugins/agy/scripts/lib/gate-window.mjs';
-import { createMark, readNewestMark, readNewestState, writeGate } from '../plugins/agy/scripts/lib/state-gate.mjs';
+import { createMark, readNewestMark, readNewestState, writeConfig, writeGate } from '../plugins/agy/scripts/lib/state-gate.mjs';
 import { SCHEMA_VERSION, ensureWorkspace, openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
 import { FAKE_AGY, makeTempDir } from './helpers.mjs';
@@ -25,6 +25,7 @@ const START_MS = Date.parse('2026-12-10T10:00:00.000Z');
 const MINUTE = 60_000;
 const HOLDER = Object.freeze({ pid: process.pid, startedAt: 'Thu Dec 10 10:00:00 2026', command: 'node' });
 const ALLOW = Object.freeze({ decision: 'ALLOW', reason: 'fine', paths: [] });
+const CONFIRMED_PROBE = JSON.stringify({ schemaVersion: SCHEMA_VERSION, facts: { missedBound: false, confirmation: { ok: true } } });
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
@@ -224,28 +225,41 @@ test('M4-gate#3: without TMPDIR the Stop-time R21 check takes the system tempora
 test('M4-gate#2: a permissions probe that missed its startup bound opens the breaker and takes the failure policy', async (t) => {
   const missed = await probeRecord(t, 'R-probe-hang', 600);
   assert.equal(JSON.parse(missed).facts.missedBound, true, 'the probe writer records the missed bound');
-  const gate = await makeGate(t);
-  gate.edit('src/calc.js', 'export const one = 2;\n');
-  const clock = newClock();
-  const launcher = fakeLauncher(gate, () => failed('profile_unconfirmed', { 'probe.json': missed }));
-  const output = json(await stop(gate, stopDeps(gate, clock, { launch: launcher.launch }), clock));
-  assert.equal(output.decision, 'block', 'the default failure policy blocks');
-  assert.match(output.reason, /did not finish: profile_unconfirmed\./);
-  assert.match(output.systemMessage, /agy was unavailable \(profile_unconfirmed\)/);
-  assert.deepEqual([stateOf(gate).breaker.state, stateOf(gate).breaker.failureClass], ['open', 'profile_unconfirmed']);
+  const replacement = { 'probe.json': CONFIRMED_PROBE, 'probe-denied.json': missed };
+  for (const [probes, policy] of [[{ 'probe.json': missed }, null], [replacement, 'block'], [replacement, 'allow']]) {
+    const gate = await makeGate(t);
+    if (policy) writeConfig(gate.stateRoot, gate.workspace.key, { schemaVersion: SCHEMA_VERSION, failurePolicy: policy });
+    gate.edit('src/calc.js', 'export const one = 2;\n');
+    const clock = newClock();
+    const launcher = fakeLauncher(gate, () => failed('profile_unconfirmed', probes));
+    const output = json(await stop(gate, stopDeps(gate, clock, { launch: launcher.launch }), clock));
+    const decision = JSON.parse(readFileSync(join(launcher.launches[0].jobDir, 'gate-decision.json'), 'utf8'));
+    assert.equal(decision.decision, policy ?? 'block');
+    if (policy === 'allow') assert.deepEqual(Object.keys(output), ['systemMessage']);
+    else {
+      assert.equal(output.decision, 'block');
+      assert.match(output.reason, /did not finish: profile_unconfirmed\./);
+    }
+    assert.match(output.systemMessage, /agy was unavailable \(profile_unconfirmed\)/);
+    assert.deepEqual([stateOf(gate).breaker.state, stateOf(gate).breaker.failureClass], ['open', 'profile_unconfirmed']);
+  }
 });
 
 test('M4-gate#2: a probe whose facts contradict the profile stays an integrity failure that allows with a notice', async (t) => {
   const mismatch = await probeRecord(t, 'R-probe-mismatch');
   assert.equal(JSON.parse(mismatch).facts.missedBound, false);
-  const gate = await makeGate(t);
-  gate.edit('src/calc.js', 'export const one = 2;\n');
-  const clock = newClock();
-  const launcher = fakeLauncher(gate, () => failed('profile_unconfirmed', { 'probe.json': mismatch }));
-  const output = json(await stop(gate, stopDeps(gate, clock, { launch: launcher.launch }), clock));
-  assert.equal(output.decision, undefined);
-  assert.match(output.systemMessage, /not reviewed \(profile_unconfirmed\), job gate-fix1-000000/);
-  assert.equal(readNewestState(gate.stateRoot, gate.workspace.key, SESSION).number, 0, 'the breaker stays closed');
+  for (const probes of [{ 'probe.json': mismatch }, { 'probe.json': CONFIRMED_PROBE, 'probe-denied.json': mismatch }]) {
+    const gate = await makeGate(t);
+    gate.edit('src/calc.js', 'export const one = 2;\n');
+    const clock = newClock();
+    const launcher = fakeLauncher(gate, () => failed('profile_unconfirmed', probes));
+    const output = json(await stop(gate, stopDeps(gate, clock, { launch: launcher.launch }), clock));
+    const decision = JSON.parse(readFileSync(join(launcher.launches[0].jobDir, 'gate-decision.json'), 'utf8'));
+    assert.deepEqual([decision.source, decision.decision], ['integrity', 'allow']);
+    assert.equal(output.decision, undefined);
+    assert.match(output.systemMessage, /not reviewed \(profile_unconfirmed\), job gate-fix1-000000/);
+    assert.equal(readNewestState(gate.stateRoot, gate.workspace.key, SESSION).number, 0, 'the breaker stays closed');
+  }
 });
 
 test('M4-gate#4: the next mark carries the time of the window snapshot, so a task job that ends during the gate run keeps its attribution', async (t) => {

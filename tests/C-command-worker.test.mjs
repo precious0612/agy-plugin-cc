@@ -263,18 +263,19 @@ for (const list of ['ask', 'deny']) {
   });
 }
 
+const deniedRead = {
+  event: 'step_update',
+  step_update: {
+    state: 'ERROR', step_index: 100, step_type: 'tool', tool_name: 'read_file',
+    tool_info: { name: 'read_file', parameters: { Path: 'requested.txt' },
+      error: { type: 'TOOL_ERROR', message: 'Permission denied for read_file(requested.txt). Matches user-configured deny rule.' } },
+  },
+};
+
 test('the worker stores denial labels for reviews and read-only rescues, and result renders them inside the delegate block', async (t) => {
-  const tool = {
-    event: 'step_update',
-    step_update: {
-      state: 'ERROR', step_index: 100, step_type: 'tool', tool_name: 'read_file',
-      tool_info: { name: 'read_file', parameters: { Path: 'requested.txt' },
-        error: { type: 'TOOL_ERROR', message: 'Permission denied for read_file(requested.txt). Matches user-configured deny rule.' } },
-    },
-  };
   for (const kind of ['review', 'task']) {
     const { result, root, stateRoot, request, dir } = await exercise(t, {
-      kind, steps: [tool], settings: { permissions: { ask: ['read_file(distinctive-ask)'] } },
+      kind, steps: [deniedRead], settings: { permissions: { ask: ['read_file(distinctive-ask)'] } },
     });
     assert.equal(result.outcome.failureClass, 'soft_denied');
     const denials = kind === 'review' ? result.renderInput.denials : result.task.denials;
@@ -283,6 +284,10 @@ test('the worker stores denial labels for reviews and read-only rescues, and res
     const shown = await captureRun(() => resultHandler.run(args, {}), root);
     assert.equal(shown.code, 0, shown.stderr);
     assert.match(shown.stdout, /BEGIN AGY OUTPUT[^]*Denied actions:[^]*\(user ask rule\)[^]*END AGY OUTPUT/);
+    if (kind === 'review') {
+      assert.match(shown.stdout, /^- Logs: .*probe-log\.txt/m);
+      assert.doesNotMatch(shown.stdout, /^- Logs: .*probe-denied-log\.txt/m);
+    }
     const status = await captureRun(() => statusHandler.run(args, {}), root);
     assert.equal(status.code, 0, status.stderr);
     assert.doesNotMatch(status.stdout, /user ask rule/);
@@ -313,6 +318,7 @@ for (const kind of ['review', 'task', 'gate']) {
       const path = `/custom/bin:${process.env.PATH}`;
       const { read, state, calls, result, stateRoot, root, request, dir } = await exercise(t, {
         kind, reported: 'request-review', envelopes: scopeEnvelopes(scope, list), extra: { FAKE_AGY_MODE: 'F-log-writer', PATH: path },
+        steps: kind === 'review' ? [deniedRead] : [],
       });
       const second = kind !== 'task';
       assert.deepEqual(calls.map((call) => call.kind), ['version', 'permissions', ...(second ? ['permissions'] : []), 'stream']);
@@ -346,6 +352,13 @@ for (const kind of ['review', 'task', 'gate']) {
         assert.ok(!readFileSync(join(dir, name), 'utf8').includes(privateTarget), name);
       }
       const args = { 'state-root': stateRoot, session: request.sessionId, args: request.jobId };
+      if (kind === 'review') {
+        const scan = await statusHandler.readViews(stateRoot, {
+          workspaceKey: request.workspaceKey, sessionId: request.sessionId, reference: request.jobId, write: false, startedMs: Date.now(),
+        }, statusHandler.PROVIDERS);
+        assert.ok(scan.views.find(({ id }) => id === request.jobId).context.logs.some((log) => log.endsWith('/probe-denied-log.txt')));
+        assert.equal(result.outcome.failureClass, 'soft_denied');
+      }
       for (const handler of [statusHandler, resultHandler]) {
         const shown = await captureRun(() => handler.run(args, {}), root);
         assert.equal(shown.code, 0, shown.stderr);
@@ -355,7 +368,7 @@ for (const kind of ['review', 'task', 'gate']) {
         else {
           const logs = shown.stdout.match(/^- Logs: .*$/m)?.[0] ?? '';
           assert.match(logs, /probe-log\.txt/);
-          assert.equal(logs.includes('probe-denied-log.txt'), second);
+          assert.equal(logs.includes('probe-denied-log.txt'), second && kind !== 'review');
         }
       }
       assert.ok(existsSync(join(dir, 'probe-log.txt')));
