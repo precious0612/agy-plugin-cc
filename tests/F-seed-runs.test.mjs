@@ -12,6 +12,8 @@ import { encodeTurn } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { version } from '../plugins/agy/scripts/lib/disclosure.mjs';
 import { createStartRecord } from '../plugins/agy/scripts/lib/state-sessions.mjs';
 import { openRoot } from '../plugins/agy/scripts/lib/state.mjs';
+import { confirm as confirmTransfer, preview as previewTransfer } from '../plugins/agy/scripts/lib/transfer.mjs';
+import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
 import { assistantLine, commandLine, fakeConfigDir, userLine, writeTranscript } from './fixtures/state/F-fixtures.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, parseNdjson, runNode, startNode } from './helpers.mjs';
 import { alive, jobDirs, readJson, settleJobs, waitFor } from './runtime-fixture.mjs';
@@ -63,7 +65,7 @@ const callsOf = (world) => (existsSync(join(world.record, 'calls.ndjson')) ? par
  */
 const preview = (world) => {
   const shown = companion(world, 'transfer', ['--args', `--source ${world.transcript}`]);
-  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(shown.status, 0, shown.stderr || shown.stdout);
   const handoffPath = shown.stdout.match(/^Full handoff, exactly as agy receives it: (.+)$/m)[1];
   return { transferId: shown.stdout.match(/^Transfer: ([0-9a-f]{32})/m)[1], handoff: readFileSync(handoffPath, 'utf8') };
 };
@@ -167,6 +169,42 @@ test('Consent end to end: the seed run receives exactly the bytes of the pending
   assert.ok(handoff.includes(MARKER), 'the handoff carries the transcript text');
   const [run] = callsOf(world).filter((call) => call.kind === 'stream');
   assert.equal(run.stdin, encodeTurn(handoff));
+});
+
+test('a confirmed transfer runs the seed worker with the personal-account permissions answer', async (t) => {
+  const userDeny = 'unsandboxed(fixture-deny)';
+  const world = seedWorld(t, { userSettings: JSON.stringify({ permissions: { deny: [userDeny] } }) });
+  assert.ok(openRoot(world.stateRoot, { create: true }).ok);
+  const call = Object.freeze({
+    stateRoot: world.stateRoot, sessionId: SESSION, workspace: workspaceKey(world.repo),
+    cwd: world.repo, env: world.env, nowMs: Date.now(),
+  });
+  const shown = await previewTransfer(call, { source: world.transcript, fresh: false });
+  assert.equal(shown.form, 'preview', shown.error?.message);
+  const handoff = readFileSync(shown.handoffPath, 'utf8');
+  const saved = { ...process.env };
+  const launched = await (async () => {
+    Object.assign(process.env, world.env);
+    try {
+      return await confirmTransfer(call, shown.record.transferId);
+    } finally {
+      for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+      Object.assign(process.env, saved);
+    }
+  })();
+  assert.equal(launched.form, 'launched', launched.error?.message);
+  assert.ok(await settleJobs(world.stateRoot), 'the seed worker ended');
+  const dir = launched.jobDir;
+  const result = readJson(join(dir, 'result.json'));
+  assert.equal(result?.outcome.state, 'completed', result?.outcome?.message);
+  const probe = readJson(join(dir, 'probe.json')).facts;
+  assert.equal(probe.confirmation.ok, true);
+  assert.deepEqual(probe.expectedDeny, [...SEED_DENY, userDeny]);
+  assert.deepEqual(probe.globalDeny, SEED_DENY.filter((rule) => rule !== 'unsandboxed(*)'));
+  const calls = callsOf(world);
+  assert.deepEqual(calls.map(({ kind }) => kind), ['version', 'permissions', 'stream']);
+  assert.equal(calls.at(-1).stdin, encodeTurn(handoff));
+  await assertNoLeak(dir);
 });
 
 test('Seed profile: seven fixed denies and the user denies, --disable-slash-commands, no --mode and the repository root as cwd', { skip: !POSIX }, async (t) => {

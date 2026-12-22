@@ -186,7 +186,8 @@ test('IT2 check Profile confirmation: the worker runs the permissions probe befo
   for (const dir of jobDirs(runtime.stateRoot)) {
     const probe = readJson(join(dir, 'probe.json'));
     assert.equal(probe.facts.readable, true);
-    assert.ok(FIXED.every((rule) => probe.facts.globalDeny.includes(rule)), 'the probe saw every fixed deny rule of the overlay');
+    assert.ok(FIXED.filter((rule) => rule !== 'unsandboxed(*)').every((rule) => probe.facts.globalDeny.includes(rule)), 'the probe saw every supported fixed deny rule');
+    assert.ok(!probe.facts.globalDeny.includes('unsandboxed(*)'), 'the default fake account omits the unsupported action');
     assert.equal(readJson(join(dir, 'result.json')).outcome.state, 'completed');
   }
   assert.deepEqual(await settleLeaks(runtime), []);

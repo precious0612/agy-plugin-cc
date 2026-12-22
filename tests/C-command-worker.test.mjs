@@ -205,6 +205,12 @@ test('a sandboxed review records and sends the sandboxed boundary', async (t) =>
   const command = { event: 'step_update', step_update: { state: 'DONE', step_index: 101, step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command' } } };
   const { read, state, calls, result } = await exercise(t, { kind: 'review', steps: [command] });
   assert.equal(state.commandMode, 'sandboxed');
+  const probe = read('probe.json').facts;
+  assert.equal(probe.confirmation.ok, true);
+  assert.ok(probe.expectedDeny.includes('unsandboxed(*)'));
+  assert.ok(!probe.globalDeny.includes('unsandboxed(*)'));
+  assert.deepEqual(calls.map(({ kind }) => kind), ['version', 'permissions', 'stream']);
+  assert.equal(result.outcome.state, 'completed');
   assert.ok(result.facts.toolSteps.some(({ name }) => name === 'run_command'));
   assert.notEqual(result.outcome.failureClass, 'read_only_violation');
   assert.deepEqual(result.renderInput.effectTargets, []);
@@ -212,6 +218,23 @@ test('a sandboxed review records and sends the sandboxed boundary', async (t) =>
   assert.deepEqual(JSON.parse(calls.at(-1).stdin), prompt);
   assert.ok(prompt.message.content.includes(readPromptTemplate('tool-rules-sandboxed').trimEnd()));
   assert.ok(!prompt.message.content.includes(readPromptTemplate('tool-rules-denied').trimEnd()));
+});
+
+test('a sandboxed review completes with the business-account permissions answer', async (t) => {
+  const deny = 'unsandboxed(fixture-deny)';
+  const ask = 'unsandboxed(fixture-ask)';
+  const { read, state, calls, result } = await exercise(t, {
+    kind: 'review',
+    settings: { permissions: { deny: [deny], ask: [ask] } },
+    extra: { FAKE_AGY_BUSINESS_ACCOUNT: '1' },
+  });
+  assert.equal(state.commandMode, 'sandboxed');
+  const probe = read('probe.json').facts;
+  assert.equal(probe.confirmation.ok, true);
+  assert.deepEqual(probe.globalDeny, probe.expectedDeny);
+  assert.ok(['unsandboxed(*)', deny, ask].every((rule) => probe.globalDeny.includes(rule)));
+  assert.equal(result.outcome.state, 'completed');
+  assert.deepEqual(calls.map(({ kind }) => kind), ['version', 'permissions', 'stream']);
 });
 
 test('a qualifying review with saved always-proceed records and sends the denied boundary', async (t) => {

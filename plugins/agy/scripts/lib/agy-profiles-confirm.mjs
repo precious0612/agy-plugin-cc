@@ -4,6 +4,7 @@
 import { reviewProfile } from './agy-profiles-review.mjs';
 import { seedProfile } from './agy-profiles-seed.mjs';
 import { taskReadOnlyProfile, taskWriteProfile } from './agy-profiles-task.mjs';
+import { ruleSummary } from './agy-tools.mjs';
 
 /**
  * The verdict of a profile confirmation.
@@ -82,12 +83,17 @@ const exactList = (fact, expected, found = []) => {
     ? [] : [problem(fact, 'the exact overlay list', 'different global rules')];
 };
 
+const isUnsandboxed = (rule) => ruleSummary(rule).action === 'unsandboxed';
+
 const probeProblems = (expected, facts) => {
   if (facts.missedBound) return [problem('probe.result', 'a probe result within the bound', 'no probe result within the bound')];
   if (!facts.readable) return [problem('probe.output', 'readable probe output', 'unreadable probe output')];
   const wanted = facts.expectedDeny ?? expected.deny ?? [];
-  const found = new Set(facts.globalDeny ?? []);
-  const missing = wanted.filter((rule) => !found.has(rule));
+  const reportedDeny = facts.globalDeny ?? [];
+  const found = new Set(reportedDeny);
+  // WHY: Accounts without this action omit its rules entirely, and even an allow rule for it grants nothing.
+  const supportsUnsandboxed = reportedDeny.some(isUnsandboxed);
+  const missing = wanted.filter((rule) => !found.has(rule) && (supportsUnsandboxed || !isUnsandboxed(rule)));
   return [
     ...(facts.exit && (facts.exit.code !== 0 || facts.exit.signal) ? [problem('probe.exit', 0, facts.exit.signal ?? facts.exit.code)] : []),
     ...(String(facts.status ?? '').toUpperCase() === expected.status ? [] : [problem('probe.status', expected.status, facts.status ?? null)]),

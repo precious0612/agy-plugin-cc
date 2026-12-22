@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ruleSummary } from '../../plugins/agy/scripts/lib/agy-tools.mjs';
 
 const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'agy');
 const DEFAULT_CONVERSATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -101,16 +102,25 @@ const writeLine = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
  *
  * @param {string[]} argv - The command-line arguments.
  * @param {object} scenario - The permissions scenario.
+ * @param {(deny: readonly string[]) => readonly string[]} [selectDeny] - Selects which of the account's deny rules a variant reports.
  */
-const answerPermissions = (argv, scenario) => {
+const answerPermissions = (argv, scenario, selectDeny) => {
   if (env.FAKE_AGY_PROBE_ENVELOPE) return writeLine(JSON.parse(env.FAKE_AGY_PROBE_ENVELOPE));
   const settingsPath = flagValue(argv, '--settings');
   const settings = settingsPath ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
-  const deny = settings.permissions?.deny ?? [];
-  const envelope = structuredClone(scenario.envelope);
-  envelope.command.data.permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', ...settings.permissions, deny }];
-  envelope.response = deny.map((rule) => `global\tdeny\t${rule}\n`).join('');
-  process.stdout.write(`${JSON.stringify(envelope)}\n`);
+  const lists = settings.permissions ?? {};
+  // WHY: Personal accounts ignore this action across all permission lists. Business accounts report it.
+  const reported = env.FAKE_AGY_BUSINESS_ACCOUNT === '1' ? lists : Object.fromEntries(
+    Object.entries(lists).map(([kind, rules]) => [kind, Object.freeze(rules.filter((rule) => ruleSummary(rule).action !== 'unsandboxed'))]),
+  );
+  const deny = selectDeny?.(reported.deny ?? []) ?? reported.deny ?? [];
+  const { command } = scenario.envelope;
+  const permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', ...reported, deny }];
+  writeLine({
+    ...scenario.envelope,
+    command: { ...command, data: { ...command.data, permissions } },
+    response: deny.map((rule) => `global\tdeny\t${rule}\n`).join(''),
+  });
 };
 
 /**
