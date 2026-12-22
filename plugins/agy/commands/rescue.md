@@ -42,7 +42,7 @@ node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" t
 - The continue answer adds `--resume` to the ticket line. The new answer adds `--fresh`.
 - When the output reports `available: false`, do not ask.
 
-Step 3. Add `--read-only` to the ticket line when the request asks only for investigation, diagnosis, review or research without edits. Then run the ticket line:
+Step 3. Add `--read-only` to the ticket line when the request asks only for investigation, diagnosis, review or research without edits, or says that the work is read-only, such as the answer "yes, read-only". Then run the ticket line:
 
 ```bash
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" task-ticket --state-root '${CLAUDE_PLUGIN_DATA}/state' --session '${CLAUDE_SESSION_ID}' --args-file '<args-file>'
@@ -71,7 +71,7 @@ node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" s
 ```
 
 - When an output of this step shows the ticket as `expired`, return the launch output, tell the user that the rescue was not launched, with the reason when the launch output names one, and stop. This check comes first, also for a background job.
-- When the ticket output shows `Wait: no, the job runs in the background`, run no further wait line. Return the launch output. Then tell the user the job id and that `/agy:status <job-id>` shows its progress.
+- When the ticket output shows `Wait: no, the job runs in the background`, return the launch output, tell the user the job id and that `/agy:status <job-id>` shows its progress, and stop. Run no further line, also not the result line.
 - Otherwise, while the output names the job or its ticket as still active, `awaiting-launch` or `launching`, run the next wait line again:
 
 ```bash
