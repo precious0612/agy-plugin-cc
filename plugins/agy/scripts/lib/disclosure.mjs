@@ -96,7 +96,7 @@ const EGRESS_ROWS = Object.freeze([
   ],
   [
     'probe',
-    'permissions probes of each review, gate and seed job, and of a read-only rescue that can run commands',
+    'permissions probes of each review, gate and seed job, and of a read-only rescue whose commands are on before the probe',
     'The `/permissions` literal and no repository content.',
     'The sign-in and configuration calls of an agy start.',
     'the consent point of its job',
@@ -267,7 +267,7 @@ const VERSIONS = Object.freeze({
   'egress.rescue': '4520cc4a0a6d4042',
   'egress.gate': 'b6dba1f6b826187b',
   'egress.seed': '3e3cada7316e8196',
-  'egress.probe': '2da2ba54d2b0df6e',
+  'egress.probe': '43c90ebef8b75aa0',
   'egress.setup-probes': '1b701f599cc59221',
   'egress.cleanup': '2d02dd8918eabc77',
   'readme.intro': '506eeab18f625b69',
@@ -321,7 +321,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = 'eb834651eff0bec1';
+const CATALOGUE_VERSION = '2c37da41f0caa56e';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 

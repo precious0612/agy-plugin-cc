@@ -127,7 +127,7 @@ test('the README section renders the egress table, every item and the catalogue 
     assert.ok(section.includes(`\n- ${entry.template}\n`), entry.id);
   }
   assert.ok(section.includes(catalogueVersion()));
-  assert.ok(text('egress.probe').startsWith('| permissions probes of each review, gate and seed job, and of a read-only rescue that can run commands |'));
+  assert.ok(text('egress.probe').startsWith('| permissions probes of each review, gate and seed job, and of a read-only rescue whose commands are on before the probe |'));
   assert.ok(text('readme.billing').endsWith('Each gate run costs one or two permissions probes and one agy turn.\n'));
 });
 

@@ -6,8 +6,8 @@ import { ruleSummary } from './agy-tools.mjs';
 
 // WHY: commands stay denied on older versions because terminal sandbox write protection is confirmed only from this version onward.
 const SANDBOX_SUPPORT = Object.freeze({ '1.5.32': true });
-// WHY: an unresolved writable root could contain the workspace, so commands stay off.
-const inside = (path, roots) => roots.some((root) => root === null || path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`));
+const inside = (path, roots) => roots.some((root) =>
+  root !== null && (path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)));
 
 const denied = (commandModeReason) => Object.freeze({ commandMode: 'denied', commandModeReason });
 const SANDBOXED = Object.freeze({ commandMode: 'sandboxed', commandModeReason: null });
@@ -34,6 +34,8 @@ export const decideCommandMode = ({ platform, version, toolPermission, workspace
   if (toolPermission === 'always-proceed') return denied('saved_mode');
   if (inside(workspace, tempRoots)) return denied('location_temp');
   if (inside(workspace, cacheRoots)) return denied('location_cache');
+  // WHY: a writable root that could not be resolved may still contain the workspace.
+  if (tempRoots.includes(null) || cacheRoots.includes(null)) return denied('location_unresolved');
   if (readUrlDeny || readUrlAsk) return denied('read_url_rule');
   return SANDBOXED;
 };

@@ -111,6 +111,8 @@ const examples = [
     "Commands stay off in this read-only job, because the workspace lies in a temporary folder that agy's sandbox lets commands write."],
   ['commands_off_location', denied('location_cache'), null, { location: 'cache' },
     "Commands stay off in this read-only job, because the workspace lies in a build-cache folder that agy's sandbox lets commands write."],
+  ['commands_off_location_unresolved', denied('location_unresolved'), null, {},
+    "Commands stay off in this read-only job, because the plugin cannot resolve a temporary or build-cache folder that agy's sandbox lets commands write."],
   ['commands_off_rule', denied('read_url_rule'), null, {},
     'Commands stay off in this read-only job, because the plugin cannot show that your read_url deny or ask rules bind sandboxed commands.'],
   ['stopped_mode', stoppedJob, run([], stopped), { value: 'request-review', expected: 'proceed-in-sandbox' },

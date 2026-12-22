@@ -9,8 +9,8 @@ import { buildArgv } from '../plugins/agy/scripts/lib/backend-print.mjs';
 import { forAll, randomString } from './generators.mjs';
 
 const pick = (random, values) => values[Math.floor(random() * values.length)];
-const tempRoots = ['/var/scratch', '/tmp', '/private/tmp', '/private/var/folders'];
-const cacheRoots = ['/home/me/.cache', '/home/me/Library/Caches'];
+const tempRoots = Object.freeze(['/var/scratch', '/tmp', '/private/tmp', '/private/var/folders', '/home/me/.cache/scratch']);
+const cacheRoots = Object.freeze(['/home/me/.cache', '/home/me/Library/Caches']);
 
 test('the first unmet condition alone determines the command mode and reason', () => {
   forAll(5000, 1532, (random) => {
@@ -26,15 +26,16 @@ test('the first unmet condition alone determines the command mode and reason', (
     const unresolvedCache = choose(false, true);
     const decision = decideCommandMode({
       platform, version, toolPermission, workspace, readUrlDeny, readUrlAsk,
-      tempRoots: unresolvedTemp ? [...tempRoots, null] : tempRoots,
-      cacheRoots: unresolvedCache ? [...cacheRoots, null] : cacheRoots,
+      tempRoots: unresolvedTemp ? [null, ...tempRoots] : tempRoots,
+      cacheRoots: unresolvedCache ? [null, ...cacheRoots] : cacheRoots,
     });
     const unmet = [
       [platform !== 'darwin', 'platform'],
       [/^1\.5\.(?:2[5-9]|3[01])$/.test(version), 'version'],
       [toolPermission === 'always-proceed', 'saved_mode'],
-      [unresolvedTemp || /^\/(?:var\/scratch|tmp|private\/(?:tmp|var\/folders))(?:\/|$)/.test(workspace), 'location_temp'],
-      [unresolvedCache || /^\/home\/me\/(?:\.cache|Library\/Caches)(?:\/|$)/.test(workspace), 'location_cache'],
+      [/^\/(?:var\/scratch|tmp|private\/(?:tmp|var\/folders)|home\/me\/\.cache\/scratch)(?:\/|$)/.test(workspace), 'location_temp'],
+      [/^\/home\/me\/(?:\.cache|Library\/Caches)(?:\/|$)/.test(workspace), 'location_cache'],
+      [unresolvedTemp || unresolvedCache, 'location_unresolved'],
       [readUrlDeny || readUrlAsk, 'read_url_rule'],
     ].find(([failed]) => failed);
     assert.deepEqual(decision, { commandMode: unmet ? 'denied' : 'sandboxed', commandModeReason: unmet?.[1] ?? null });

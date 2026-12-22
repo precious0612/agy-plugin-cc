@@ -18,8 +18,8 @@ for (const [location, folder, reason, loops = [], version = '1.5.32'] of [
   ['HOME/Library/Caches', 'Library/Caches', 'location_cache'],
   ['custom TMPDIR', 'scratch', 'location_temp'],
   ['missing TMPDIR', 'work', null],
-  ['looping temporary and cache folders', 'outside', 'location_temp', ['scratch', '.cache', 'Library/Caches']],
-  ['a looping cache folder', 'outside', 'location_cache', ['.cache']],
+  ['looping temporary and cache folders', 'outside', 'location_unresolved', ['scratch', '.cache', 'Library/Caches']],
+  ['a looping cache folder', 'outside', 'location_unresolved', ['.cache']],
   ['a looping cache folder on an older agy', 'outside', 'version', ['.cache'], '1.5.31'],
 ]) {
   test(`preflight decides the command mode with ${location}`, async (t) => {

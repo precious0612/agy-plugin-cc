@@ -10,6 +10,7 @@ const COMMANDS_OFF = Object.freeze({
   saved_mode: () => notice('commands_off_saved_mode'),
   location_temp: () => notice('commands_off_location', { location: 'temp' }),
   location_cache: () => notice('commands_off_location', { location: 'cache' }),
+  location_unresolved: () => notice('commands_off_location_unresolved'),
   read_url_rule: () => notice('commands_off_rule'),
 });
 
