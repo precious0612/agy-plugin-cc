@@ -71,7 +71,7 @@ node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" s
 ```
 
 - When an output of this step shows the ticket as `expired`, return the launch output, tell the user that the rescue was not launched, with the reason when the launch output names one, and stop. This check comes first, also for a background job.
-- When the ticket output shows `Wait: no, the job runs in the background`, stop after this line. Return the launch output. Then tell the user the job id and that `/agy:status <job-id>` shows its progress.
+- When the ticket output shows `Wait: no, the job runs in the background`, run no further wait line. Return the launch output. Then tell the user the job id and that `/agy:status <job-id>` shows its progress.
 - Otherwise, while the output names the job or its ticket as still active, `awaiting-launch` or `launching`, run the next wait line again:
 
 ```bash

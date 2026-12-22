@@ -31,7 +31,7 @@ const lines = (...parts) => parts.join('\n');
 
 const FIRST_RUN = lines(
   'agy plugin: every job sends code and text to the Google Antigravity service.',
-  "Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs; a write rescue edits your files, runs commands without asking each time, and can write the temporary and cache folders and, where your agy rules allow, other paths. Commands can read files outside the repository and environment values. Every review, gate run and rescue can search the web. Reviews, gate runs and read-only rescues can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that can write temporary and cache folders; searches, page requests and command network can carry what agy reads to other services and sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
+  "Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs; a write rescue edits your files, runs commands without asking each time, and can write the temporary and cache folders and, where your agy rules allow, other paths. Commands can read files outside the repository and environment values. Every review, gate run and rescue can search the web. Reviews, gate runs and read-only rescues can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that can write temporary and cache folders; searches, page requests and command network can carry what a job sends or reads to other services and sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
   "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.",
   'Transfer sends a masked copy of this Claude session after you read the preview and confirm.',
   'Runs load your Antigravity configuration and every customization of the repository. Repository hooks run with your rights.',
@@ -260,7 +260,7 @@ const README_INTRO = lines(
 
 // INVARIANT: each stored version equals the first 16 hex characters of the sha256 of its template; a test recomputes every one.
 const VERSIONS = Object.freeze({
-  'first-run': 'f359060aad493979',
+  'first-run': 'd1bd42e12b93d97e',
   gate: '0cafb5731c222471',
   transfer: 'ed427fb309fc8274',
   'egress.review': 'be97756d8f2f52a7',
@@ -321,7 +321,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = '2f697e00b70786b2';
+const CATALOGUE_VERSION = 'd37ecfcd7f0db01e';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 
