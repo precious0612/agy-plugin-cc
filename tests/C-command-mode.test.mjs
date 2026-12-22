@@ -12,13 +12,23 @@ const pick = (random, values) => values[Math.floor(random() * values.length)];
 const tempRoots = Object.freeze(['/var/scratch', '/tmp', '/private/tmp', '/private/var/folders', '/home/me/.cache/scratch']);
 const cacheRoots = Object.freeze(['/home/me/.cache', '/home/me/Library/Caches']);
 
+const segments = (path) => path.split('/').filter(Boolean);
+const overlaps = (workspace, roots) => {
+  const workspaceSegments = segments(workspace);
+  return roots.some((root) => {
+    const rootSegments = segments(root);
+    const sharedLength = Math.min(workspaceSegments.length, rootSegments.length);
+    return workspaceSegments.slice(0, sharedLength).every((segment, at) => segment === rootSegments[at]);
+  });
+};
+
 test('the first unmet condition alone determines the command mode and reason', () => {
   forAll(5000, 1532, (random) => {
     const choose = (...values) => pick(random, values);
     const platform = choose('darwin', 'linux');
     const version = choose('1.5.25', '1.5.31', '1.5.32', '1.5.100', '1.6.0', '1.10.1', '2.0.0', `1.5.${25 + Math.floor(random() * 30)}`);
     const toolPermission = choose(null, 'request-review', 'always-proceed', 'proceed-in-sandbox');
-    const root = choose(...tempRoots, ...cacheRoots, '/repo', '/private', '/home/me');
+    const root = choose(...tempRoots, ...cacheRoots, '/repo', '/private', '/home/me', '/home/me/Library');
     const workspace = root + choose('', '/repo', '2', '-other/sub', '/x/y');
     const readUrlDeny = random() < 0.35;
     const readUrlAsk = random() < 0.35;
@@ -33,13 +43,35 @@ test('the first unmet condition alone determines the command mode and reason', (
       [platform !== 'darwin', 'platform'],
       [/^1\.5\.(?:2[5-9]|3[01])$/.test(version), 'version'],
       [toolPermission === 'always-proceed', 'saved_mode'],
-      [/^\/(?:var\/scratch|tmp|private\/(?:tmp|var\/folders)|home\/me\/\.cache\/scratch)(?:\/|$)/.test(workspace), 'location_temp'],
-      [/^\/home\/me\/(?:\.cache|Library\/Caches)(?:\/|$)/.test(workspace), 'location_cache'],
+      [overlaps(workspace, tempRoots), 'location_temp'],
+      [overlaps(workspace, cacheRoots), 'location_cache'],
       [unresolvedTemp || unresolvedCache, 'location_unresolved'],
       [readUrlDeny || readUrlAsk, 'read_url_rule'],
     ].find(([failed]) => failed);
     assert.deepEqual(decision, { commandMode: unmet ? 'denied' : 'sandboxed', commandModeReason: unmet?.[1] ?? null });
   });
+});
+
+const decideLocation = (workspace, tempRoots, cacheRoots) => decideCommandMode({
+  platform: 'darwin', version: '1.5.32', toolPermission: null, workspace, tempRoots, cacheRoots,
+  readUrlDeny: false, readUrlAsk: false,
+});
+
+test('commands stay off when the workspace contains a cache root', () => {
+  assert.deepEqual(decideLocation('/home/me', ['/tmp'], cacheRoots), { commandMode: 'denied', commandModeReason: 'location_cache' });
+});
+
+test('commands stay off when the workspace contains a temporary root', () => {
+  const expected = { commandMode: 'denied', commandModeReason: 'location_temp' };
+  assert.deepEqual(decideLocation('/work/repo', ['/work/repo/tmp'], ['/work/repo/cache']), expected);
+  assert.deepEqual(decideLocation('/', ['/tmp'], []), expected);
+  assert.deepEqual(decideLocation('/work/repo', ['/'], []), expected);
+});
+
+test('a shared path prefix leaves commands on unless a folder overlaps', () => {
+  assert.deepEqual(decideLocation('/work/repo', ['/work/repo-tmp'], []), { commandMode: 'sandboxed', commandModeReason: null });
+  assert.deepEqual(decideLocation('/work/repo', ['/work/repo-tmp'], ['/work/repo/cache']),
+    { commandMode: 'denied', commandModeReason: 'location_cache' });
 });
 
 const fixed = (mode) => ['write_file(*)', ...(mode === 'denied' ? ['command(*)'] : []), 'mcp(*)', 'execute_url(*)', 'unsandboxed(*)'];

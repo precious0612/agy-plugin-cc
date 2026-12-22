@@ -468,7 +468,7 @@ export const denialSources = (denials, record, profile, context = {}) => {
     if (readOnly ? inside || kind === 'read_url' : legacyConflict) {
       return source('inherited conflict', { conflict: k8Fact(record, kind, readOnly) });
     }
-    const allowRule = !readOnly && kind && kind !== 'custom' ? RULE_PATTERN.exec(denial.text ?? '')?.[0] ?? null : null;
+    const allowRule = denial.source === 'notice' && !readOnly && kind && kind !== 'custom' ? RULE_PATTERN.exec(denial.text ?? '')?.[0] ?? null : null;
     return source('approval needed', { allowRule });
   });
 };

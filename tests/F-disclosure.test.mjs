@@ -144,6 +144,10 @@ test('the README section renders the egress table, every item and the catalogue 
   assert.ok(text('readme.billing').endsWith('Each gate run costs one or two permissions probes and one agy turn.\n'));
 });
 
+test('the read-only commands disclosure covers overlapping or unresolved writable folders', () => {
+  assert.ok(text('readme.read-only-commands').includes('unless the workspace lies in or contains a temporary or cache folder, the plugin cannot resolve such a folder,'));
+});
+
 test('the README ends with the section exactly as the catalogue renders it', () => {
   const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8');
   const start = readme.indexOf('\n## What leaves your machine\n');

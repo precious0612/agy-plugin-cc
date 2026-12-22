@@ -88,6 +88,10 @@ export const toolClass = (version, name) => {
   return 'unknown';
 };
 
+// WHY: the quoted target can contain text that looks like the permission reason.
+/** Matches the prefix of an agy permission-check error, capturing the quoted target before the colon. */
+export const PERMISSION_ERROR_PREFIX = /^permission check failed for \w+ ("(?:[^"\\]|\\.)*"):\s*/;
+
 /**
  * Resolves a denial's tool name to the permission action agy checks.
  *
@@ -98,7 +102,10 @@ export const toolClass = (version, name) => {
 export const permissionAction = (name, stepError = null) => {
   const table = TABLE_1_5_20;
   // WHY: the command step name is the same inside and outside the sandbox.
-  if (name === table.command) return /\bunsandboxed\(/.test(stepError ?? '') ? 'unsandboxed' : 'command';
+  if (name === table.command) {
+    const reason = (stepError ?? '').replace(PERMISSION_ERROR_PREFIX, '');
+    return /^(?:Permission denied for|(?:user )?denied permission for) unsandboxed\(/.test(reason) ? 'unsandboxed' : 'command';
+  }
   if (name === 'read_url_content') return 'read_url';
   if (name === 'search_web' || name === 'manage_task') return 'custom';
   if (table.effect.includes(name)) return 'write_file';

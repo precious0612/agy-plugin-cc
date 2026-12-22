@@ -14,6 +14,7 @@ import {
   ruleFiles,
   signaturesFor,
 } from '../plugins/agy/scripts/lib/agy-conflicts.mjs';
+import { mergeDenials } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { confirm } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
 import { attributeRun } from '../plugins/agy/scripts/lib/preflight.mjs';
 import { forAll, randomString } from './generators.mjs';
@@ -317,6 +318,19 @@ test('IT4 check Denial sources: seven fixtures cover the seven source labels', (
   assert.equal(denialSources([denials[0]], record(), 'task-write', context)[0].label, 'other scope');
   assert.equal(denialSources([denials[0]], record(), 'transfer-seed', context)[0].label, 'profile');
   assert.equal(denialSources([denials[4]], record(), 'task-read-only', { ...context, commandMode: 'denied' })[0].label, 'profile');
+});
+
+test('only the following stderr notice supplies the allow rule for a write task command refusal', () => {
+  const command = 'printf %s "unsandboxed(*)"';
+  const noticeRule = 'command(printf example)';
+  const denials = [
+    { source: 'step', kind: 'approval_unavailable', action: 'command', stepIndex: 1, target: command,
+      text: `permission check failed for command ${JSON.stringify(command)}: user denied permission to run command:\n${command}` },
+    { source: 'notice', kind: 'approval_unavailable', action: 'command', text: `Add an allow rule (e.g. ${noticeRule}).` },
+  ];
+  const sources = denialSources(denials, record(), 'task-write');
+  const merged = mergeDenials(denials.map((denial, index) => ({ ...denial, allowRule: sources[index].allowRule })), []);
+  assert.deepEqual([sources[0].allowRule, merged.map((denial) => denial.allowRule)], [null, [noticeRule]]);
 });
 
 test('attribution uses saved permission counts and profile-specific approval rules', () => {

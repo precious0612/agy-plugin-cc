@@ -144,7 +144,7 @@ const README_ITEMS = Object.freeze([
   ],
   [
     'read-only-commands',
-    "On macOS with agy 1.5.32 or later, reviews, gate runs and read-only rescues run commands in the terminal sandbox of agy, unless the workspace lies in a temporary or cache folder, your saved Tool Permission is `always-proceed`, or your agy settings file or the shared scope of agy holds a `read_url` deny or ask rule. The plugin does not see rules of the project scope of agy. Sandboxed commands cannot write the repository; they can write agy's temporary folder and build caches, and they read environment values and mounted files outside the repository without a report. The plugin rule `read_url(*)` lets agy's sandbox policy open every domain to them, so their requests can carry what they read to other sites. agy can run a command outside the sandbox, with your full rights, where a shared `command` grant of the Antigravity app covers it and no deny rule does; there it can read and change any file and reach any site, and its output does not mark such a run. Grant only commands that can neither write, read private data, reach the network nor start other programs. The system folders lead the PATH of agy in these runs, so a system tool can take the place of your own tool of the same name.",
+    "On macOS with agy 1.5.32 or later, reviews, gate runs and read-only rescues run commands in the terminal sandbox of agy, unless the workspace lies in or contains a temporary or cache folder, the plugin cannot resolve such a folder, your saved Tool Permission is `always-proceed`, or your agy settings file or the shared scope of agy holds a `read_url` deny or ask rule. The plugin does not see rules of the project scope of agy. Sandboxed commands cannot write the repository; they can write agy's temporary folder and build caches, and they read environment values and mounted files outside the repository without a report. The plugin rule `read_url(*)` lets agy's sandbox policy open every domain to them, so their requests can carry what they read to other sites. agy can run a command outside the sandbox, with your full rights, where a shared `command` grant of the Antigravity app covers it and no deny rule does; there it can read and change any file and reach any site, and its output does not mark such a run. Grant only commands that can neither write, read private data, reach the network nor start other programs. The system folders lead the PATH of agy in these runs, so a system tool can take the place of your own tool of the same name.",
   ],
   ['state-root-in-workspace', 'A workspace that contains the plugin state folder exposes it to reviews. Setup refuses the gate there.'],
   [
@@ -277,7 +277,7 @@ const VERSIONS = Object.freeze({
   'readme.hook-input': '6607492b94ceec55',
   'readme.review-reads': '97aa7acc8d70181f',
   'readme.web-reads': 'e8ee308fccde6abd',
-  'readme.read-only-commands': '27000d72b7e472ef',
+  'readme.read-only-commands': '68dcd3423e03ee50',
   'readme.state-root-in-workspace': 'f3e3162936600afe',
   'readme.sandbox': '28b7fd330705b4ee',
   'readme.rescue-residuals': '9694cadce420a891',
@@ -321,7 +321,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = 'd37ecfcd7f0db01e';
+const CATALOGUE_VERSION = '659f59c68d774f60';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 

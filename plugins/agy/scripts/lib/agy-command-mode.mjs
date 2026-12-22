@@ -6,8 +6,9 @@ import { ruleSummary } from './agy-tools.mjs';
 
 // WHY: commands stay denied on older versions because terminal sandbox write protection is confirmed only from this version onward.
 const SANDBOX_SUPPORT = Object.freeze({ '1.5.32': true });
-const inside = (path, roots) => roots.some((root) =>
-  root !== null && (path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`)));
+const inside = (path, root) => path === root || path.startsWith(root === '/' ? root : `${root}/`);
+const overlaps = (workspace, roots) => roots.some((root) =>
+  root !== null && (inside(workspace, root) || inside(root, workspace)));
 
 const denied = (commandModeReason) => Object.freeze({ commandMode: 'denied', commandModeReason });
 const SANDBOXED = Object.freeze({ commandMode: 'sandboxed', commandModeReason: null });
@@ -32,9 +33,9 @@ export const decideCommandMode = ({ platform, version, toolPermission, workspace
   if (platform !== 'darwin') return denied('platform');
   if (!entryAtOrBelow(SANDBOX_SUPPORT, version)) return denied('version');
   if (toolPermission === 'always-proceed') return denied('saved_mode');
-  if (inside(workspace, tempRoots)) return denied('location_temp');
-  if (inside(workspace, cacheRoots)) return denied('location_cache');
-  // WHY: a writable root that could not be resolved may still contain the workspace.
+  if (overlaps(workspace, tempRoots)) return denied('location_temp');
+  if (overlaps(workspace, cacheRoots)) return denied('location_cache');
+  // WHY: a writable root that could not be resolved may still overlap the workspace.
   if (tempRoots.includes(null) || cacheRoots.includes(null)) return denied('location_unresolved');
   if (readUrlDeny || readUrlAsk) return denied('read_url_rule');
   return SANDBOXED;

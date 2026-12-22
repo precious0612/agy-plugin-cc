@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Decodes agy print-mode output into AgentEvent and RunFacts and merges normalized denial evidence, without effects. */
 
-import { ACTION_KINDS, permissionAction, toolClass, toolPath } from './agy-tools.mjs';
+import { ACTION_KINDS, PERMISSION_ERROR_PREFIX, permissionAction, toolClass, toolPath } from './agy-tools.mjs';
 import { redact } from './redact.mjs';
 
 /**
@@ -112,6 +112,7 @@ const RESULT_STATUSES = {
 const DENY_RULE_TEXT = /\bdeny rule\b/i;
 // WHY: the soft denial of a headless run shows as this stderr text and as "user denied permission" in a step.
 const APPROVAL_UNAVAILABLE_TEXT = /auto-denied|cannot prompt for|user denied permission/i;
+const APPROVAL_DENIED_PREFIX = /^(?:user )?denied permission\b/i;
 const NOTICE_CLASSES = [
   ['agy_error', /\bAGY_ERROR\b/],
   ['soft_deny', /auto-denied|cannot prompt for/i],
@@ -153,10 +154,11 @@ const initEvent = (line) => {
 };
 
 const denialKind = (error) => {
-  const message = text(error?.message) ?? '';
   if (error?.type !== 'TOOL_ERROR') return null;
-  if (DENY_RULE_TEXT.test(message)) return 'deny_rule';
-  if (APPROVAL_UNAVAILABLE_TEXT.test(message)) return 'approval_unavailable';
+  const reason = (text(error.message) ?? '').replace(PERMISSION_ERROR_PREFIX, '');
+  if (APPROVAL_DENIED_PREFIX.test(reason)) return 'approval_unavailable';
+  if (DENY_RULE_TEXT.test(reason)) return 'deny_rule';
+  if (APPROVAL_UNAVAILABLE_TEXT.test(reason)) return 'approval_unavailable';
   return null;
 };
 
@@ -347,9 +349,6 @@ export const toLogFacts = (logText, version) => {
   };
 };
 
-// WHY: the quoted target in a step's permission error can contain parentheses, including in a shell command.
-const DENIED_TARGET = /^permission check failed for \w+ ("(?:[^"\\]|\\.)*"):/;
-
 const stepDenials = (events, steps) => {
   const denied = events.filter((event) => event.kind === 'step' && event.denied);
   // WHY: agy can repeat a step update for one step index, and one denied step is one denial.
@@ -357,7 +356,7 @@ const stepDenials = (events, steps) => {
   return [...byStep.values()].map((event) => {
     const tool = event.toolName ?? steps.find((step) => step.stepIndex !== null && step.stepIndex === event.index)?.name ?? null;
     const message = event.error?.message ?? '';
-    const quotedTarget = DENIED_TARGET.exec(message)?.[1];
+    const quotedTarget = PERMISSION_ERROR_PREFIX.exec(message)?.[1];
     return {
       source: 'step',
       kind: event.deniedKind,
@@ -408,12 +407,14 @@ const actionDenials = (result) =>
 
 const denialKey = (action, target, kind) => JSON.stringify([action, target, kind]);
 
-const targetlessMatch = (entries, action, kind) => {
-  const sameKind = [...entries.values()].filter((entry) => entry.kind === kind);
-  const sameAction = sameKind.filter((entry) => entry.action === action);
-  return sameAction.find((entry) => entry.target === null)
+const targetlessMatch = (entries, action, kind, displayName) => {
+  const compatibleName = ([, entry]) => entry.displayName == null || displayName == null || entry.displayName === displayName;
+  const sameKind = [...entries].filter(([, entry]) => entry.kind === kind);
+  const sameAction = sameKind.filter(([, entry]) => entry.action === action);
+  const match = sameAction.find((candidate) => candidate[1].target === null && compatibleName(candidate))
     ?? (sameAction.length === 1 ? sameAction[0] : undefined)
     ?? (action === null && sameKind.length === 1 ? sameKind[0] : undefined);
+  return match && compatibleName(match) ? match[0] : undefined;
 };
 
 const inferredDenialAction = (denial, tool, isStep) => {
@@ -441,7 +442,9 @@ export const mergeDenials = (denials, steps) => {
     const tool = denial.tool ?? step?.name ?? null;
     const action = denial.action ?? inferredDenialAction(denial, tool, isStep);
     const target = isStep ? step?.path ?? denial.target ?? null : null;
-    const prior = isStep ? entries.get(denialKey(action, target, denial.kind)) : targetlessMatch(entries, action, denial.kind);
+    const key = isStep ? denialKey(action, target, denial.kind)
+      : targetlessMatch(entries, action, denial.kind, denial.displayName) ?? Symbol();
+    const prior = entries.get(key);
     const label = prior?.label ?? denial.label;
     const entry = {
       action: prior ? prior.action : action,
@@ -452,7 +455,7 @@ export const mergeDenials = (denials, steps) => {
       allowRule: prior?.allowRule ?? denial.allowRule ?? null,
       ...(label != null ? { label } : {}),
     };
-    entries.set(denialKey(entry.action, entry.target, entry.kind), entry);
+    entries.set(key, entry);
   }
   return [...entries.values()];
 };

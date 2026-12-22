@@ -3,7 +3,7 @@
 
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
 import { commandModeForRules, decideCommandMode } from './agy-command-mode.mjs';
 import { agyEnv } from './agy-env.mjs';
@@ -159,7 +159,13 @@ const canonicalFolder = (path, optional = false) => {
   try {
     return realpathSync.native(path);
   } catch (error) {
-    if (error.code === 'ENOENT') return path;
+    if (error.code === 'ENOENT') {
+      const parent = dirname(path);
+      if (parent !== path) {
+        const resolved = canonicalFolder(parent, optional);
+        return resolved === null ? null : join(resolved, basename(path));
+      }
+    }
     if (optional) return null;
     throw error;
   }

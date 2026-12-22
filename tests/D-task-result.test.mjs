@@ -131,11 +131,13 @@ test('generated denial lists keep one entry per step pair and preserve the targe
     });
     const { denials: merged } = buildTaskResult(facts({ denials }), []);
     assert.ok(merged.length <= denials.length);
-    for (const evidence of denials.filter((denial) => denial.source === 'step')) {
-      const matches = merged.filter(({ action, target }) => action === evidence.action && target === evidence.target);
-      assert.equal(matches.length, 1);
-      const first = denials.find(({ source, action, target }) => source === 'step' && action === evidence.action && target === evidence.target);
-      assert.equal(matches[0].displayName, first.displayName);
+    for (const evidence of denials) {
+      const { action, target, displayName } = evidence;
+      const first = evidence.source === 'step'
+        ? denials.find((denial) => denial.source === 'step' && denial.action === action && denial.target === target)
+        : evidence;
+      const matches = merged.filter((entry) => entry.action === action && entry.target === target && entry.displayName === displayName);
+      assert.equal(matches.length, first === evidence ? 1 : 0, `Merged entry count for ${evidence.source} ${JSON.stringify([action, target, displayName])}`);
     }
     for (const entry of merged) {
       // WHY: every generated display name identifies its evidence, so the target check needs no matching oracle.

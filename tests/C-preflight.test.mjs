@@ -16,6 +16,8 @@ const ISOLATION_FLAGS = ['--include-default-customizations', '--agent', '--gemin
 for (const [location, folder, reason, loops = [], version = '1.5.32'] of [
   ['linked HOME/.cache', 'store', 'location_cache'],
   ['HOME/Library/Caches', 'Library/Caches', 'location_cache'],
+  ['missing Caches below linked HOME/Library', 'linked-library', 'location_cache'],
+  ['the home folder as the workspace', null, 'location_cache'],
   ['custom TMPDIR', 'scratch', 'location_temp'],
   ['missing TMPDIR', 'work', null],
   ['looping temporary and cache folders', 'outside', 'location_unresolved', ['scratch', '.cache', 'Library/Caches']],
@@ -24,17 +26,20 @@ for (const [location, folder, reason, loops = [], version = '1.5.32'] of [
 ]) {
   test(`preflight decides the command mode with ${location}`, async (t) => {
     // WHY: a workspace in the system temporary folder would mask the cache and sandbox decisions.
-    const home = mkdtempSync(join(REPO_ROOT, 'tests', '.preflight-home-'));
-    t.after(() => rmSync(home, { recursive: true, force: true }));
-    const cwd = join(home, folder, 'repo');
+    const root = mkdtempSync(join(REPO_ROOT, 'tests', '.preflight-home-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    const cwd = folder === null ? home : join(home, folder, 'repo');
     mkdirSync(cwd, { recursive: true });
+    if (folder === null) mkdirSync(join(home, '.cache'));
     if (folder === 'store') symlinkSync(join(home, folder), join(home, '.cache'));
+    if (folder === 'linked-library') symlinkSync(cwd, join(home, 'Library'));
     const previous = process.env.TMPDIR;
     t.after(() => {
       if (previous === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previous;
     });
-    process.env.TMPDIR = join(home, 'scratch');
+    process.env.TMPDIR = join(folder === null ? root : home, 'scratch');
     if (!loops.includes('scratch') && reason !== null) mkdirSync(process.env.TMPDIR, { recursive: true });
     for (const loop of loops) {
       const path = join(home, loop);
