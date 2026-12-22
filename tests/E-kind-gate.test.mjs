@@ -74,7 +74,10 @@ test('IT6 Gate input: the window and the masked message reach the prompt inside 
   const { job } = makeJob(t, [['src/a.js', 'M', { kind: 'changed_while_running', jobId: 'review-2' }]]);
   const calls = [];
   const settings = await gateKind.prepare(job, { streamPatch: fakePatches(calls) });
-  const prompt = gateKind.buildPrompt(job.request, readFileSync(settings.templatePath, 'utf8'), settings.promptValues);
+  const prompt = gateKind.buildPrompt(job.request, readFileSync(settings.templatePath, 'utf8'), settings.promptValues, 'denied');
+  assert.ok(prompt.includes(readPromptTemplate('tool-rules-denied').trimEnd()));
+  const sandboxed = gateKind.buildPrompt(job.request, readFileSync(settings.templatePath, 'utf8'), settings.promptValues, 'sandboxed');
+  assert.ok(sandboxed.includes(readPromptTemplate('tool-rules-sandboxed').trimEnd()));
   const begin = prompt.indexOf('BEGIN UNTRUSTED REPOSITORY DATA ');
   const end = prompt.indexOf('END UNTRUSTED REPOSITORY DATA ');
   assert.ok(begin > 0 && end > begin);

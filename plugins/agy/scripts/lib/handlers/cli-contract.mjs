@@ -68,6 +68,21 @@ export const report = (json, payload, text) => {
 };
 
 /**
+ * Prints a rendered launch result, with a first-run notice when this is a fresh text launch.
+ *
+ * @param {boolean} json - Whether the call asked for `--json`.
+ * @param {object} payload - The JSON payload.
+ * @param {string} text - The fully rendered text body.
+ * @param {string | null} stateRoot - The state root of a fresh launch, or null for a recorded launch.
+ * @param {(stateRoot: string) => string | null} takeNotice - Takes the first-run marker for the state root.
+ * @returns {number} The exit status 0.
+ */
+export const reportLaunch = (json, payload, text, stateRoot, takeNotice) => {
+  const notice = !json && stateRoot !== null ? takeNotice(stateRoot) : null;
+  return report(json, payload, notice ? `${notice}\n\n${text}` : text);
+};
+
+/**
  * Prints a command error and returns its exit status.
  *
  * Text mode prints `<type>: <message>` on stderr, except `sandbox_retry`, which goes to stdout so

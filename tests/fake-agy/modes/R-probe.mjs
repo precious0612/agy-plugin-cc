@@ -45,6 +45,10 @@ const reportedDeny = (deny, variant, env) => {
  */
 const answerProbe = async (argv, helpers, variant, env) => {
   helpers.record({ kind: 'permissions', argv, cwd: process.cwd() });
+  if (env.FAKE_AGY_PROBE_ENVELOPE) {
+    helpers.writeLine(JSON.parse(env.FAKE_AGY_PROBE_ENVELOPE));
+    return 0;
+  }
   const scenario = JSON.parse(readFileSync(ENVELOPE_FIXTURE, 'utf8'));
   if (variant === 'hang') {
     await waitForSignal();
@@ -62,7 +66,7 @@ const answerProbe = async (argv, helpers, variant, env) => {
   const settings = JSON.parse(readFileSync(helpers.flagValue(argv, '--settings'), 'utf8'));
   const deny = settings.permissions?.deny ?? [];
   const envelope = structuredClone(scenario.envelope);
-  envelope.command.data.permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', deny: reportedDeny(deny, variant, env) }];
+  envelope.command.data.permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', ...settings.permissions, deny: reportedDeny(deny, variant, env) }];
   if (variant === 'turn') {
     envelope.num_turns = 1;
     envelope.conversation_id = '00000000-0000-4000-8000-0000000000aa';

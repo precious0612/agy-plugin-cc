@@ -50,7 +50,10 @@ const FLUSHING_AGY = join(REPO_ROOT, 'tests', 'fixtures', 'fix-G1-flushing-agy.m
 const taskScenario = (runtime, change) => {
   const scenario = JSON.parse(readFileSync(join(FIXTURES, '1.5.20', 'D-t1-inside-write.json'), 'utf8'));
   const path = join(runtime.base, 'task-scenario.json');
-  writeFileSync(path, JSON.stringify(change(scenario)));
+  const stream = scenario.stream.map((event) => event.event === 'init'
+    ? { ...event, init: { ...event.init, permission_mode: 'proceed-in-sandbox' } }
+    : event);
+  writeFileSync(path, JSON.stringify(change({ ...scenario, stream })));
   Object.assign(runtime.env, { AGYCC_AGY_PATH: FLUSHING_AGY, FIX_G1_SCENARIO: path });
 };
 

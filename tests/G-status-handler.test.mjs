@@ -214,3 +214,30 @@ test('Sandboxed readers: status in a read-only job folder writes nothing, shows 
   assert.ok(existsSync(join(dir, 'reap.json')), 'the next writable reader writes reap.json');
 });
 
+
+test('recorded command mode reaches the job detail, status text and both JSON views', async (t) => {
+  const root = makeViewRoot(t);
+  const examples = [
+    ['review', 'sandboxed', {}, 'sandboxed'], ['task', 'denied', { profile: 'task-read-only' }, 'denied'],
+    ['review', undefined, {}, null], ['task', 'denied', { profile: 'task-write', write: true }, null],
+    ['task', 'future', { profile: 'task-read-only' }, null], ['seed', 'denied', { profile: 'transfer-seed' }, null],
+  ];
+  for (const [index, [kind, commandMode, request, expected]] of examples.entries()) {
+    const createdMs = Date.now() + index;
+    const id = jobIdOf(kind, createdMs);
+    writeJob(root, {
+      id, kind, sessionId: SESSIONS.a, createdMs, request,
+      state: { state: 'completed', phase: 'done', ...(commandMode === undefined ? {} : { commandMode }) },
+      result: resultRecord(id, kind),
+    });
+    const args = options(root, SESSIONS.a, id);
+    const output = await captureRun(() => status.run(args, {}), root.repo);
+    assert.equal(output.code, 0, output.stderr);
+    assert.deepEqual(output.stdout.match(/^Commands: .*$/gm), expected === null ? null : [`Commands: ${expected}`]);
+    if (expected) assert.match(output.stdout, /Placement: [^\n]*\nCommands: /);
+    assert.equal((await statusJson(root, SESSIONS.a, PROVIDERS, id)).job.commandMode, expected);
+    const jsonResult = await captureRun(() => result.run({ ...args, json: true }, {}), root.repo);
+    assert.equal(jsonResult.code, 0, jsonResult.stderr);
+    assert.equal(JSON.parse(jsonResult.stdout).job.commandMode, expected);
+  }
+});

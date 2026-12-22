@@ -31,7 +31,7 @@ const lines = (...parts) => parts.join('\n');
 
 const FIRST_RUN = lines(
   'agy plugin: every job sends code and text to the Google Antigravity service.',
-  'Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs.',
+  "Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs; a write rescue edits your files, runs commands without asking each time, and can write the temporary and cache folders and, where your agy rules allow, other paths. Commands can read files outside the repository and environment values. Reviews, gate runs and read-only rescues can read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that can write temporary and cache folders; page requests and command network can carry what agy reads to other sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
   "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.",
   'Transfer sends a masked copy of this Claude session after you read the preview and confirm.',
   'Runs load your Antigravity configuration and every customization of the repository. Repository hooks run with your rights.',
@@ -44,7 +44,7 @@ const GATE = lines(
   'Review gate on for {{WORKSPACE_ROOT}}. Failure policy: {{POLICY}}.',
   'At each Stop with new edits, agy reviews them from the Stop hook, outside the Claude Code sandbox, with your full user access.',
   'The review runs in this repository and loads every repository customization, so its hooks and MCP server commands run with your rights.',
-  "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google.",
+  "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google. It can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that read files outside the repository and environment values and can write temporary and cache folders; page requests and command network can carry your edits, Claude's last message or what agy reads to other sites, and a shared agy command grant can let a command run outside the sandbox and change any file.",
   "Each review leaves a conversation in agy's history.",
   'Each review costs one permissions probe and one agy turn, and Claude waits up to 12 minutes at Stop.',
   'Run /agy:setup --disable-review-gate to turn the gate off.',
@@ -65,26 +65,26 @@ const EGRESS_ROWS = Object.freeze([
   [
     'review',
     'review, adversarial review',
-    'The rubric and the git context of the target: inline up to 2 files and 256 KiB, else as context files. Untracked text files up to 24 KiB. The focus text of an adversarial review. The patches go unmasked.',
-    "Repository files that agy reads, ignored files included; your and the repository's rules, skills and MCP tool lists.",
+    'The rubric and the git context of the target: inline up to 2 files and 256 KiB, else as context files. Untracked text files up to 24 KiB. The focus text of an adversarial review. The patches go unmasked. The prompt rules of the job.',
+    "Repository files that agy reads, ignored files included; your and the repository's rules, skills and MCP tool lists; the URLs and the content of the pages that agy reads; command output, environment values and files outside the repository that commands read, and the network requests of commands, including commands that your shared command grants let run outside the sandbox.",
     'your `/agy:review` or `/agy:adversarial-review`',
-    'The agy conversation; the job folder within the retention bounds.',
+    "The agy conversation; the job folder, with tool output and web content, within the retention bounds.",
   ],
   [
     'rescue',
     'rescue',
-    'The task text, or the fixed follow-up text.',
-    'As for a review, plus command output, web content and MCP calls under your allow rules, and subagent work.',
+    "The task text or the fixed follow-up text, after the prompt rules of the job.",
+    "A read-only rescue: as for a review. A write rescue: repository files that agy reads, ignored files included; your and the repository's customizations; command output, environment values and files outside the repository that commands read; web reads, page content and command network for the domains of your read_url allow rules, where a narrower read_url deny or ask rule may not stop a command; MCP calls under your rules; the full network of commands that your command or unsandboxed allow rules, shared grants included, let run outside the sandbox; subagent work.",
     '`/agy:rescue` or the `agy:agy-rescue` subagent, started by you or by Claude without a typed command, under your Claude Code permission rules',
-    'The agy conversation, a resume target; the edits in the worktree; the job folder.',
+    "The agy conversation, a resume target; the edits in the worktree; the job folder, with tool output and web content.",
   ],
   [
     'gate',
     'gate run',
-    "The gate prompt, the window patches unmasked, Claude's last message masked and cut to 16 KiB, and the earlier findings.",
-    "Repository files that agy reads; your and the repository's customizations.",
-    '`/agy:setup --enable-review-gate` in that repository, run by you or by Claude, bound to the version of the gate disclosure',
-    'One agy conversation per reviewed Stop; the job folder for 7 days, without the message and the prompt.',
+    "The gate prompt, the window patches unmasked, Claude's last message masked and cut to 16 KiB, and the earlier findings. The prompt rules of the job.",
+    "As for a review.",
+    "`/agy:setup --enable-review-gate` in that repository, run by you or by Claude, bound to a version of the gate disclosure that this plugin accepts",
+    "One agy conversation per reviewed Stop; the job folder, with tool output and web content, for 7 days, without the message and the prompt.",
   ],
   [
     'seed',
@@ -96,11 +96,11 @@ const EGRESS_ROWS = Object.freeze([
   ],
   [
     'probe',
-    'permissions probe of each review, gate and seed job',
+    "permissions probe of each review, gate, seed and sandboxed read-only rescue job",
     'The `/permissions` literal and no repository content.',
     'The sign-in and configuration calls of an agy start.',
     'the consent point of its job',
-    'The masked probe log.',
+    "The masked probe log; the overlay and probe records of the job folder, which hold your agy permission rules.",
   ],
   [
     'setup-probes',
@@ -138,6 +138,14 @@ const README_ITEMS = Object.freeze([
     'review-reads',
     'Reviews and gate runs can read every repository file, ignored files included. A committed link can lead a review outside the repository, and the plugin fails the review only after agy read the file.',
   ],
+  [
+    'web-reads',
+    "Reviews, gate runs and read-only rescues may read public web pages under the plugin rule `read_url(*)`. Your own `read_url` deny and ask rules apply there as deny rules. A URL that agy requests can reach its site, and the content of a page that agy reads enters the agy conversation. agy's web search needs a permission that the plugin cannot grant, so a search attempt is refused and can end the run without an answer.",
+  ],
+  [
+    'read-only-commands',
+    "On macOS with agy 1.5.32 or later, reviews, gate runs and read-only rescues run commands in the terminal sandbox of agy, unless the workspace lies in a temporary or cache folder, your saved Tool Permission is `always-proceed`, or you have a `read_url` deny or ask rule. Sandboxed commands cannot write the repository; they can write agy's temporary folder and build caches, and they read environment values and mounted files outside the repository without a report. The plugin rule `read_url(*)` lets agy's sandbox policy open every domain to them, so their requests can carry what they read to other sites. agy can run a command outside the sandbox, with your full rights, where a shared `command` grant of the Antigravity app covers it and no deny rule does; there it can read and change any file and reach any site, and its output does not mark such a run. Grant only commands that can neither write, read private data, reach the network nor start other programs.",
+  ],
   ['state-root-in-workspace', 'A workspace that contains the plugin state folder exposes it to reviews. Setup refuses the gate there.'],
   [
     'sandbox',
@@ -159,7 +167,7 @@ const README_ITEMS = Object.freeze([
   ],
   [
     'terminal-sandbox',
-    'The rescue option `--terminal-sandbox` runs commands in the terminal sandbox of agy. There a tool under your home folder can fail, network access is denied and git cannot write its index, while commands can write the temporary folder.',
+    "Write rescues run their commands in the terminal sandbox of agy. There commands can write the workspace, the temporary folder, build caches and the paths of your `write_file` allow rules; they read environment values and mounted files outside the repository without a report; a tool under your home folder can fail; git cannot write its index; network access is off except for the domains of your `read_url` allow rules, and a `read_url` deny or ask rule may not stop a command from reaching a domain that a broader `read_url` allow rule opens. agy runs a command outside the sandbox, with your full rights and network, only where your own `command` or `unsandboxed` allow rule, a shared grant included, covers it and no deny rule does, and its output does not mark such a run.",
   ],
   ['untracked-race', 'The inline read of untracked files keeps a race window: a file can change between the check and the read.'],
   [
@@ -252,14 +260,14 @@ const README_INTRO = lines(
 
 // INVARIANT: each stored version equals the first 16 hex characters of the sha256 of its template; a test recomputes every one.
 const VERSIONS = Object.freeze({
-  'first-run': '57ef26d3e2a9b61b',
-  gate: '7f366cc179ae56e4',
+  'first-run': '94862dbae7efe42e',
+  gate: '05c47b60e67abea8',
   transfer: '3ec4eca06fcdc8ee',
-  'egress.review': '0575c25f83899a01',
-  'egress.rescue': '23edb87f36d144c5',
-  'egress.gate': 'fcbb25d446fa0bfc',
+  'egress.review': '4c1e187194c02182',
+  'egress.rescue': '4520cc4a0a6d4042',
+  'egress.gate': 'b6dba1f6b826187b',
   'egress.seed': '3e3cada7316e8196',
-  'egress.probe': '8550700021666aab',
+  'egress.probe': 'd010c30e60dd8b58',
   'egress.setup-probes': '1b701f599cc59221',
   'egress.cleanup': '2d02dd8918eabc77',
   'readme.intro': '506eeab18f625b69',
@@ -268,6 +276,8 @@ const VERSIONS = Object.freeze({
   'readme.repository-customizations': '60e1d255bbe883ee',
   'readme.hook-input': '6607492b94ceec55',
   'readme.review-reads': '97aa7acc8d70181f',
+  'readme.web-reads': 'eaccf7b1a94bdd9c',
+  'readme.read-only-commands': 'cb7c9b23f17334ef',
   'readme.state-root-in-workspace': 'f3e3162936600afe',
   'readme.sandbox': '28b7fd330705b4ee',
   'readme.rescue-residuals': '9694cadce420a891',
@@ -275,7 +285,7 @@ const VERSIONS = Object.freeze({
   'readme.gate-placement': 'a0794858815498eb',
   'readme.unreadable-settings': '3cafd55d1046c6ec',
   'readme.environment': 'f3dd78873f3c86ca',
-  'readme.terminal-sandbox': '3307c34dfe511333',
+  'readme.terminal-sandbox': '2cfbb8598e364caa',
   'readme.untracked-race': '26f8738f3e0c7140',
   'readme.billing': '34e5f48a370f5aed',
   'readme.node': 'f0c8976aede72aa4',
@@ -311,7 +321,7 @@ const VERSIONS = Object.freeze({
 });
 
 // INVARIANT: the catalogue version is the first 16 hex characters of the sha256 over every text version, one per line, in catalogue order.
-const CATALOGUE_VERSION = '154bd38544b9102d';
+const CATALOGUE_VERSION = 'd82c17fcb957ff53';
 
 const paramsOf = (template) => [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 
@@ -357,8 +367,9 @@ export const text = (id, params = {}) => `${renderPrompt(entryFor(id).template, 
 /**
  * Returns the stored version of one catalogue text.
  *
- * `gate.json` stores the version of the gate disclosure and the pending record stores the version
- * of the transfer disclosure, so a changed text voids the consent that rests on it.
+ * Setup stores the current gate version when enabling the gate, and the hook checks stored consent
+ * against the accepted versions. Transfer confirmation checks the pending record against the
+ * current transfer version.
  *
  * @param {string} id - The id of the entry.
  * @returns {string} The 16 hex characters of the version.
@@ -366,10 +377,22 @@ export const text = (id, params = {}) => `${renderPrompt(entryFor(id).template, 
  */
 export const version = (id) => entryFor(id).version;
 
+// Consent under the previous gate disclosure still authorizes a review.
+const PREVIOUS_GATE_VERSION = '7f366cc179ae56e4';
+
+/**
+ * Returns the frozen list of versions whose stored consent is still valid for an entry.
+ *
+ * @param {string} id - The id of the entry.
+ * @returns {readonly string[]} The accepted versions, with the current version first.
+ * @throws {Error} When the id is unknown.
+ */
+export const acceptedVersions = (id) => Object.freeze(id === 'gate' ? [version(id), PREVIOUS_GATE_VERSION] : [version(id)]);
+
 /**
  * Returns the catalogue version: the hash over every text version, stored as a constant.
  *
- * The first-run marker carries it in its name, so a changed catalogue shows the notice once more.
+ * The first-run marker carries it in its name so the next eligible output can show a changed catalogue's notice.
  *
  * @returns {string} The 16 hex characters of the catalogue version.
  */

@@ -2,7 +2,8 @@
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
 /** @file Renders the review view and the review estimate, with delegate text inside nonce boundary markers, without effects. */
 
-import { candidateLines, candidateNoticeText } from './render-inherited.mjs';
+import { candidateLines } from './render-inherited.mjs';
+import { checkedToken, renderNotice } from './render-notice.mjs';
 import { OVERLAY_NOTICE } from './render-status.mjs';
 import { resumeLineTexts } from './render-task.mjs';
 import { FAILURE_TEXT, clean, delegateBlock, oneLine } from './render-text.mjs';
@@ -26,8 +27,8 @@ import { FAILURE_TEXT, clean, delegateBlock, oneLine } from './render-text.mjs';
  * @property {number} decodeFailures - The count of undecodable output lines.
  * @property {string | null} response - The response text of a run without a valid review.
  * @property {{base: string | null, head: string | null, mergeBase: string | null} | null} [refs] - The base ref and the pinned commits of a branch target.
- * @property {{tool: string | null, target: string | null, kind: string}[]} [denials] - The denied actions with their targets.
- * @property {{tool: string | null, target: string | null, state: string}[]} [effectTargets] - The effect steps that reached DONE or stayed open.
+ * @property {Omit<import('./agy-events.mjs').DenialEntry, 'allowRule'>[]} [denials] - The denied actions with their display text, targets and source labels.
+ * @property {{tool: string | null, target: string | null, state: string}[]} [effectTargets] - The denied effect steps that reached DONE or stayed open.
  * @property {{exit: {code: number | null, signal: string | null} | null, status: string | null, finishedReason: string | null, agyError: string | null, softDenyNotices: string[], stderrTail: string, logPaths: string[]} | null} [diagnostics] - The diagnostics of a failed, partial, degraded or cancelled job.
  * @property {import('./outcome.mjs').Notice[]} [notices] - The plugin notices of the classification.
  * @property {string | null} [workspaceRoot] - The real path of the repository root, for the resume lines.
@@ -53,8 +54,6 @@ export { OVERLAY_NOTICE };
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low'];
 const TITLES = Object.freeze({ review: 'Review', 'adversarial-review': 'Adversarial Review', gate: 'Review Gate' });
-// WHY: a notice parameter may name an agy version, whose dots carry no markup.
-const CHECKED_VALUE = /^[a-z0-9._-]{1,64}$/;
 
 const severityRank = (severity) => {
   const rank = SEVERITY_ORDER.indexOf(severity);
@@ -113,7 +112,13 @@ const runLine = (input) => {
 const denialLines = (input) => {
   const denials = input.denials ?? [];
   if (denials.length === 0) return [];
-  return ['', 'Denied actions:', ...denials.map((denial) => `- ${oneLine(denial.tool ?? 'unknown tool', REVIEW_LIMITS.line)}: ${oneLine(denial.target ?? '(no target)', REVIEW_LIMITS.path)}`)];
+  return [
+    '',
+    'Denied actions:',
+    ...denials.map(({ displayName, tool, action, target, label }) =>
+      `- ${oneLine(displayName ?? tool ?? action ?? 'unknown tool', REVIEW_LIMITS.line)}: ${oneLine(target ?? '(no target)', REVIEW_LIMITS.path)}` +
+      (label ? ` (${oneLine(label, REVIEW_LIMITS.line)})` : '')),
+  ];
 };
 
 const effectLines = (input) => {
@@ -141,55 +146,26 @@ const diagnosticBlockLines = (diagnostics) => {
  */
 export const resumeLines = (root, conversationId) => resumeLineTexts(root, conversationId);
 
-const checked = (value) => (typeof value === 'number' || (typeof value === 'string' && CHECKED_VALUE.test(value)) ? String(value) : 'other');
-
-const NOTICE_TEXT = Object.freeze({
-  drift: (p) => `The repository changed during the review: ${checked(p.added)} added, ${checked(p.removed)} removed and ${checked(p.modified)} modified entries.`,
-  drift_partial: () => 'The drift check is partial, because the repository holds more entries than the listing budget.',
-  dirty_branch_review: () => 'The working tree had uncommitted changes during this branch review, so files that agy read can differ from the pinned head commit.',
-  decode_failures: (p) => `${checked(p.count)} output lines of agy did not decode.`,
-  unknown_events: (p) => `${checked(p.count)} output events of agy have an unknown type.`,
-  unknown_stderr_lines: (p) => `${checked(p.count)} stderr lines of agy match no known form.`,
-  other_tool_error: (p) => `The tool ${checked(p.tool)} reported ${checked(p.count)} errors.`,
-  unclassified_tool: (p) => `The tool ${checked(p.tool)} is not in the tool table and ran ${checked(p.count)} steps.`,
-  schema_echo_differs: () => 'The schema that agy echoed differs from the schema that the run sent.',
-  structured_output_missing: () => 'The review came from the response text, because agy returned no structured output.',
-  location: (p) => `${checked(p.unknownPaths)} findings name no path of the repository or the diff, and ${checked(p.lineOrder)} findings end before they start.`,
-  input_stubs: (p) => `${checked(p.count)} patches exceeded the context budget and stayed out of the review input.`,
-  input_skipped: (p) => `${checked(p.count)} untracked entries stayed out of the inline text; they stay readable in the repository.`,
-  git_protection_missing: (p) => `The installed git lacks the protection ${checked(p.protection)}.`,
-  saved_permission_accepted: (p) => `agy reported the saved permission mode ${checked(p.value)}; the review accepted it, because its deny rules cover every effect.`,
-});
-
-const noticeLine = (entry) => {
-  const candidates = candidateNoticeText(entry);
-  if (candidates) return candidates;
-  const render = NOTICE_TEXT[entry.id];
-  if (render) return render(entry.params ?? {});
-  const params = Object.entries(entry.params ?? {}).map(([key, value]) => `${checked(key)} ${checked(value)}`);
-  return `Notice ${checked(entry.id)}${params.length > 0 ? `: ${params.join(', ')}` : ''}.`;
-};
-
 const exitText = (exit) => {
   if (!exit) return 'none';
-  if (exit.signal) return checked(exit.signal);
+  if (exit.signal) return checkedToken(exit.signal);
   return exit.code === null || exit.code === undefined ? 'none' : String(exit.code);
 };
 
 const headLines = (input) => {
   const { outcome } = input;
-  const qualifications = (outcome.qualifications ?? []).map(checked);
+  const qualifications = (outcome.qualifications ?? []).map(checkedToken);
   const diagnostics = outcome.state === 'completed' ? null : input.diagnostics;
   return [
     `# ${TITLES[input.variant] ?? TITLES.review}`,
     `Outcome: ${outcome.state}   Class: ${outcome.failureClass ?? 'none'}   Job: ${input.jobId}`,
     ...(qualifications.length > 0 ? [`Qualifications: ${qualifications.join(', ')}`] : []),
-    ...(outcome.state === 'completed' ? [] : [FAILURE_TEXT[outcome.failureClass] ?? (outcome.failureClass ? `The review ended with the class ${checked(outcome.failureClass)}.` : 'The review did not complete.')]),
+    ...(outcome.state === 'completed' ? [] : [FAILURE_TEXT[outcome.failureClass] ?? (outcome.failureClass ? `The review ended with the class ${checkedToken(outcome.failureClass)}.` : 'The review did not complete.')]),
     ...(outcome.message ? [clean(outcome.message, REVIEW_LIMITS.line)] : []),
     ...(diagnostics
       ? [
           'Diagnostics:',
-          `- Exit: ${exitText(diagnostics.exit)}. agy status: ${checked((diagnostics.status ?? 'none').toLowerCase())}. Class: ${outcome.failureClass ?? 'none'}.`,
+          `- Exit: ${exitText(diagnostics.exit)}. agy status: ${checkedToken((diagnostics.status ?? 'none').toLowerCase())}. Class: ${outcome.failureClass ?? 'none'}.`,
           ...(input.denialCount > 0 ? [`- Denial records: ${input.denialCount}`] : []),
           ...((diagnostics.logPaths ?? []).length > 0 ? [`- Logs: ${diagnostics.logPaths.join(', ')}`] : []),
         ]
@@ -229,7 +205,7 @@ const blockLines = (input) => {
  * @returns {string} The rendered text, ending with a line break.
  */
 export const renderReview = (outcome, nonce) => {
-  const notices = [...(outcome.notices ?? []).map(noticeLine), ...(resumeLines(outcome.workspaceRoot, outcome.conversationId).length > 0 ? [OVERLAY_NOTICE] : [])];
+  const notices = [...(outcome.notices ?? []).map((notice) => renderNotice(notice, 'review')).filter(Boolean), ...(resumeLines(outcome.workspaceRoot, outcome.conversationId).length > 0 ? [OVERLAY_NOTICE] : [])];
   return `${[
     ...headLines(outcome),
     ...delegateBlock(blockLines(outcome), nonce),
@@ -302,7 +278,10 @@ export const reviewJson = (outcome, nonce) => ({
     ...(outcome.outcome.qualifications ? { qualifications: outcome.outcome.qualifications } : {}),
   },
   targetLabel: outcome.targetLabel,
-  notices: (outcome.notices ?? []).map((entry) => ({ id: entry.id, text: noticeLine(entry) })),
+  notices: (outcome.notices ?? []).flatMap((entry) => {
+    const text = renderNotice(entry, 'review');
+    return text ? [{ id: entry.id, text }] : [];
+  }),
   delegate: {
     trust: 'untrusted',
     nonce,

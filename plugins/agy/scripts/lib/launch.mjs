@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
-/** @file Launches one job: its folder, its records before the spawn, its live entry, its detached worker and its launch record. */
+/** @file Launches detached jobs and provides the first-run notice marker for callers that print output. */
 
 import { closeSync, mkdirSync, openSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,7 +39,6 @@ export const ID_REDRAWS = 8;
  * @property {string} jobDir - The job folder.
  * @property {number | null} workerPid - The worker pid, or null when no worker started.
  * @property {{state: string, failureClass: string | null} | null} [recorded] - The state that an existing folder records, such as failed with `launch_failed` or cancelled; absent after a spawn.
- * @property {string | null} [firstRunNotice] - The first-run notice when this launch took the marker of the catalogue version; the caller prints it outside every delegate block.
  */
 
 /**
@@ -50,19 +49,24 @@ export const ID_REDRAWS = 8;
  */
 
 /**
- * Takes the first-run marker of the disclosure catalogue version and returns the first-run notice, or null when another call took it.
+ * Returns the first-run notice after taking the exclusive marker for this catalogue version.
  *
- * Every launch path and the Stop entry use this exclusive create, so the notice shows once per
- * catalogue version and state root.
+ * Output paths call this after rendering. A failed write leaves the notice available for a later
+ * output without interrupting the current job or Stop output.
  *
  * @param {string} stateRoot - The opened state root.
- * @returns {string | null} The first-run notice for the winner, or null.
- * @throws {Error} When the notices folder or the marker cannot be written.
+ * @returns {string | null} The notice when this call creates the marker, or null when it exists or cannot be written.
  */
 export const takeFirstRunNotice = (stateRoot) => {
-  mkdirSync(join(stateRoot, 'notices'), { recursive: true, mode: 0o700 });
-  const marker = join(stateRoot, 'notices', `first-run-${disclosure.catalogueVersion()}.json`);
-  return store.createExclusive(marker, { schemaVersion: store.SCHEMA_VERSION, at: new Date().toISOString() }) ? disclosure.text('first-run', {}).trim() : null;
+  const notice = disclosure.text('first-run').trim();
+  const folder = join(stateRoot, 'notices');
+  const marker = join(folder, `first-run-${disclosure.catalogueVersion()}.json`);
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    return store.createExclusive(marker, { schemaVersion: store.SCHEMA_VERSION, at: new Date().toISOString() }) ? notice : null;
+  } catch {
+    return null;
+  }
 };
 
 const exclusiveDir = (dir) => {
@@ -209,5 +213,5 @@ export const launch = ({ stateRoot, workspace, request, assets, companionPath, f
   const others = listLive(stateRoot).entries.filter((entry) => entry.workspaceKey === workspace.key && entry.jobId !== id);
   startReapersFor(stateRoot, others, 'launch', limits);
   pruneAfterLaunch(stateRoot, workspace.key);
-  return { jobId: id, jobDir: dir, workerPid: worker.pid, firstRunNotice: takeFirstRunNotice(stateRoot) };
+  return { jobId: id, jobDir: dir, workerPid: worker.pid };
 };

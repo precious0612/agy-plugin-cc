@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Holds the tool table per agy version and sorts each tool by its canonical name into its class, without effects. */
+/** @file Holds the tool table per agy version and resolves tool classes, permission actions and path parameters, without effects. */
+
+/** The documented permission actions of a rule `action(target)`. */
+export const ACTION_KINDS = Object.freeze(['read_file', 'write_file', 'command', 'unsandboxed', 'mcp', 'execute_url', 'read_url', 'custom']);
 
 /**
- * The class of a tool: read, effect, fan-out or unknown.
+ * The class of a tool: read, effect, web, fan-out or unknown.
  *
- * @typedef {'read' | 'effect' | 'fanout' | 'unknown'} ToolClass
+ * @typedef {'read' | 'effect' | 'web' | 'fanout' | 'unknown'} ToolClass
  */
 
 // WHY: step events show these canonical names on agy 1.5.20; the init list names write_to_file, which steps never show.
 const TABLE_1_5_20 = Object.freeze({
   read: Object.freeze(['read_file']),
   effect: Object.freeze(['write_file', 'run_command']),
+  web: Object.freeze(['read_url_content', 'search_web']),
   // WHY: these tools start an agy subagent, and no probe shows whether deny rules bind subagents.
   fanout: Object.freeze(['invoke_subagent', 'browser_subagent']),
   command: 'run_command',
@@ -46,7 +50,7 @@ const ENTRIES = Object.keys(TOOL_TABLES)
  * Selects the tool table that applies to an agy version.
  *
  * @param {string} version - The agy version of the run, or unknown.
- * @returns {{version: string, table: {read: readonly string[], effect: readonly string[], fanout: readonly string[]}, exact: boolean}} The entry version, its table and whether the entry belongs to the run version itself.
+ * @returns {{version: string, table: {read: readonly string[], effect: readonly string[], web: readonly string[], fanout: readonly string[]}, exact: boolean}} The entry version, its table and whether the entry belongs to the run version itself.
  */
 export const tableFor = (version) => {
   const wanted = parts(version);
@@ -67,8 +71,28 @@ export const toolClass = (version, name) => {
   if (typeof name !== 'string') return 'unknown';
   if (table.read.includes(name)) return 'read';
   if (table.effect.includes(name)) return 'effect';
+  if (table.web.includes(name)) return 'web';
   if (table.fanout.includes(name)) return 'fanout';
   return 'unknown';
+};
+
+/**
+ * Resolves a denial's tool name to the permission action agy checks.
+ *
+ * @param {string | null | undefined} name - The canonical tool name.
+ * @param {string | null} [stepError] - The error text of a denied step, when available.
+ * @returns {string | null} The permission action, or null when the tool has no known action.
+ */
+export const permissionAction = (name, stepError = null) => {
+  const table = TABLE_1_5_20;
+  // WHY: the command step name is the same inside and outside the sandbox.
+  if (name === table.command) return /\bunsandboxed\(/.test(stepError ?? '') ? 'unsandboxed' : 'command';
+  if (name === 'read_url_content') return 'read_url';
+  if (name === 'search_web' || name === 'manage_task') return 'custom';
+  if (table.effect.includes(name)) return 'write_file';
+  if (table.read.includes(name)) return 'read_file';
+  if (typeof name === 'string' && /^browser_|_browser_(?:url|page)$/.test(name)) return 'execute_url';
+  return null;
 };
 
 /**
@@ -80,14 +104,26 @@ export const toolClass = (version, name) => {
 export const commandTool = (version) => tableFor(version).table.command;
 
 /**
+ * Tells whether a step is the command tool in a sandboxed job.
+ *
+ * @param {{name: string | null}} step - The tool step.
+ * @param {string | null | undefined} version - The agy version of the run.
+ * @param {string | null | undefined} mode - The job's command mode.
+ * @returns {boolean} True for a command whose job permits sandboxed commands.
+ */
+export const isSandboxedCommand = (step, version, mode) => mode === 'sandboxed' && step.name === commandTool(version);
+
+/**
  * Reads the path that a tool step names, from the path parameter that the tool table of the version lists first among the parameters of the step.
  *
  * @param {string} version - The agy version of the run.
- * @param {string | null} name - The tool name of the step; every tool of a version shares its parameter list.
+ * @param {string | null} name - The tool name of the step; web tools have no workspace path.
  * @param {object | null} parameters - The parameters of the step.
  * @returns {string | null} The path as the step names it, or null when the step names none.
  */
 export const toolPath = (version, name, parameters) => {
-  const key = tableFor(version).table.pathParameters.find((parameter) => typeof parameters?.[parameter] === 'string');
+  const { table } = tableFor(version);
+  if (table.web.includes(name)) return null;
+  const key = table.pathParameters.find((parameter) => typeof parameters?.[parameter] === 'string');
   return key ? parameters[key] : null;
 };

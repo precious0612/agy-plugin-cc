@@ -10,7 +10,7 @@ import { readSchema } from './assets.mjs';
 import { compare } from './fingerprint.mjs';
 import { ground } from './gate-policy.mjs';
 import * as git from './git.mjs';
-import { driftSummary } from './kind-review.mjs';
+import { driftSummary, freezeToolRules } from './kind-review.mjs';
 import { DRIFT_BEFORE_FILE } from './kind-task.mjs';
 import { renderPrompt } from './prompts.mjs';
 import { renderGateResult } from './render-gate.mjs';
@@ -399,7 +399,7 @@ export const gateKind = Object.freeze({
       permissionsProbe: true,
       initCheck: { profile: 'review-read-only', cwd: root, schema: true },
       promptRecord: 'digest',
-      promptValues: { WINDOW_NOTE: WINDOW_NOTES[request.window.note] ?? WINDOW_NOTES.no_mark, INPUT_GUIDANCE: INPUT_GUIDANCE[collected.mode], DATA_BLOCK: dataBlock },
+      promptValues: { ...freezeToolRules(job), WINDOW_NOTE: WINDOW_NOTES[request.window.note] ?? WINDOW_NOTES.no_mark, INPUT_GUIDANCE: INPUT_GUIDANCE[collected.mode], DATA_BLOCK: dataBlock },
       jobFacts: {
         workspaceRoot: root,
         contextDir: collected.mode === 'context' ? contextDir : null,
@@ -414,10 +414,11 @@ export const gateKind = Object.freeze({
    * @param {GateRequest} request - The content of `request.json`.
    * @param {string} template - The prompt template copy of the job folder.
    * @param {Record<string, string>} values - The prompt values: the window note, the input guidance and the data block.
+   * @param {string} commandMode - The selected read-only policy.
    * @returns {string} The turn text.
    * @throws {Error} When the template names a placeholder that the values lack.
    */
-  buildPrompt: (request, template, values) => renderPrompt(template, values),
+  buildPrompt: (request, template, values, commandMode = 'denied') => renderPrompt(template, { ...values, TOOL_RULES: values[commandMode] }),
   /**
    * Takes the after-drain facts: whether the run returned a valid gate verdict, its read paths and its drift records.
    *

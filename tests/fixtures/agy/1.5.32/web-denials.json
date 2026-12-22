@@ -1,0 +1,67 @@
+{
+ "name": "web-denials",
+ "provenance": {
+  "kind": "synthetic",
+  "source": "agy 1.5.32 print-mode event shapes",
+  "agy": "1.5.32",
+  "notes": "A web search starts, ends with a custom-action denial and is followed by a result naming two denied actions."
+ },
+ "stream": [
+  {
+   "event": "init",
+   "conversation_id": "${CONVERSATION_ID}",
+   "init": {
+    "cwd": "${CWD}",
+    "permission_mode": "request-review",
+    "tools": ["read_url_content", "search_web"]
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "state": "ACTIVE",
+    "step_index": 2,
+    "step_type": "tool",
+    "tool_name": "search_web",
+    "tool_info": { "name": "search_web", "parameters": { "query": "synthetic example" } }
+   }
+  },
+  {
+   "event": "step_update",
+   "step_update": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "duration_seconds": 1,
+    "state": "ERROR",
+    "step_index": 2,
+    "step_type": "tool",
+    "tool_name": "search_web",
+    "tool_info": {
+     "name": "search_web",
+     "parameters": { "query": "synthetic example" },
+     "error": {
+      "type": "TOOL_ERROR",
+      "message": "permission check failed for custom \"tool:search_web\": user denied permission for custom(tool:search_web)"
+     }
+    }
+   }
+  },
+  {
+   "event": "result",
+   "result": {
+    "conversation_id": "${CONVERSATION_ID}",
+    "denied_actions": [
+     { "action": "command", "display_name": "Bash" },
+     { "action": "custom", "display_name": "WebSearch" }
+    ],
+    "duration_seconds": 2,
+    "num_turns": 1,
+    "response": "The search was unavailable.",
+    "status": "SUCCESS",
+    "usage": { "input_tokens": 10, "output_tokens": 5, "total_tokens": 15 }
+   }
+  }
+ ],
+ "exit": 0,
+ "stderr": ""
+}

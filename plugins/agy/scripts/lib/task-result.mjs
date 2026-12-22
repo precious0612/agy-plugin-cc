@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Builds the stored result of a rescue job from the facts that its worker collected, without effects. */
+/** @file Builds the stored result of a rescue job from its denial, census, write and drift facts, without effects. */
+
+import { mergeDenials } from './agy-events.mjs';
 
 /**
  * One post-write digest, a line of `workspaces/<key>/jobs/<job id>/writes.ndjson`.
@@ -32,7 +34,7 @@
  * @property {{path: string, outside: boolean}[]} written - The files written by agy: the paths of DONE write steps; `outside` marks a path outside the workspace root.
  * @property {string[]} overlaps - The written paths whose digest after containment differs from the post-write digest.
  * @property {string[]} otherChanges - The workspace paths that changed between the drift records and that no DONE write step names.
- * @property {{tool: string | null, target: string | null, allowRule: string | null}[]} denials - Each denied action with the allow rule that the stderr notice names.
+ * @property {Omit<import('./agy-events.mjs').DenialEntry, 'kind'>[]} denials - Each denied action with its display text, source label and any quoted allow rule.
  * @property {{type: string | null, role: string | null, workspaces: {uri: string, outside: boolean}[]}[]} subagents - Each agy subagent with its workspace URIs.
  * @property {WriteRecord[]} digests - The post-write digests.
  * @property {{before: import('./git.mjs').DriftRecord | null, after: import('./git.mjs').DriftRecord | null}} drift - The drift records before agy starts and after containment.
@@ -141,32 +143,6 @@ export const changedPaths = (drift) => {
   return unique([...fingerprintChanges(drift.before, drift.after), ...statusChanges]).toSorted(byCodeUnits);
 };
 
-/**
- * Merges the denial evidence of steps, `denied_actions` and stderr notices into one entry per denied action.
- *
- * A step denial names its tool and the path of its step. Evidence without a step joins the first
- * entry of its tool, or of any tool when it names none, and adds the allow rule that it names.
- *
- * @param {import('./agy-events.mjs').RunFacts['denials']} denials - The denial evidence of the run.
- * @param {import('./outcome-task.mjs').CensusStep[]} steps - The census steps of the run.
- * @returns {TaskResult['denials']} The denied actions.
- */
-const denialEntries = (denials, steps) => {
-  const pathOf = (index) => steps.find((step) => step.stepIndex === index)?.path ?? null;
-  const stepEntries = denials
-    .filter((denial) => denial.source === 'step')
-    .map((denial) => ({ tool: denial.tool ?? null, target: pathOf(denial.stepIndex ?? null), allowRule: denial.allowRule ?? null }))
-    .filter((entry, at, all) => all.findIndex((other) => other.tool === entry.tool && other.target === entry.target) === at);
-  return denials
-    .filter((denial) => denial.source !== 'step')
-    .reduce((entries, denial) => {
-      const tool = denial.tool ?? null;
-      const at = entries.findIndex((entry) => tool === null || entry.tool === tool);
-      if (at < 0) return [...entries, { tool, target: null, allowRule: denial.allowRule ?? null }];
-      return entries.map((entry, index) => (index === at && entry.allowRule === null ? { ...entry, allowRule: denial.allowRule ?? null } : entry));
-    }, stepEntries);
-};
-
 const subagentEntries = (subagents) =>
   subagents.map((subagent) => ({
     type: subagent.type ?? null,
@@ -199,7 +175,7 @@ export const buildTaskResult = (runFacts, ledger, writes = NO_WRITES, drift = NO
     written,
     overlaps: overlapPaths(writes),
     otherChanges: changedPaths(drift).filter((path) => !named.has(path)),
-    denials: denialEntries(runFacts.denials ?? [], steps),
+    denials: mergeDenials(runFacts.denials ?? [], steps).map(({ kind, ...denial }) => denial),
     subagents: subagentEntries(runFacts.subagents ?? []),
     digests: writes.records,
     drift,

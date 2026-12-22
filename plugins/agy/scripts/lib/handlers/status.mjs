@@ -513,6 +513,7 @@ export const jobJson = (view) => ({
   id: view.id,
   kind: view.kind,
   kindLabel: view.detail?.kindLabel ?? view.kind,
+  commandMode: view.detail?.commandMode ?? null,
   sessionId: view.sessionId,
   owner: view.context?.relation ?? null,
   state: view.state,

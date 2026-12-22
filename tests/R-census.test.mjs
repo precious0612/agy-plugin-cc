@@ -13,7 +13,7 @@ const stepLine = (index, state, name, extra = {}) =>
 const factsOf = (lines, version = '1.5.20') =>
   toFacts({ events: lines.map(toEvent), exit: { code: 0, signal: null }, decodeFailures: 0, stderrTail: '', agyVersion: version, drain: null });
 
-test('the tool table classes read_file as read, write_file and run_command as effect, subagent tools as fan-out, and the rest as unknown', () => {
+test('the tool table distinguishes file reads, effects, web tools, fan-out and unknown tools', () => {
   assert.equal(toolClass('1.5.20', 'read_file'), 'read');
   assert.equal(toolClass('1.5.20', 'write_file'), 'effect');
   assert.equal(toolClass('1.5.25', 'run_command'), 'effect');
@@ -25,8 +25,23 @@ test('the tool table classes read_file as read, write_file and run_command as ef
   assert.equal(tableFor('unknown').exact, false);
   forAll(300, 41, (random) => {
     const name = randomString(random, 'abcdefghijklmnopqrstuvwxyz_', 20);
-    assert.ok(['read', 'effect', 'fanout', 'unknown'].includes(toolClass('1.5.20', name)));
+    assert.ok(['read', 'effect', 'web', 'fanout', 'unknown'].includes(toolClass('1.5.20', name)));
   });
+});
+
+test('page reads and searches stay web steps in every covered version, with denials only when evidenced', () => {
+  for (const version of ['1.5.20', '1.5.25', '1.5.32']) {
+    const facts = factsOf([
+      stepLine(1, 'DONE', 'read_url_content'),
+      stepLine(2, 'ERROR', 'search_web', { error: { type: 'TOOL_ERROR', message: 'permission check failed for custom "tool:search_web": user denied permission for custom(tool:search_web)' } }),
+      stepLine(3, 'ERROR', 'search_web', { error: { type: 'TOOL_ERROR', message: 'service unavailable' } }),
+    ], version);
+    assert.deepEqual(facts.toolSteps.map(({ toolClass, lastState, path }) => [toolClass, lastState, path]), [
+      ['web', 'done', null], ['web', 'error', null], ['web', 'error', null],
+    ]);
+    assert.deepEqual(facts.denials.map(({ action, stepIndex }) => [action, stepIndex]), [['custom', 2]]);
+    assert.deepEqual(facts.otherToolErrors.map(({ stepIndex }) => stepIndex), [3]);
+  }
 });
 
 test('IT2 check Tool census: DONE, open and ERROR steps keep their class, last state and path, and errors split into denials and notices', () => {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Answers the review rule slots and the shared pre-prompt and end-signal classes, and decides review job states, without effects. */
 
+import { isSandboxedCommand } from './agy-tools.mjs';
+import { permissionNotices } from './outcome-notices.mjs';
 import { buildReviewResult } from './review-result.mjs';
 
 /** Whether the outcome dispatcher applies the slots of this module; the owning package sets it once the slots are implemented. */
@@ -40,7 +42,6 @@ const KNOWN_FINISHED_REASONS = new Set(['interrupted', 'print_timeout', 'error']
 // WHY: an exit 1 at startup names the rejected setting in its error text; only these three settings are known causes.
 const CONFIG_TEXT = /\b(?:schema|model|agent)\b/i;
 const TOOL_NAME = /^[a-z0-9_]{1,64}$/;
-const SAVED_ACCEPTED = new Set(['always-proceed', 'proceed-in-sandbox']);
 
 const factsOf = (input) => input.runFacts ?? null;
 const jobOf = (input) => input.jobFacts ?? {};
@@ -156,7 +157,10 @@ const profileStop = (input) => {
 const stepsOf = (facts) => facts?.toolSteps ?? [];
 const reached = (step) => step.lastState === 'done' || step.open;
 
-const effectReached = (facts) => stepsOf(facts).some((step) => step.toolClass === 'effect' && reached(step));
+const effectSteps = (input) => stepsOf(factsOf(input)).filter((step) =>
+  step.toolClass === 'effect' && !isSandboxedCommand(step, factsOf(input)?.agyVersion, jobOf(input).commandMode));
+
+const effectReached = (input) => effectSteps(input).some(reached);
 
 const outsideRead = (input) => {
   const reads = new Map((jobOf(input).readPaths ?? []).map((entry) => [entry.stepIndex, entry]));
@@ -193,16 +197,18 @@ const rule8Class = (input) => {
 export const failedEndSignal = (facts) => Boolean(facts) && !endedBeforePrompt(facts) && endSignalClass({ ...facts, exit: facts.exit ?? { code: null, signal: null, spawnError: null } }) !== null;
 
 /**
- * Lists the tool steps of a review run that count as denials beyond the denial records: ERROR effect steps whose text no row knows.
+ * Lists ERROR effect steps whose effect the review profile forbids even when agy supplies no denial text.
  *
- * @param {import('./agy-events.mjs').RunFacts | null} facts - The facts of the run.
+ * Web errors use the codec's denial evidence because a fetch can fail without a permission decision.
+ *
+ * @param {import('./outcome.mjs').ClassifyInput} input - The facts of the job and run.
  * @returns {object[]} The steps.
  */
-const unknownEffectErrors = (facts) => stepsOf(facts).filter((step) => step.toolClass === 'effect' && step.lastState === 'error' && !step.deniedKind);
+const unknownEffectErrors = (input) => effectSteps(input).filter((step) => step.lastState === 'error' && !step.deniedKind);
 
 const denied = (input) => {
   const facts = factsOf(input);
-  return Boolean(facts) && ((facts.denials?.length ?? 0) > 0 || unknownEffectErrors(facts).length > 0);
+  return Boolean(facts) && ((facts.denials?.length ?? 0) > 0 || unknownEffectErrors(input).length > 0);
 };
 
 const unknownReached = (facts) => stepsOf(facts).some((step) => step.toolClass === 'unknown' && reached(step));
@@ -226,7 +232,7 @@ const schemaInvalid = (input) => {
 // INVARIANT: each review slot reads only its own facts and returns null when they are absent.
 const REVIEW_SLOTS = Object.freeze({
   1: (input) => (preparationFailed(input) ? failed('preparation_failed') : null),
-  4: (input) => (effectReached(factsOf(input)) ? failed('read_only_violation') : null),
+  4: (input) => (effectReached(input) ? failed('read_only_violation') : null),
   5: (input) => (outsideRead(input) ? failed('outside_read') : null),
   9: (input) => (denied(input) ? open('soft_denied') : null),
   10: schemaInvalid,
@@ -273,9 +279,11 @@ const driftNotices = (job) => {
   ];
 };
 
-const runNotices = (facts, effectErrorSteps) => {
+const runNotices = (facts, effectErrorSteps, commandMode) => {
   if (!facts) return [];
-  const otherErrors = (facts.otherToolErrors ?? []).filter((error) => !effectErrorSteps.has(error.stepIndex));
+  // WHY: separate unindexed steps can share a null index, so a forbidden effect error cannot hide a sandboxed command error.
+  const otherErrors = (facts.otherToolErrors ?? []).filter(({ stepIndex, tool }) =>
+    !effectErrorSteps.has(stepIndex) || isSandboxedCommand({ name: tool }, facts.agyVersion, commandMode));
   const unknownTools = stepsOf(facts).filter((step) => step.toolClass === 'unknown' && reached(step));
   return [
     ...(facts.decodeFailures > 0 ? [notice('decode_failures', { count: facts.decodeFailures })] : []),
@@ -304,18 +312,13 @@ const inputNotices = (job) => [
   ...(job.missingGitProtections ?? []).map((protection) => notice('git_protection_missing', { protection })),
 ];
 
-const confirmationNotices = (facts) => {
-  const saved = facts?.confirmation?.ok ? facts.confirmation.savedPermission : null;
-  return SAVED_ACCEPTED.has(saved) ? [notice('saved_permission_accepted', { value: saved })] : [];
-};
-
 /**
  * Lists the notices that this module adds to a classification. A notice never changes the job state.
  *
  * The notices quote counts, checked tool names and fixed labels only: drift, a partial drift check,
  * a dirty branch review, decode failures, unknown events and stderr lines, other tool errors,
  * unknown tools, a differing schema echo, a review from the response, location problems, input
- * stubs and skipped files, missing git protections and an accepted saved permission value.
+ * stubs and skipped files, missing git protections and the permission decision.
  *
  * @param {string} kind - The job kind of the table.
  * @param {import('./outcome.mjs').ClassifyInput} input - The facts of the job.
@@ -326,8 +329,8 @@ export const notices = (kind, input, outcome) => {
   if (!REVIEW_KINDS.has(kind)) return [];
   const facts = factsOf(input);
   const job = jobOf(input);
-  const effectErrorSteps = new Set(unknownEffectErrors(facts).map((step) => step.stepIndex));
-  return [...driftNotices(job), ...runNotices(facts, effectErrorSteps), ...resultNotices(input), ...inputNotices(job), ...confirmationNotices(facts)];
+  const effectErrorSteps = new Set(unknownEffectErrors(input).map((step) => step.stepIndex));
+  return [...driftNotices(job), ...runNotices(facts, effectErrorSteps, job.commandMode), ...resultNotices(input), ...inputNotices(job), ...permissionNotices(input, true)];
 };
 
 const responseTextOf = (facts) => {

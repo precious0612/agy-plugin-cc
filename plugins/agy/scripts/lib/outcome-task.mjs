@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Answers the task rule slots and decides task job states, without effects. */
 
+import { isSandboxedCommand } from './agy-tools.mjs';
+import { permissionNotices } from './outcome-notices.mjs';
 import { byCodeUnits, changedPaths, isWriteStep, overlapPaths, reachedOrOpen } from './task-result.mjs';
 
 /**
@@ -56,12 +58,14 @@ const CHECKED_VERSION = /^\d[\dA-Za-z.+-]{0,31}$/;
 
 const isReadOnly = (input) => input.request?.profile === 'task-read-only';
 const isWrite = (input) => input.request?.profile === 'task-write';
+const sandboxedCommand = (input, step) => isSandboxedCommand(step, input.runFacts?.agyVersion, input.jobFacts?.commandMode);
 const stepsOf = (input) => input.jobFacts?.census?.steps ?? null;
 const responseOf = (facts) => facts?.responseText ?? facts?.response ?? '';
 const hasResponse = (facts) => responseOf(facts).trim() !== '';
 const appliedWrite = (input) => (stepsOf(input) ?? []).some((step) => isWriteStep(step) && step.lastState === 'done' && !step.outside);
 const hasOutput = (input) => hasResponse(input.runFacts) || appliedWrite(input);
 const liveSteps = (input, predicate) => (stepsOf(input) ?? []).filter((step) => reachedOrOpen(step) && predicate(step));
+// WHY: a web failure can be an ordinary fetch error, so the task uses the codec's denial evidence.
 const denialsOf = (input, kind) => (input.runFacts?.denials ?? []).filter((denial) => denial.kind === kind);
 const failedWith = (failureClass) => ({ failureClass, state: 'failed' });
 
@@ -94,7 +98,7 @@ const SLOT_RULES = Object.freeze({
   },
   4: (input) => {
     if (!isReadOnly(input) || input.runFacts === null) return null;
-    const violated = censusMissing(input) || liveSteps(input, (step) => step.toolClass === 'effect').length > 0;
+    const violated = censusMissing(input) || liveSteps(input, (step) => step.toolClass === 'effect' && !sandboxedCommand(input, step)).length > 0;
     return violated ? failedWith('read_only_violation') : null;
   },
   '4a': (input) =>
@@ -209,8 +213,7 @@ const conversationNotices = (input) => {
  *
  * The notices cover outside reads, unknown tools and fan-out in write tasks, a hidden outside
  * write, overlaps, other changes, a missing drift record or census, the resume notice, an agy
- * version that differs from the predecessor's and a second-driver advisory. A job without an agy
- * run has no notice of this module.
+ * version that differs from the predecessor's, a second-driver advisory and the permission decision.
  *
  * @param {string} kind - The job kind of the table.
  * @param {import('./outcome.mjs').ClassifyInput} input - The facts of the job.
@@ -218,12 +221,19 @@ const conversationNotices = (input) => {
  * @returns {import('./outcome.mjs').Notice[]} The notices.
  */
 export const notices = (kind, input, outcome) => {
-  if (kind !== 'task' || input.runFacts === null) return [];
+  if (kind !== 'task') return [];
+  const permission = permissionNotices(input, isReadOnly(input));
+  if (input.runFacts === null) return permission;
+  const commandErrors = isReadOnly(input)
+    ? (input.runFacts.otherToolErrors ?? []).filter(({ tool }) => sandboxedCommand(input, { name: tool }))
+    : [];
   return [
     ...(censusMissing(input) ? [notice('census_unavailable')] : []),
     ...writeTaskNotices(input, outcome),
     ...attributionNotices(input),
     ...conversationNotices(input),
+    ...(commandErrors.length > 0 ? [notice('other_tool_error', { tool: commandErrors[0].tool, count: commandErrors.length })] : []),
+    ...permission,
   ];
 };
 

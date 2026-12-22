@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Decodes agy print-mode output into the transport-neutral AgentEvent and RunFacts model, without effects. */
+/** @file Decodes agy print-mode output into AgentEvent and RunFacts and merges normalized denial evidence, without effects. */
 
-import { toolClass, toolPath } from './agy-tools.mjs';
+import { ACTION_KINDS, permissionAction, toolClass, toolPath } from './agy-tools.mjs';
 import { redact } from './redact.mjs';
 
 /**
@@ -24,7 +24,7 @@ import { redact } from './redact.mjs';
  * @property {unknown} structuredOutput - The `structured_output` of the result, or null.
  * @property {string | null} response - The response text of the result.
  * @property {boolean} schemaEchoed - Whether the result echoed the output schema.
- * @property {{source: string, kind: string, stepIndex?: number, tool?: string, text: string}[]} denials - The denial evidence.
+ * @property {DenialEvidence[]} denials - The denial evidence.
  * @property {string | null} agyError - The AGY_ERROR line of stderr.
  * @property {number} decodeFailures - The count of stdout lines that are not JSON.
  * @property {number} unknownEvents - The count of JSON lines with an unknown event value.
@@ -58,6 +58,25 @@ import { redact } from './redact.mjs';
  * @property {string | null} [resultError] - The `error` value of the result line as text, such as the startup error of an ERROR envelope.
  * @property {boolean} [conversationNotFound] - Whether stderr reported that the conversation of a follow-up is unknown.
  * @property {boolean} [resumeNotice] - Whether stderr reported that agy stopped subagents or background tasks of the previous turn.
+ */
+
+/**
+ * The permission action and the delegate text associated with a denial.
+ *
+ * @typedef {object} DenialEntry
+ * @property {string | null} action - The permission action.
+ * @property {string | null} displayName - The delegate's display name.
+ * @property {string | null} tool - The canonical tool name.
+ * @property {string | null} target - The target of the denied call.
+ * @property {string} kind - The kind of denial evidence.
+ * @property {string} [label] - The source of the denial, when attributed.
+ * @property {string | null} allowRule - The allow rule that the evidence quotes.
+ */
+
+/**
+ * A denial with its source and the evidence text available for attribution.
+ *
+ * @typedef {Partial<DenialEntry> & {source: string, kind: string, stepIndex?: number | null, text: string}} DenialEvidence
  */
 
 /**
@@ -266,9 +285,18 @@ const rulesOf = (entries) =>
 export const toProbeFacts = (envelopeText) => {
   const envelope = envelopeOf(envelopeText);
   const permissions = envelope?.command?.data?.permissions;
-  if (!envelope || !Array.isArray(permissions) || !permissions.every(object)) {
-    return { readable: false, rules: [], status: null, numTurns: null, conversationId: null, globalDeny: [] };
+  const validList = (list) => Array.isArray(list) && list.every((rule) => typeof rule === 'string');
+  const validEntry = (entry) =>
+    object(entry) && typeof entry.scope === 'string' && entry.scope.length > 0 &&
+    RULE_KINDS.every((key) => !Object.hasOwn(entry, key) || validList(entry[key]));
+  if (
+    !Array.isArray(permissions) || !permissions.every(validEntry) ||
+    permissions.filter((entry) => entry.scope === 'global').length > 1 ||
+    (Object.hasOwn(envelope, 'conversation_id') && typeof envelope.conversation_id !== 'string')
+  ) {
+    return { readable: false, rules: [], status: null, numTurns: null, conversationId: null, globalDeny: [], globalAllow: [], globalAsk: [] };
   }
+  const global = permissions.find((entry) => entry.scope === 'global');
   const rules = rulesOf(permissions);
   return {
     readable: true,
@@ -276,7 +304,9 @@ export const toProbeFacts = (envelopeText) => {
     status: text(envelope.status),
     numTurns: number(envelope.num_turns),
     conversationId: typeof envelope.conversation_id === 'string' ? envelope.conversation_id : null,
-    globalDeny: rules.filter((rule) => rule.scope === 'global' && rule.kind === 'deny').map((rule) => rule.rule),
+    globalDeny: global?.deny ?? [],
+    globalAllow: global?.allow ?? [],
+    globalAsk: global?.ask ?? [],
   };
 };
 
@@ -317,31 +347,107 @@ export const toLogFacts = (logText, version) => {
   };
 };
 
-const stepDenials = (events) => {
+// WHY: the quoted target in a step's permission error can contain parentheses, including in a shell command.
+const DENIED_TARGET = /^permission check failed for \w+ ("(?:[^"\\]|\\.)*"):/;
+
+const stepDenials = (events, steps) => {
   const denied = events.filter((event) => event.kind === 'step' && event.denied);
   // WHY: agy can repeat a step update for one step index, and one denied step is one denial.
   const byStep = new Map(denied.map((event, at) => [event.index ?? `unindexed-${at}`, event]));
-  return [...byStep.values()].map((event) => ({
-    source: 'step',
-    kind: event.deniedKind,
-    stepIndex: event.index,
-    tool: event.toolName,
-    text: event.error?.message ?? '',
-  }));
+  return [...byStep.values()].map((event) => {
+    const tool = event.toolName ?? steps.find((step) => step.stepIndex !== null && step.stepIndex === event.index)?.name ?? null;
+    const message = event.error?.message ?? '';
+    const quotedTarget = DENIED_TARGET.exec(message)?.[1];
+    return {
+      source: 'step',
+      kind: event.deniedKind,
+      stepIndex: event.index,
+      action: permissionAction(tool, message),
+      displayName: null,
+      tool,
+      target: quotedTarget === undefined ? null : text(parseJson(quotedTarget)?.value),
+      text: message,
+    };
+  });
 };
+
+// WHY: the permission in the fixed notice identifies the action without relying on the suggested rule.
+const NOTICE_PERMISSION = /\brequired the "([^"]+)" permission\b/;
 
 const noticeDenials = (events) =>
   events
     .filter((event) => event.kind === 'notice' && event.class === 'soft_deny')
-    .map((event) => ({ source: 'notice', kind: 'approval_unavailable', text: event.text }));
+    .map((event) => {
+      const action = NOTICE_PERMISSION.exec(event.text)?.[1];
+      return {
+        source: 'notice',
+        kind: 'approval_unavailable',
+        action: ACTION_KINDS.includes(action) ? action : null,
+        displayName: null,
+        tool: null,
+        target: null,
+        text: event.text,
+      };
+    });
 
 const actionDenials = (result) =>
-  (result?.deniedActions ?? []).map((action) => ({
-    source: 'denied_actions',
-    kind: 'approval_unavailable',
-    tool: text(object(action)?.tool) ?? undefined,
-    text: JSON.stringify(action),
-  }));
+  (result?.deniedActions ?? []).map((record) => {
+    const value = object(record);
+    const tool = text(value?.tool);
+    return {
+      source: 'denied_actions',
+      kind: 'approval_unavailable',
+      action: text(value?.action) ?? permissionAction(tool),
+      displayName: text(value?.display_name),
+      tool,
+      target: null,
+      // WHY: the result record has no error message, and its display text must never supply an action or rule.
+      text: '',
+    };
+  });
+
+const targetlessMatch = (entries, action) => {
+  const sameAction = [...entries.values()].filter((entry) => entry.action === action);
+  return sameAction.find((entry) => entry.target === null)
+    ?? (sameAction.length === 1 ? sameAction[0] : undefined)
+    ?? (action === null && entries.size === 1 ? entries.values().next().value : undefined);
+};
+
+/**
+ * Groups denied steps by action and target, then attaches targetless evidence in its supplied order.
+ * A step label takes precedence because the step identifies the denied target.
+ *
+ * @param {DenialEvidence[]} denials - The normalized evidence of the run.
+ * @param {{stepIndex: number | null, name?: string | null, path?: string | null}[]} steps - The tool steps, with resolved paths when available.
+ * @returns {DenialEntry[]} The merged entries.
+ */
+export const mergeDenials = (denials, steps) => {
+  const byStep = new Map(steps.filter((step) => step.stepIndex != null).map((step) => [step.stepIndex, step]));
+  const entries = new Map();
+  // WHY: agy can report the same refusal in a step, a result record and a notice. All step targets must be known before matching the reports.
+  const stepEvidence = denials.filter((denial) => denial.source === 'step');
+  const targetlessEvidence = denials.filter((denial) => denial.source !== 'step');
+  for (const denial of [...stepEvidence, ...targetlessEvidence]) {
+    const isStep = denial.source === 'step';
+    const step = isStep ? byStep.get(denial.stepIndex) : null;
+    const tool = denial.tool ?? step?.name ?? null;
+    const action = denial.action ?? (denial.source === 'notice' ? null : permissionAction(tool, isStep ? denial.text : null));
+    const target = isStep ? step?.path ?? denial.target ?? null : null;
+    const prior = isStep ? entries.get(JSON.stringify([action, target])) : targetlessMatch(entries, action);
+    const label = prior?.label ?? denial.label;
+    const entry = {
+      action: prior ? prior.action : action,
+      displayName: prior?.displayName ?? denial.displayName ?? null,
+      tool: prior?.tool ?? tool,
+      target: prior ? prior.target : target,
+      kind: prior?.kind ?? denial.kind,
+      allowRule: prior?.allowRule ?? denial.allowRule ?? null,
+      ...(label != null ? { label } : {}),
+    };
+    entries.set(JSON.stringify([entry.action, entry.target]), entry);
+  }
+  return [...entries.values()];
+};
 
 /**
  * Keeps the newest whole lines of a text within a length bound.
@@ -476,7 +582,7 @@ export const toFacts = ({ events, exit, decodeFailures, stderrTail, agyVersion, 
     structuredOutput: result?.structuredOutput ?? null,
     response: result?.response ?? null,
     schemaEchoed: result ? result.schemaEcho !== null : false,
-    denials: [...stepDenials(events), ...noticeDenials(events), ...actionDenials(result)],
+    denials: [...stepDenials(events, toolSteps), ...noticeDenials(events), ...actionDenials(result)],
     agyError: agyError?.text ?? null,
     decodeFailures,
     unknownEvents: events.filter((event) => event.kind === 'unknown').length,

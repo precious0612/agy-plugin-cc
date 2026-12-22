@@ -22,7 +22,7 @@ export const run = async ({ argv, env, helpers }) => {
   const name = env.FAKE_AGY_WRITE_FILE ?? 'agy-written.txt';
   const target = join(cwd, name);
   const step = (index, state, fields) => helpers.writeLine({ event: 'step_update', step_update: { conversation_id: conversationId, step_index: index, state, ...fields } });
-  helpers.writeLine({ event: 'init', conversation_id: conversationId, init: { cwd, permission_mode: env.FAKE_AGY_PERMISSION_MODE ?? 'request-review' } });
+  helpers.writeLine({ event: 'init', conversation_id: conversationId, init: { cwd, permission_mode: env.FAKE_AGY_PERMISSION_MODE ?? 'proceed-in-sandbox' } });
   const stdin = await helpers.readStdin();
   helpers.record({ kind: 'stream', argv, cwd, stdin });
   step(0, 'DONE', { step_type: 'user_input' });

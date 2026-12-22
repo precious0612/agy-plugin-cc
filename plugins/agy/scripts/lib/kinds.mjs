@@ -28,13 +28,13 @@ import { taskKind } from './kind-task.mjs';
  * @property {string} cwd - The working folder of agy.
  * @property {string[]} addDirs - The extra folders that agy may read.
  * @property {string | null} schemaPath - The output schema file, or null.
+ * @property {string} [template] - Template text already loaded by the handler.
  * @property {string} templatePath - The prompt template copy in the job folder.
  * @property {string} [printTimeout] - The print timeout that the kind names; the worker takes the turn limit of the bounds in force, so the turn limit and the backstop share one source.
  * @property {import('./outcome.mjs').Expectation} expectation - What a successful run returns.
  * @property {boolean} [permissionsProbe] - Whether the worker runs the prompt-free `/permissions` probe before the run.
  * @property {object | null} [initCheck] - The expectations that the init event must meet before the adapter sends the prompt.
  * @property {string | null} [mode] - The agy `--mode` value that the profile pins, such as `accept-edits`; never `auto`.
- * @property {boolean} [terminalSandbox] - Whether the run requests agy's terminal sandbox.
  * @property {object} [jobFacts] - Kind facts that the outcome rules read, such as an input bound that cut the target.
  * @property {Record<string, string>} [promptValues] - Values that `prepare` computed for the template, passed to `buildPrompt` as its third argument.
  * @property {'text' | 'digest'} [promptRecord] - How the job folder records sent text: the full text, or only its length and SHA-256 digest in `prompt.ndjson` and in the `user_input` step of `events.ndjson`.
@@ -74,7 +74,7 @@ import { taskKind } from './kind-task.mjs';
  *
  * @typedef {object} KindHandler
  * @property {(job: JobContext) => Promise<KindSettings>} prepare - Prepares the job folder and returns the run settings.
- * @property {(request: object, template: string, values: Record<string, string>) => string} buildPrompt - Renders the turn text from the request, the template and the prompt values of `prepare`.
+ * @property {(request: object, template: string, values: Record<string, string>, commandMode: 'denied' | 'sandboxed' | null) => string} buildPrompt - Renders the turn text from the request, the template and the prompt values of `prepare`.
  * @property {(input: ResultInput) => KindResult} buildResult - Builds the stored result and its rendering.
  * @property {(job: JobContext, event: object) => void} [onEvent] - Records a per-kind fact of one event as it arrives, such as the post-write digest of a DONE write step.
  * @property {(job: JobContext, facts: import('./agy-events.mjs').RunFacts) => Promise<object>} [verify] - Takes the after-drain facts, such as the second drift record, and returns job facts for the classification.
@@ -88,7 +88,7 @@ const unsupportedKind = (kind) =>
     prepare: async () => {
       throw Object.assign(new Error(`The job kind ${kind} is not available in this plugin version.`), { failureClass: 'capability_missing' });
     },
-    buildPrompt: () => {
+    buildPrompt: (request, template, values, commandMode) => {
       throw Object.assign(new Error(`The job kind ${kind} has no prompt in this plugin version.`), { failureClass: 'capability_missing' });
     },
     buildResult: ({ jobId, outcome }) => ({

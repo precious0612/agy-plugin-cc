@@ -6,12 +6,12 @@ import { test } from 'node:test';
 import { confirm, confirmProbe } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
 import { expectations, overlay, requestTable } from '../plugins/agy/scripts/lib/agy-profiles.mjs';
 
-const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'];
+const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'unsandboxed(*)'];
 const IDENTITY = { size: 10, mtimeMs: 1, dev: 2, ino: 3 };
 const CHECK = { profile: 'review-read-only', cwd: '/repo', schema: true };
 const runSpec = (overrides = {}) => ({ permissionProfile: 'review-read-only', cwd: '/repo', spawn: { agyPath: '/bin/agy', version: '1.5.25', identity: IDENTITY }, ...overrides });
 const init = (overrides = {}) => ({ kind: 'init', cwd: '/repo', permissionMode: 'request-review', model: 'm', agent: null, toolCount: 60, schemaAccepted: true, ...overrides });
-const probe = (overrides = {}) => ({ readable: true, rules: [], status: 'SUCCESS', numTurns: 0, conversationId: '', globalDeny: [...FIXED, 'read_file(/secret/*)'], expectedDeny: [...FIXED, 'read_file(/secret/*)'], exit: { code: 0, signal: null }, identity: IDENTITY, ...overrides });
+const probe = (overrides = {}) => ({ readable: true, rules: [], status: 'SUCCESS', numTurns: 0, conversationId: '', globalAllow: ['read_url(*)'], globalAsk: [], globalDeny: [...FIXED, 'read_file(/secret/*)'], expectedDeny: [...FIXED, 'read_file(/secret/*)'], exit: { code: 0, signal: null }, identity: IDENTITY, ...overrides });
 const facts = (verdict) => verdict.problems.map((entry) => entry.fact);
 
 test('IT2 check Run arguments: the overlay pins default mode, request-review, no outside access and the five rules plus the user deny rules', () => {
@@ -20,13 +20,13 @@ test('IT2 check Run arguments: the overlay pins default mode, request-review, no
     agentMode: '',
     toolPermission: 'request-review',
     allowNonWorkspaceAccess: false,
-    permissions: { deny: [...FIXED, 'read_file(/secret/*)'] },
+    permissions: { allow: ['read_url(*)'], ask: [], deny: [...FIXED, 'read_file(/secret/*)'] },
   });
-  assert.equal(settings.permissions.allow, undefined);
+  assert.deepEqual(settings.permissions.allow, ['read_url(*)']);
   assert.equal(requestTable('review-read-only').answers, false);
   assert.ok(requestTable('review-read-only').rows.some((row) => row.request === 'wait_for_input' && row.handling === 'incomplete_run'));
   const expected = expectations('review-read-only', '1.5.25');
-  assert.deepEqual(expected.probe, { status: 'SUCCESS', numTurns: 0, conversationId: '', deny: FIXED });
+  assert.deepEqual(expected.probe, { status: 'SUCCESS', numTurns: 0, conversationId: '', allow: ['read_url(*)'], ask: [], deny: FIXED });
   assert.deepEqual(expected.init.savedPermissionModes, ['always-proceed', 'proceed-in-sandbox']);
 });
 
@@ -62,4 +62,12 @@ test('the probe check fails closed on unreadable output, a missed bound, a model
   }
   assert.deepEqual(facts(confirmProbe(CHECK, probe({ status: 'ERROR' }), runSpec())), ['probe.status']);
   assert.throws(() => confirm({ profile: 'no-such-profile' }, null, init(), runSpec()), /not available/);
+});
+
+test('only seed denies must be included when the overlay omits allow and ask', () => {
+  const seed = { profile: 'transfer-seed' };
+  const deny = overlay(seed.profile, { deny: [] }).permissions.deny;
+  const facts = { ...probe(), expectedDeny: deny, globalDeny: [...deny, 'extra'], globalAsk: ['ask'], globalAllow: ['allow'] };
+  assert.equal(confirmProbe(seed, facts, {}).ok, true);
+  assert.equal(confirmProbe(seed, { ...facts, globalDeny: deny.slice(1) }, {}).ok, false);
 });

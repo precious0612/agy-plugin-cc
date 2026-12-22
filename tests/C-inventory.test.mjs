@@ -51,6 +51,7 @@ const fixtureHome = (t) => {
     },
   });
   write(join(home, '.gemini/config/config.json'), {
+    userSettings: { globalPermissionGrants: { allow: [`command(${SECRET}shared)`] } },
     permissions: { allow: [`command(${SECRET}grant)`, 'read_file(/tmp)'] },
     plugins: [{ name: 'helper', enabled: true }, { name: 'idle', enabled: false }, { name: '../../escape', enabled: true }],
   });
@@ -116,6 +117,7 @@ test('IT4 check Inheritance record: no fixture secret in inherited.json; stable 
   assert.equal(inventory('review', home, cwd, { GEMINI_API_KEY: 'other' }).record.digest, record.digest, 'two reads of an unchanged HOME share the digest');
   write(join(home, '.gemini/config/AGENTS.md'), 'Changed rule.\n');
   assert.notEqual(inventory('review', home, cwd, {}).record.digest, record.digest, 'a changed HOME changes the digest');
+  assert.deepEqual(readUserLists({ HOME: home, USERPROFILE: home }), userLists);
   assert.deepEqual(userLists.deny, [`read_file(/etc/${SECRET}deny)`, 'mystery(x)'], 'the user lists keep the rules for the overlay');
 });
 
@@ -137,7 +139,7 @@ test('IT4 check Fields of QA-13 (record): the settings summary holds enum values
 test('the parts name the user, agy plugin and workspace scopes with counts, sizes and digests', (t) => {
   const { home, cwd } = fixtureHome(t);
   const { record } = inventory('review', home, cwd);
-  assert.deepEqual(partAt(record, '~/.gemini/config/config.json').counts, { sharedAllow: 2 });
+  assert.deepEqual(partAt(record, '~/.gemini/config/config.json').counts, { sharedAllow: 3 });
   assert.deepEqual(partAt(record, '~/.gemini/config/projects/').counts, { projectFiles: 2 });
   const shared = partAt(record, '~/.gemini/GEMINI.md');
   assert.deepEqual([shared.part, shared.sharedWithGeminiCli, shared.truncated], ['global rule', true, false]);

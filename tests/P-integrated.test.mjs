@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the setup and environment cases that need the other packages: S11, sandboxed readers, billing, git protections and the terminal-sandbox option. */
+/** @file Checks the setup and environment cases that need the other packages: S11, sandboxed readers, billing, git protections and sandboxed write tasks. */
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -150,7 +150,7 @@ test('IT5 Git protections: setup names the missing protections of fake git 1.8.4
   }
 });
 
-test('IT5 Terminal-sandbox option: a write task with --terminal-sandbox runs with --sandbox, the proceed-in-sandbox overlay and the system folders first on PATH', { skip: !POSIX }, async (t) => {
+test('IT5 Write sandbox: a write task runs with --sandbox, the proceed-in-sandbox overlay and the system folders first on PATH', { skip: !POSIX }, async (t) => {
   const base = makeTempDir(t);
   const repo = join(base, 'repo');
   const home = join(base, 'home');
@@ -164,7 +164,7 @@ test('IT5 Terminal-sandbox option: a write task with --terminal-sandbox runs wit
   const stateRoot = join(base, 'data', 'agy-inline', 'state');
   assert.ok(openRoot(stateRoot, { create: true }).ok);
   createStartRecord(stateRoot, SESSION, { schemaVersion: 1, sessionId: SESSION, source: 'startup', transcriptPath: null, scratchpadDir: scratch, cwd: repo, workspaceKey: null, hostPid: process.pid, at: new Date().toISOString() });
-  writeFileSync(join(scratch, 'agy-args-p1.txt'), '--background --terminal-sandbox run the tests');
+  writeFileSync(join(scratch, 'agy-args-p1.txt'), '--background run the tests');
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
   const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: '1.5.25/task-write-sandbox-sp13', FAKE_AGY_MODE: 'P-env-path', FAKE_AGY_RECORD: record };
   const minted = runNode(COMPANION, ['task-ticket', '--state-root', stateRoot, '--session', SESSION, '--args-file', join(scratch, 'agy-args-p1.txt'), '--json'], { cwd: repo, env });

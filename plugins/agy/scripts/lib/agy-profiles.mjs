@@ -21,8 +21,8 @@ import { toolClass } from './agy-tools.mjs';
  *
  * @typedef {object} ProfilePart
  * @property {string} name - The profile name.
- * @property {(userLists: UserLists) => object} overlay - Builds the settings overlay.
- * @property {(version: string) => object} expectations - Names the expected probe and init facts per agy version.
+ * @property {(userLists: UserLists, options?: object) => object} overlay - Builds the settings overlay.
+ * @property {(version: string, options?: object) => object} expectations - Names the expected probe and init facts per agy version.
  * @property {() => object} requestTable - Returns the print-mode request table.
  * @property {(runSpec: import('./backend.mjs').RunSpec) => string[]} argv - Returns the agy flags that the profile pins.
  */
@@ -53,7 +53,7 @@ const partOf = (name) => {
  *
  * @param {string} name - The profile name.
  * @param {UserLists} userLists - The user's lists of the same settings read.
- * @param {Partial<import('./backend.mjs').RunSpec>} [runSpec] - The RunSpec, for options that change the overlay, such as the terminal sandbox of a write task.
+ * @param {Partial<import('./backend.mjs').RunSpec>} [runSpec] - The RunSpec, for the selected read-only command mode.
  * @returns {object} The overlay.
  * @throws {Error} When the profile does not exist.
  */
@@ -64,10 +64,11 @@ export const overlay = (name, userLists, runSpec = {}) => partOf(name).overlay(u
  *
  * @param {string} name - The profile name.
  * @param {string} version - The agy version of the run.
+ * @param {{commandMode?: string}} [options] - Profile options.
  * @returns {object} The expectations.
  * @throws {Error} When the profile does not exist.
  */
-export const expectations = (name, version) => partOf(name).expectations(version);
+export const expectations = (name, version, options) => partOf(name).expectations(version, options);
 
 /**
  * Returns the print-mode request table of a profile.

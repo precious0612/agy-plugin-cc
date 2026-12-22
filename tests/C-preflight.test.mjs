@@ -2,15 +2,45 @@
 /** @file Runs review jobs through the worker preflight against the fake agy: refusals start no agy process, one read feeds both records, and inheritance is the default. */
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { parseNdjson } from './helpers.mjs';
+import { runPreflight } from '../plugins/agy/scripts/lib/preflight.mjs';
+import { REPO_ROOT, fakeAgyEnv, parseNdjson } from './helpers.mjs';
 import { alive, jobDirs, makeRuntime, readJson, runCompanion, waitFor } from './runtime-fixture.mjs';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const SETTINGS = '.gemini/antigravity-cli/settings.json';
 const ISOLATION_FLAGS = ['--include-default-customizations', '--agent', '--gemini-dir', '--app-data-dir'];
+
+for (const [location, folder, reason] of [
+  ['linked HOME/.cache', 'store', 'location_cache'],
+  ['HOME/Library/Caches', 'Library/Caches', 'location_cache'],
+  ['custom TMPDIR', 'scratch', 'location_temp'],
+  ['missing TMPDIR', 'work', null],
+]) {
+  test(`preflight decides the command mode with ${location}`, async (t) => {
+    // WHY: a workspace in the system temporary folder would mask the cache and sandbox decisions.
+    const home = mkdtempSync(join(REPO_ROOT, 'tests', '.preflight-home-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const cwd = join(home, folder, 'repo');
+    mkdirSync(cwd, { recursive: true });
+    if (folder === 'store') symlinkSync(join(home, folder), join(home, '.cache'));
+    const previous = process.env.TMPDIR;
+    t.after(() => {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+    });
+    process.env.TMPDIR = join(home, 'scratch');
+    if (reason !== null) mkdirSync(process.env.TMPDIR, { recursive: true });
+    const env = fakeAgyEnv({ version: '1.5.32', extra: { HOME: home, USERPROFILE: home } });
+    const spec = { kind: 'review', permissionProfile: 'review-read-only', cwd };
+    const checked = await runPreflight({ dir: home, request: { workspaceRoot: cwd } }, spec, env, 'darwin');
+    assert.ifError(checked.error);
+    assert.equal(checked.commandMode, reason ? 'denied' : 'sandboxed');
+    assert.equal(checked.commandModeReason, reason);
+  });
+}
 
 const write = (path, content) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -45,6 +75,7 @@ const refusedReview = async (t, settings, extra) => {
   const dir = onlyJob(runtime);
   await settled(dir);
   assert.deepEqual(calls(runtime), [], 'no agy process started, the version probe included');
+  assert.equal(existsSync(join(dir, 'prompt.ndjson')), false);
   assert.equal(existsSync(join(dir, 'profile.json')), false);
   return { runtime, dir, result: readJson(join(dir, 'result.json')), inherited: readJson(join(dir, 'inherited.json')) };
 };
@@ -93,7 +124,7 @@ test('IT4 check One read: profile.json and inherited.json show the values of the
   const dir = onlyJob(runtime);
   const profile = readJson(join(dir, 'profile.json'));
   const inherited = readJson(join(dir, 'inherited.json'));
-  assert.deepEqual(profile.permissions.deny.slice(-2), ['read_file(/etc/shadow)', 'command(curl)'], 'the overlay appends the user deny rules of the read');
+  assert.deepEqual(profile.permissions.deny.slice(-3), ['read_file(/etc/shadow)', 'command(curl)', 'read_file(*)'], 'the overlay appends the user deny rules of the read');
   assert.equal(inherited.settings.permissions.deny.count, 2);
   assert.deepEqual(inherited.settings.permissions.deny.kinds, { read_file: 1, command: 1 });
   assert.equal(inherited.readScope, 'review');

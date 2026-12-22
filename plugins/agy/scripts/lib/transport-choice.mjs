@@ -33,21 +33,20 @@ export const CLASS_NEEDS = Object.freeze({
   gate: REVIEW_NEEDS,
   'task-read-only': READ_ONLY_NEEDS,
   seed: Object.freeze([...READ_ONLY_NEEDS, 'permissionsProbe']),
-  'task-write': Object.freeze([...READ_ONLY_NEEDS, 'tokenUsage']),
+  'task-write': Object.freeze([...READ_ONLY_NEEDS, 'terminalSandbox', 'tokenUsage']),
 });
 
 const requestNeeds = (request) => [
   ...(request?.resume ? ['resume'] : []),
   ...(request?.model ? ['model'] : []),
   ...(request?.effort ? ['effort'] : []),
-  ...(request?.terminalSandbox ? ['terminalSandbox'] : []),
 ];
 
 /**
  * Names what the job class of a request needs from a transport.
  *
- * A write task adds the needs of its request (resume, model, effort and the terminal-sandbox
- * option) and prefers protocol cancel. An unknown class needs nothing beyond print mode.
+ * A write task needs the terminal sandbox and adds the needs of its request (resume, model and
+ * effort). It prefers protocol cancel. An unknown class needs nothing beyond print mode.
  *
  * @param {string} jobClass - The job class.
  * @param {object} request - The content of `request.json`.

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Runs the preflight of one job right before its first agy spawn: inventory, conflict facts, inheritance record and transport choice. */
+/** @file Runs the preflight of one job before its prompt is built: inventory, conflict facts, inheritance record, installation, command mode and transport choice. */
 
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
+import { decideCommandMode } from './agy-command-mode.mjs';
 import { agyEnv } from './agy-env.mjs';
 import * as conflicts from './agy-conflicts.mjs';
 import { inventory as readInventory } from './agy-inventory.mjs';
 import { PROFILES, hasProfile } from './agy-profiles.mjs';
-import { CAPABILITIES } from './backend-print.mjs';
+import { CAPABILITIES, pickInstallation } from './backend-print.mjs';
 import { createExclusive } from './state.mjs';
 import { choose, needs } from './transport-choice.mjs';
 
@@ -19,10 +22,10 @@ export const ACTIVE = true;
  *
  * @typedef {object} PinnedValues
  * @property {string} agentMode - The agentMode of the overlay: `""` for the review and seed overlays, `accept-edits` for `task-write`.
- * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The toolPermission of the overlay; proceed-in-sandbox only for a write task with the terminal-sandbox option.
+ * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The toolPermission of the overlay; proceed-in-sandbox with the sandbox flag.
  * @property {boolean} allowNonWorkspaceAccess - The allowNonWorkspaceAccess of the overlay; always false.
  * @property {string | null} mode - The `--mode` value that the profile passes, `accept-edits` for a write task; null for every other profile.
- * @property {boolean} terminalSandbox - Whether the run passes `--sandbox`.
+ * @property {boolean} terminalSandbox - Whether the profile adds `--sandbox` to argv.
  */
 
 /**
@@ -39,6 +42,10 @@ export const ACTIVE = true;
  * @property {boolean} refused - Whether a conflict fact refuses the job.
  * @property {'print' | 'acp'} transport - The chosen transport; print mode for every job until a verified transport-table entry and an ACP channel for the effective toolPermission exist.
  * @property {{transport: string, need: string, reason: string}[]} reasons - Why each adapter that the choice passed over does not cover the needs of the job class.
+ * @property {ReturnType<typeof pickInstallation> | null} installation - The selected installation when available.
+ * @property {'sandboxed' | 'denied' | null} commandMode - The read-only command policy, if reached.
+ * @property {string | null} commandModeReason - The first unmet condition.
+ * @property {Error} [error] - A failure after recording inheritance.
  * @property {PinnedValues | null} pinned - The values that the chosen transport pins; null for a refused job.
  */
 
@@ -131,6 +138,30 @@ const pinnedValues = (runSpec, userLists) => {
   };
 };
 
+const canonicalFolder = (path) => {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    if (error.code === 'ENOENT') return path;
+    throw error;
+  }
+};
+
+const commandPolicy = (job, runSpec, settings, version, env, platform) => {
+  if (!['review-read-only', 'task-read-only'].includes(runSpec.permissionProfile)) return {};
+  const home = homeOf(env);
+  return decideCommandMode({
+    platform,
+    version,
+    toolPermission: settings.toolPermission,
+    workspace: canonicalFolder(job.request.workspaceRoot ?? runSpec.cwd),
+    tempRoots: [canonicalFolder(tmpdir()), '/tmp', '/private/tmp', '/private/var/folders'],
+    cacheRoots: [canonicalFolder(join(home, '.cache')), canonicalFolder(join(home, 'Library', 'Caches'))],
+    readUrlDeny: Boolean(settings.permissions.deny.kinds.read_url),
+    readUrlAsk: Boolean(settings.permissions.ask.kinds.read_url),
+  });
+};
+
 /**
  * Runs the preflight step of the worker: inventory, conflict facts, `inherited.json` and the transport choice.
  *
@@ -141,10 +172,11 @@ const pinnedValues = (runSpec, userLists) => {
  * @param {import('./kinds.mjs').JobContext} job - The job folder and request.
  * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec before the spawn.
  * @param {Record<string, string | undefined>} env - The environment of the worker.
+ * @param {string} [platform] - The platform for command selection.
  * @returns {Promise<PreflightResult>} The preflight result.
  * @throws {Error} When `inherited.json` already exists or cannot be written.
  */
-export const runPreflight = async (job, runSpec, env) => {
+export const runPreflight = async (job, runSpec, env, platform = process.platform) => {
   const { record, userLists } = inventory(runSpec, env);
   const found = preflight(runSpec, record);
   const refused = found.length > 0;
@@ -152,7 +184,18 @@ export const runPreflight = async (job, runSpec, env) => {
   const transport = choose(needs(jobClassOf(runSpec), runSpec), offered);
   const reasons = offered.filter((offer) => offer.transport !== transport).flatMap((offer) => offer.gaps.map((gap) => ({ transport: offer.transport, ...gap })));
   createExclusive(join(job.dir, 'inherited.json'), record);
-  return { record, userLists, conflicts: found, refused, transport, reasons, pinned: refused ? null : pinnedValues(runSpec, userLists) };
+  const base = { record, userLists, conflicts: found, refused, transport, reasons, pinned: null, installation: null, commandMode: null, commandModeReason: null };
+  if (refused) return Object.freeze(base);
+  let selected = base;
+  try {
+    const installation = pickInstallation(env);
+    selected = { ...base, installation };
+    const policy = commandPolicy(job, runSpec, record.settings, installation.version, env, platform);
+    selected = { ...selected, ...policy };
+    return Object.freeze({ ...selected, pinned: pinnedValues({ ...runSpec, ...policy }, userLists) });
+  } catch (error) {
+    return Object.freeze({ ...selected, error });
+  }
 };
 
 /**
@@ -179,7 +222,7 @@ const delayMs = (marks) => {
  * @param {import('./agy-events.mjs').RunFacts | null} facts - The facts of the run.
  * @param {PreflightResult | null} preflightResult - The preflight result of the job.
  * @param {object} request - The content of `request.json`.
- * @param {{supervision?: object | null, contextDir?: string | null}} [context] - The supervision facts of the run and the context folder of a review.
+ * @param {{supervision?: object | null, contextDir?: string | null}} [context] - The supervision facts and context folder.
  * @returns {RunAttribution} The run conflict facts and the denial sources.
  */
 export const attributeRun = (facts, preflightResult, request, context = {}) => {
@@ -188,6 +231,7 @@ export const attributeRun = (facts, preflightResult, request, context = {}) => {
   const attribution = {
     supervision: context.supervision ?? null,
     contextDir: context.contextDir ?? null,
+    commandMode: preflightResult.commandMode,
     root: request?.cwd ?? request?.workspaceRoot ?? null,
     toolSteps: Array.isArray(facts.toolSteps) ? facts.toolSteps : [],
     firstStepDelayMs: delayMs(facts.marks),

@@ -11,7 +11,7 @@ import { readUserLists } from './agy-inventory.mjs';
 import { confirmProbe } from './agy-profiles-confirm.mjs';
 import { hasProfile, overlay } from './agy-profiles.mjs';
 import { AdapterError } from './backend-error.mjs';
-import { pickInstallation, stderrMasker } from './backend-print.mjs';
+import { checkInstallation, pickInstallation, stderrMasker } from './backend-print.mjs';
 import { groupAlive, signalGroup, spawnDetached } from './process.mjs';
 import { SCHEMA_VERSION, createExclusive } from './state.mjs';
 import { awakeTime } from './supervision.mjs';
@@ -30,6 +30,10 @@ const BOUND_TICK_MS = 250;
  * @property {string | null} [status] - The status of the envelope, such as SUCCESS.
  * @property {number | null} [numTurns] - The `num_turns` of the envelope; a confirmed probe shows 0.
  * @property {string | null} [conversationId] - The `conversation_id` of the envelope; a confirmed probe shows an empty value.
+ * @property {string[]} [globalAllow] - Global grants.
+ * @property {string[]} [globalAsk] - Global approval rules.
+ * @property {string[]} [expectedAllow] - Exact grants when pinned.
+ * @property {string[]} [expectedAsk] - Exact approval rules when pinned.
  * @property {string[]} [globalDeny] - The deny rules of the entry with scope `global`.
  * @property {string | null} [version] - The agy version that the version probe right before the spawn reported.
  * @property {import('./agy-install.mjs').BinaryIdentity | null} [identity] - The binary identity of the probe spawn.
@@ -160,9 +164,11 @@ export const confirmProfile = async (runSpec) => {
   const profileOverlay = overlay(runSpec.permissionProfile, userLists, runSpec);
   const profilePath = join(jobDir, 'profile-probe.json');
   createExclusive(profilePath, { ...profileOverlay, disableSlashCommands: false });
-  const { candidate, identity, version } = pickInstallation(env);
+  const installation = runSpec.installation ?? pickInstallation(env);
+  const { candidate, identity, version } = installation;
   const started = Date.now();
   const args = ['-p', '/permissions', '--output-format', 'json', '--settings', profilePath, '--log-file', join(jobDir, 'probe.log')];
+  checkInstallation(installation);
   const run = await runProbe(candidate, args, probeDir, agyProbeEnv(env), runSpec.supervision?.startup?.boundMs ?? STARTUP_BOUND_MS, env.HOME ?? env.USERPROFILE ?? null);
   const sameBinary = sameIdentity(identity, binaryIdentity(candidate.path));
   const parsed = toProbeFacts(run.stdout);
@@ -176,13 +182,15 @@ export const confirmProfile = async (runSpec) => {
     pluginStop: run.pluginStop,
     stderrTail: run.stderr,
     expectedDeny: profileOverlay.permissions.deny,
+    ...(profileOverlay.permissions.allow ? { expectedAllow: profileOverlay.permissions.allow } : {}),
+    ...(profileOverlay.permissions.ask ? { expectedAsk: profileOverlay.permissions.ask } : {}),
   };
   const ownFailure = !run.pluginStop && (run.exit.code !== 0 || Boolean(run.exit.signal));
-  const confirmation = ownFailure ? null : confirmProbe({ profile: runSpec.permissionProfile }, facts, { ...runSpec, probeFacts: facts });
+  const confirmation = ownFailure ? null : confirmProbe(runSpec.initCheck ?? { profile: runSpec.permissionProfile, commandMode: runSpec.commandMode }, facts, { ...runSpec, probeFacts: facts });
   const recorded = { ...facts, ...(confirmation ? { confirmation } : {}) };
   createExclusive(join(jobDir, 'probe.json'), { schemaVersion: SCHEMA_VERSION, envelope: run.stdout.slice(0, STDOUT_LIMIT), facts: recorded });
+  if (!sameBinary) throw Object.assign(failure('profile_unconfirmed', 'The agy binary changed during the permissions probe.', recorded), { reason: 'binary_changed' });
   if (ownFailure) throw failure(rule2Class(run), 'The permissions probe ended before it answered.', recorded);
   if (!confirmation.ok) throw failure('profile_unconfirmed', `The permissions probe did not confirm the profile: ${mismatchText(confirmation)}.`, recorded);
-  if (!sameBinary) throw failure('profile_unconfirmed', 'The agy binary changed during the permissions probe.', recorded);
   return recorded;
 };

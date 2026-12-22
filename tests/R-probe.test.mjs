@@ -11,7 +11,7 @@ import { FAKE_AGY, makeTempDir, parseNdjson } from './helpers.mjs';
 import { jobDirs, makeRuntime, readJson, runCompanion } from './runtime-fixture.mjs';
 
 const USER_RULE = 'read_file(/secret/*)';
-const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'];
+const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'unsandboxed(*)'];
 const SESSION = '11111111-1111-4111-8111-111111111111';
 
 /**
@@ -132,4 +132,26 @@ test('review rule 2 for the probe: a probe that exits non-zero on its own fails 
   assert.equal(outcome.error?.failureClass, 'usage_error');
   assert.equal(outcome.error.probeFacts.exit.code, 2);
   assert.equal(outcome.error.reason, 'permissions_probe');
+});
+
+test('the global lists reject malformed entries, repeated scopes and inexact grants or asks while shared entries stay separate', async (t) => {
+  const global = { scope: 'global', allow: ['read_url(*)'], deny: [...FIXED, USER_RULE, 'another'] };
+  const shared = { scope: 'shared', allow: ['command(*)'], ask: ['read_file(*)'] };
+  const check = async (permissions) => {
+    const envelope = { status: 'SUCCESS', num_turns: 0, command: { data: { permissions } } };
+    return (await probeWith(t, 'R-probe', { FAKE_AGY_PROBE_ENVELOPE: JSON.stringify(envelope) })).outcome;
+  };
+  const pass = await check([shared, global]);
+  assert.equal(pass.facts.confirmation.ok, true);
+  assert.deepEqual(pass.facts.globalAsk, []);
+  assert.deepEqual(pass.facts.globalAllow, global.allow);
+  assert.equal(pass.facts.rules.filter((rule) => rule.scope === 'shared').length, 2);
+  for (const entries of [
+    [global, global], [global, null], [global, {}], [global, { scope: 1 }], [global, { ...shared, allow: [null] }],
+    ...[{ allow: undefined }, { allow: null }, { allow: 'read_url(*)' }, { ask: {} }, { deny: 3 }, { ask: [1] },
+      { deny: [...global.deny, null] }, { allow: [...global.allow, ...global.allow] },
+      { allow: [...global.allow, 'extra'] }, { ask: ['extra'] }].map((change) => [{ ...global, ...change }]),
+  ]) {
+    assert.equal((await check(entries)).error?.failureClass, 'profile_unconfirmed', JSON.stringify(entries));
+  }
 });

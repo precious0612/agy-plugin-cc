@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Decides every gated Stop from facts, without effects. */
 
+import { PERMISSION_NOTICE_IDS, renderNotice } from './render-notice.mjs';
 import { clean, delegateBlock, oneLine, LIMITS } from './render-text.mjs';
 
 /**
@@ -34,7 +35,7 @@ import { clean, delegateBlock, oneLine, LIMITS } from './render-text.mjs';
  * @property {'taken' | 'held'} [lease] - Whether this Stop took the gate lease of its session or another live process holds it; step 2.
  * @property {{status: 'valid' | 'invalid', config: import('./state-gate.mjs').GateConfig | null}} [gate] - The read of `gate.json`; steps 3 and 5.
  * @property {import('./state-gate.mjs').Suspension | null} [suspension] - The suspension of the current enable time, or null; step 4.
- * @property {string} [disclosureVersion] - The version of the gate disclosure that this plugin version ships; step 5.
+ * @property {readonly string[]} [acceptedDisclosureVersions] - The gate disclosure versions that still authorize a review; step 5.
  * @property {import('./state-gate.mjs').GateSessionState | null} [sessionState] - The newest valid session state as read, or null; the policy treats a state of another enable time as empty; steps 3 to 11 and the outcome map.
  * @property {number} [nowMs] - The current time in milliseconds since the epoch, for the breaker cool-down and the record times; step 6.
  * @property {import('./readiness-gate.mjs').CoveringGrant[]} [grants] - The covering grants that R21 found; step 7.
@@ -43,7 +44,6 @@ import { clean, delegateBlock, oneLine, LIMITS } from './render-text.mjs';
  * @property {'block' | 'allow'} [failurePolicy] - The failure policy of the workspace; the outcome map.
  * @property {boolean} [configInvalid] - Whether `config.json` was invalid, so the default policy applies with a notice.
  * @property {string[]} [activeJobIds] - The active jobs of the session lineage, for the running-task note.
- * @property {string | null} [firstRunNotice] - The first-run notice when this Stop won the first-run marker, else null.
  * @property {number} [elapsedMs] - The time since the start of the Stop entry, for the notice texts.
  * @property {string} [nonce] - The rendering nonce of the delegate block in a verdict block reason.
  */
@@ -54,6 +54,7 @@ import { clean, delegateBlock, oneLine, LIMITS } from './render-text.mjs';
  * @typedef {object} GateRunEnd
  * @property {string | null} jobId - The gate job id, or null when the launch created no job.
  * @property {import('./outcome.mjs').Outcome | null} outcome - The classified outcome, or null when the gate deadline came first.
+ * @property {import('./outcome.mjs').Notice[]} [notices] - The permission notices of the gate job.
  * @property {boolean} deadline - Whether the Stop entry reached the gate deadline and created `cancel.json`.
  * @property {GateVerdict | null} verdict - The schema-checked verdict of a completed or degraded job, else null.
  * @property {boolean} startupBoundMissed - Whether a `profile_unconfirmed` comes from a missed startup bound without startup evidence, as `probe.json` records the cause.
@@ -283,18 +284,19 @@ const withNotice = (state, id) => (state.noticesShown.includes(id) ? state : { .
  *
  * @param {ReturnType<typeof core>} decided - The core decision.
  * @param {GuardFacts} facts - The facts gathered so far.
+ * @param {string[]} [jobNotices] - The formatted permission notices of the current job.
  * @returns {GateDecision} The decision.
  */
-const finalize = (decided, facts) => {
+const finalize = (decided, facts, jobNotices = []) => {
   const state = effectiveState(facts);
   const onceShown = decided.onceId !== null && state.noticesShown.includes(decided.onceId);
   const configNotice = facts.configInvalid && !state.noticesShown.includes('config_invalid');
   const recorded = [...(decided.onceId && !onceShown ? [decided.onceId] : []), ...(configNotice ? ['config_invalid'] : [])];
   const lines = [
     onceShown ? null : decided.notice,
+    ...jobNotices,
     configNotice ? `${PREFIX} the failure policy file of this workspace is invalid, so the policy block applies.` : null,
     ...(facts.activeJobIds ?? []).map(runningNote),
-    facts.firstRunNotice ?? null,
   ].filter(Boolean);
   const base = decided.nextState ?? (recorded.length > 0 ? state : null);
   const nextState = base
@@ -362,9 +364,9 @@ const STEPS = [
   },
   {
     step: 5,
-    needs: (facts) => facts.disclosureVersion !== undefined,
+    needs: (facts) => facts.acceptedDisclosureVersions !== undefined,
     decide: (facts) =>
-      facts.gate.config.disclosureVersion === facts.disclosureVersion
+      facts.acceptedDisclosureVersions.includes(facts.gate.config.disclosureVersion)
         ? null
         : stepDecision(5, {
             onceId: 'disclosure_changed',
@@ -608,8 +610,12 @@ export const decide = (facts, outcome) => {
   const { group, failureClass, suspendClass } = failureGroup(outcome);
   const windowHash = windowOf(facts)?.hash ?? null;
   const shared = { jobId: outcome.jobId, windowHash, failureClass, group };
-  if (group === 'verdict') return finalize(verdictCore(facts, outcome, state), facts);
-  if (group === 'unavailable' || group === 'infrastructure') return finalize(policyCore(facts, outcome, state, group, failureClass, suspendClass), facts);
+  const jobNotices = group !== 'abandoned' && Array.isArray(outcome.notices)
+    ? [...new Set(outcome.notices.filter((notice) => PERMISSION_NOTICE_IDS.includes(notice?.id))
+        .map((notice) => renderNotice(notice, 'gate')).filter(Boolean))]
+    : [];
+  if (group === 'verdict') return finalize(verdictCore(facts, outcome, state), facts, jobNotices);
+  if (group === 'unavailable' || group === 'infrastructure') return finalize(policyCore(facts, outcome, state, group, failureClass, suspendClass), facts, jobNotices);
   if (group === 'abandoned') return finalize(core({ ...shared, decision: 'none', source: 'abandoned' }), facts);
   if (group === 'breach') {
     return finalize(
@@ -620,9 +626,10 @@ export const decide = (facts, outcome) => {
         notice: `${PREFIX} suspended in this workspace after job ${outcome.jobId} ended with ${failureClass}. Run /agy:setup --enable-review-gate to turn it on again.`,
       }),
       facts,
+      jobNotices,
     );
   }
-  return finalize(core({ ...shared, source: group, notice: notReviewed(failureClass, outcome.jobId, outcome.fix ?? null) }), facts);
+  return finalize(core({ ...shared, source: group, notice: notReviewed(failureClass, outcome.jobId, outcome.fix ?? null) }), facts, jobNotices);
 };
 
 /**

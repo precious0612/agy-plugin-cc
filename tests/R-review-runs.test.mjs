@@ -13,7 +13,7 @@ import { jobDirs, makeRuntime, readJson, runCompanion } from './runtime-fixture.
 const POSIX = process.platform !== 'win32';
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const SENTINEL = 'OUTSIDE-SENTINEL-4c1d';
-const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'];
+const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'unsandboxed(*)'];
 const FORBIDDEN = ['--agent', '--mode', '--sandbox', '--conversation', '--continue', '--effort', '--dangerously-skip-permissions', '-p'];
 const COMMITTER = { GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture' };
 
@@ -139,7 +139,7 @@ test('IT4-O7: an init with a saved always-proceed value passes and adds a notice
   const result = readJson(join(jobDirs(accepted.stateRoot)[0], 'result.json'));
   assert.equal(result.outcome.state, 'completed');
   assert.equal(result.facts.confirmation.savedPermission, 'always-proceed');
-  assert.match(output, /agy reported the saved permission mode always-proceed/);
+  assert.match(output, /agy used your saved Tool Permission always-proceed/);
   const strict = makeRuntime(t, { fixture: '1.5.20/R-init-strict-sp07', extra: { FAKE_AGY_MODE: 'R-probe' } });
   reviewIn(strict);
   const stopped = readJson(join(jobDirs(strict.stateRoot)[0], 'result.json'));
@@ -181,8 +181,8 @@ test('IT2 check Profile confirmation: the worker runs the permissions probe befo
   reviewIn(runtime);
   const kinds = callsIn(runtime)
     .map((call) => call.kind)
-    .filter((kind) => kind === 'permissions' || kind === 'stream');
-  assert.deepEqual(kinds, ['permissions', 'stream', 'permissions', 'stream'], 'each review process follows its own probe');
+    .filter((kind) => kind === 'version' || kind === 'permissions' || kind === 'stream');
+  assert.deepEqual(kinds, ['version', 'permissions', 'stream', 'version', 'permissions', 'stream'], 'each review process follows its own probe');
   for (const dir of jobDirs(runtime.stateRoot)) {
     const probe = readJson(join(dir, 'probe.json'));
     assert.equal(probe.facts.readable, true);

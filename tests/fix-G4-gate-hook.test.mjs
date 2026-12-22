@@ -101,7 +101,7 @@ const stopDeps = (gate, clock, overrides = {}) => ({
   },
   identity: async () => HOLDER,
   lease: async () => ({ status: 'taken', release: () => {} }),
-  disclosureVersion: () => 'v1',
+  acceptedDisclosureVersions: () => ['v1'],
   redact: (text) => text,
   grants: () => [],
   launchGate: () => ({ ok: true, placement: { kind: 'hook' } }),

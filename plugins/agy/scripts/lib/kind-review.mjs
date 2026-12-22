@@ -6,6 +6,9 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
+import { mergeDenials } from './agy-events.mjs';
+import { isSandboxedCommand } from './agy-tools.mjs';
+import { readPromptTemplate } from './assets.mjs';
 import { compare } from './fingerprint.mjs';
 import { collectFacts, driftRecord, inlineDiffs } from './git.mjs';
 import { renderPrompt } from './prompts.mjs';
@@ -103,6 +106,19 @@ const step = async (reason, action) => {
 
 const assetText = (job, name) => readFileSync(join(job.dir, 'assets', name), 'utf8');
 
+/**
+ * Copies the two rule texts into a review or gate job before selecting its mode.
+ *
+ * @param {import('./kinds.mjs').JobContext} job - The job that owns the copies.
+ * @returns {Readonly<Record<string, string>>} The frozen texts by mode.
+ */
+export const freezeToolRules = (job) => Object.freeze(Object.fromEntries(['denied', 'sandboxed'].map((mode) => {
+  const name = `tool-rules-${mode}`;
+  const file = `${name}.md`;
+  createExclusive(join(job.dir, 'assets', file), readPromptTemplate(name));
+  return [mode, assetText(job, file).trimEnd()];
+})));
+
 const promptValues = (job, facts, plan, manifest, nonce, untracked) => {
   const block = dataBlock({ ...facts, inline: { ...(facts.inline ?? {}), untracked: untracked.texts } }, plan.mode, nonce, {
     contextDir: manifest.contextDir,
@@ -115,7 +131,9 @@ const promptValues = (job, facts, plan, manifest, nonce, untracked) => {
     TARGET_LABEL: targetLabel(job.request),
     USER_FOCUS: focus,
     REVIEW_COLLECTION_GUIDANCE: guidance(plan.mode),
-    BOUNDARY_INSTRUCTIONS: renderPrompt(assetText(job, BOUNDARY_ASSET), { INPUT_NONCE: nonce }).trimEnd(),
+    ...freezeToolRules(job),
+    INPUT_NONCE: nonce,
+    BOUNDARY_INSTRUCTIONS: assetText(job, BOUNDARY_ASSET),
     REVIEW_INPUT: block.text,
   };
 };
@@ -193,18 +211,16 @@ const verifyReview = async (job, facts) => {
 
 const pathOfStep = (entry) => entry.path ?? null;
 
-const denialTargets = (facts) => {
-  const byStep = new Map((facts?.toolSteps ?? []).map((entry) => [entry.stepIndex, entry]));
-  return (facts?.denials ?? []).map((denial) => ({
-    tool: denial.tool ?? byStep.get(denial.stepIndex)?.name ?? null,
-    target: denial.source === 'step' ? pathOfStep(byStep.get(denial.stepIndex) ?? {}) : null,
-    kind: denial.kind,
-  }));
+const denialTargets = (facts, sources) => {
+  const steps = (facts?.toolSteps ?? []).map((entry) => ({ stepIndex: entry.stepIndex, name: entry.name, path: pathOfStep(entry) }));
+  const labels = new Map((sources ?? []).map(({ denial, label }) => [denial, label]));
+  const denials = (facts?.denials ?? []).map((denial, index) => ({ ...denial, label: labels.get(index) }));
+  return mergeDenials(denials, steps).map(({ allowRule, ...denial }) => denial);
 };
 
-const effectTargets = (facts) =>
+const effectTargets = (facts, commandMode) =>
   (facts?.toolSteps ?? [])
-    .filter((entry) => entry.toolClass === 'effect' && (entry.lastState === 'done' || entry.open))
+    .filter((entry) => entry.toolClass === 'effect' && !isSandboxedCommand(entry, facts.agyVersion, commandMode) && (entry.lastState === 'done' || entry.open))
     .map((entry) => ({ tool: entry.name, target: entry.path, state: entry.open ? 'open' : entry.lastState }));
 
 const LOG_FILES = ['agy-log.txt', 'probe-log.txt', 'stderr.log', 'events.ndjson', 'worker.log'];
@@ -278,8 +294,8 @@ const buildReview = (input) => {
     agyVersion: facts?.agyVersion ?? null,
     denialCount: facts?.denials.length ?? 0,
     decodeFailures: facts?.decodeFailures ?? 0,
-    denials: denialTargets(facts),
-    effectTargets: effectTargets(facts),
+    denials: denialTargets(facts, job.denialSources),
+    effectTargets: effectTargets(facts, job.commandMode),
     response: accepted ? null : review?.rawResponse ?? facts?.response ?? null,
     diagnostics: diagnosticsOf(facts, jobId),
     notices: input.notices ?? [],
@@ -304,7 +320,10 @@ const buildReview = (input) => {
 /** The review kind: a read-only run that returns a schema-valid review. */
 export const reviewKind = Object.freeze({
   prepare: prepareReview,
-  buildPrompt: (request, template, values) => renderPrompt(template, { TARGET_LABEL: targetLabel(request), USER_FOCUS: NO_FOCUS, ...values }),
+  buildPrompt: (request, template, values, commandMode = 'denied') => {
+    const boundary = renderPrompt(values.BOUNDARY_INSTRUCTIONS, { INPUT_NONCE: values.INPUT_NONCE, TOOL_RULES: values[commandMode] });
+    return renderPrompt(template, { TARGET_LABEL: targetLabel(request), USER_FOCUS: NO_FOCUS, ...values, BOUNDARY_INSTRUCTIONS: boundary.trimEnd() });
+  },
   buildResult: buildReview,
   verify: verifyReview,
   afterTerminal: async (job) => removeFolders(job),

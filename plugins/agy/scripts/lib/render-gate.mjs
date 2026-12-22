@@ -2,7 +2,8 @@
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
 /** @file Renders the stored result of a stop-time review gate job for the result command, without effects. */
 
-import { candidateLines, candidateNoticeText } from './render-inherited.mjs';
+import { candidateLines } from './render-inherited.mjs';
+import { renderNotice } from './render-notice.mjs';
 import { resultAdditions } from './render-result.mjs';
 import { OVERLAY_NOTICE, ROOT_NOTICE } from './render-status.mjs';
 import { resumableRoot, resumeLineTexts } from './render-task.mjs';
@@ -97,13 +98,13 @@ export const renderGateResult = (record, view, nonce, additions = resultAddition
   const conversationId = input.conversationId ?? record.facts?.conversationId ?? null;
   const resume = shared.block.some((line) => line.startsWith('Resume (')) ? { lines: [], notices: [] } : resumeLines(conversationId, input.workspaceRoot ?? null);
   const systemMessage = record.gateDecision?.systemMessage ?? input.systemMessage ?? null;
-  const notices = [
+  const notices = [...new Set([
     ...(systemMessage ? systemMessage.split('\n') : []),
-    ...(record.notices ?? []).map(candidateNoticeText).filter(Boolean),
+    ...(record.notices ?? []).map((notice) => renderNotice(notice, 'gate')).filter(Boolean),
     ...shared.notices,
     ...resume.notices,
     ...(shared.notices.includes(OVERLAY_NOTICE) ? [] : [OVERLAY_NOTICE]),
-  ];
+  ])];
   const lines = [
     '# Review Gate',
     `Outcome: ${outcome.state}   Class: ${outcome.failureClass ?? 'none'}   Job: ${jobId}   Decision: ${decisionOf(record, input)}`,

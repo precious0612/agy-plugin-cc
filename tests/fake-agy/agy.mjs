@@ -97,17 +97,18 @@ const startSurvivor = (seconds) => {
 const writeLine = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 
 /**
- * Answers the prompt-free `/permissions` probe with the recorded envelope and the overlay's deny list.
+ * Answers the prompt-free `/permissions` probe with the recorded envelope and the overlay's permission lists.
  *
  * @param {string[]} argv - The command-line arguments.
  * @param {object} scenario - The permissions scenario.
  */
 const answerPermissions = (argv, scenario) => {
+  if (env.FAKE_AGY_PROBE_ENVELOPE) return writeLine(JSON.parse(env.FAKE_AGY_PROBE_ENVELOPE));
   const settingsPath = flagValue(argv, '--settings');
   const settings = settingsPath ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
   const deny = settings.permissions?.deny ?? [];
   const envelope = structuredClone(scenario.envelope);
-  envelope.command.data.permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', deny }];
+  envelope.command.data.permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', ...settings.permissions, deny }];
   envelope.response = deny.map((rule) => `global\tdeny\t${rule}\n`).join('');
   process.stdout.write(`${JSON.stringify(envelope)}\n`);
 };
@@ -149,7 +150,15 @@ const replay = async (argv, scenario) => {
   };
   const delay = Number(env.FAKE_AGY_DELAY_MS ?? 0);
   const limit = env.FAKE_AGY_TRUNCATE === undefined ? Infinity : Number(env.FAKE_AGY_TRUNCATE);
-  const events = scenario.stream.map((event) => echoSchema(fill(event, run), run.schema)).slice(0, limit);
+  const sandboxedWrite = flagValue(argv, '--mode') === 'accept-edits' && argv.includes('--sandbox');
+  const events = scenario.stream.map((event) => {
+    const filled = echoSchema(fill(event, run), run.schema);
+    if (!sandboxedWrite || filled.event !== 'init') return filled;
+    // The sandbox changes the default write permission mode, so replay adapts the legacy default.
+    const recorded = filled.init.permission_mode;
+    const mode = env.FAKE_AGY_INIT_MODE ?? (recorded === 'request-review' ? 'proceed-in-sandbox' : recorded);
+    return { ...filled, init: { ...filled.init, permission_mode: mode } };
+  }).slice(0, limit);
   const interrupt = scenario.interrupt ?? (env.FAKE_AGY_HANG ? { result: null, exit: 1, stderr: 'error: interrupted\n' } : null);
   // WHY: the handlers exist before the first line, so a signal that follows any line never meets the default handler.
   const signalled = interrupt ? waitForStopSignal() : null;

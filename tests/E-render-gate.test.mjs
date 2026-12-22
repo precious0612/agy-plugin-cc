@@ -19,6 +19,7 @@ const record = (fields = {}) => ({
     decision: null,
     verdict: { decision: 'BLOCK', reason: 'The loop omits n.', paths: ['src/calc.js', 'other.md'] },
     groundedPaths: ['src/calc.js'],
+    denials: [{ label: 'user ask rule' }],
     window: { pathCount: 2, baseCommit: 'b'.repeat(40) },
     conversationId: '00000000-0000-4000-8000-000000000001',
     workspaceRoot: "/work/it's here",

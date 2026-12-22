@@ -13,6 +13,7 @@ import {
   viewFactsOf,
   waitSlice,
 } from '../plugins/agy/scripts/lib/job-control-status.mjs';
+import { renderJobStatus } from '../plugins/agy/scripts/lib/render-status.mjs';
 import { BASE_MS, SESSIONS, detailedView, jobIdOf, viewFacts } from './fixtures/state/G-view-fixtures.mjs';
 import { forAll } from './generators.mjs';
 
@@ -112,7 +113,7 @@ test('Quiet line and activity: generated facts never yield a hang or rate-limit 
 });
 
 test('Quiet line and activity: view facts keep each activity label and the subagent counts, and reject wrong types', () => {
-  for (const activity of ['reading', 'editing', 'command', 'subagents', 'other tool', 'none']) assert.equal(viewFactsOf({ activity }).activity, activity);
+  for (const activity of ['reading', 'editing', 'reading the web', 'command', 'subagents', 'other tool', 'none']) assert.equal(viewFactsOf({ activity }).activity, activity);
   assert.equal(viewFactsOf({ activity: 'hacking' }).activity, 'none');
   assert.deepEqual(viewFactsOf({ subagents: { active: 2, seen: 5 } }).subagents, { active: 2, seen: 5 });
   assert.deepEqual(viewFactsOf({ subagents: { active: -1, seen: 'x' } }).subagents, { active: 0, seen: 0 });
@@ -120,6 +121,15 @@ test('Quiet line and activity: view facts keep each activity label and the subag
   assert.equal(viewFactsOf({ busy: { source: 'kernel' } }).busy, null);
   assert.equal(viewFactsOf({ state: 'running', phase: 'starting' }), null, 'a base state without view facts yields none');
   assert.equal(viewFactsOf(undefined), null);
+});
+
+test('running job status displays the web activity', () => {
+  const facts = viewFactsOf({
+    ...viewFacts(),
+    activity: 'reading the web',
+    lastStep: { index: 2, toolName: 'search_web', state: 'active' },
+  });
+  assert.match(renderJobStatus(running(facts), 'a1b2c3d4e5f60718'), /reading the web/);
 });
 
 const generatedViews = (random) =>

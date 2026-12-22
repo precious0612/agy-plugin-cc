@@ -287,8 +287,19 @@ test('IT5 Update hold: every probe holds updates; job runs hold only while the h
 test('IT5 Environment: the fake records the full environment plus AGYCC_DELEGATED and sandbox PATH', () => {
   const parent = { PATH: '/opt/homebrew/bin:/usr/bin', SECRET: 'kept', SSH_TTY: '/dev/ttys001' };
   assert.deepEqual(agyEnv(parent), { ...parent, AGYCC_DELEGATED: '1' });
-  assert.equal(agyEnv(parent, 'darwin', 'task-write-sandbox').PATH, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/bin');
-  assert.equal(agyEnv({ Path: 'C:\\bin' }, 'win32', 'task-write-sandbox').Path, 'C:\\bin');
+  assert.equal(agyEnv(parent, 'darwin', 'task-write', null, { sandbox: true }).PATH, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/bin');
+  assert.equal(agyEnv({ Path: 'C:\\bin' }, 'win32', 'task-write', null, { sandbox: true }).Path, 'C:\\bin');
   assert.equal(agyEnv(parent, 'linux', 'task-write').PATH, parent.PATH);
   assert.equal(agyEnv(parent, 'linux', 'review').SECRET, 'kept');
+});
+
+test('a sandbox flag puts system folders first for every job class on a defined non-Windows platform', () => {
+  const parent = { PATH: '/tools/bin' };
+  for (const job of ['review', 'gate', 'task-read-only', 'task-write']) {
+    for (const platform of ['linux', 'darwin', 'win32', undefined]) {
+      const expected = platform && platform !== 'win32' ? '/usr/bin:/bin:/usr/sbin:/sbin:/tools/bin' : parent.PATH;
+      assert.equal(agyEnv(parent, platform, job, null, { sandbox: true }).PATH, expected);
+      assert.equal(agyEnv(parent, platform, job, null, { sandbox: false }).PATH, parent.PATH);
+    }
+  }
 });

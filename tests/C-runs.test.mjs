@@ -134,7 +134,7 @@ test('IT4 check Fields of QA-13: every job holds each field or an explicit absen
   const text = resultText(runtime, jobId);
   const run = text.match(/^Run: agy (\S+); model (.+); effort (.+); mode (.+); permission mode (.+); fallback warning: (.+)$/m);
   assert.ok(run, text);
-  assert.deepEqual([run[1], run[2], run[5]], ['1.5.25', 'gemini-3-pro', 'request-review']);
+  assert.deepEqual([run[1], run[2], run[5]], ['1.5.25', 'gemini-3-pro', 'proceed-in-sandbox']);
   assert.equal(run[3], 'agy default, not reported', 'an effort that the request left out names its absence');
   assert.equal(run[4], 'accept-edits', 'the write task records the mode that its profile pins');
   assert.equal(run[6], 'none recorded');
@@ -224,11 +224,16 @@ test('IT4 check Print-mode requests: the WAITING replay ends incomplete_run with
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-test('IT4 check Print-mode requests: the SP-05 and SP-09 replays list every denial with its kind and source', { skip: !POSIX, todo: '[blocked: the worker computes the denial sources but no result record or view shows them]' }, async (t) => {
+test('IT4 check Print-mode requests: the SP-05 replay stores and renders the source of each denial', { skip: !POSIX }, async (t) => {
   const runtime = policyRuntime(t, { fixture: '1.5.20/review-denied-sp05', settings: { toolPermission: 'request-review', permissions: { deny: ['read_file(*.env)'] } } });
   const dir = await review(runtime);
-  const text = resultText(runtime, dir.split(/[\\/]/).at(-1));
-  assert.match(text, /user deny rule|plugin overlay|approval needed/, 'the result names the source of each denial');
+  const { facts, renderInput } = result(dir);
+  assert.equal(facts.denials.length, 6);
+  assert.ok(facts.denials.every(({ kind }) => kind === 'deny_rule'));
+  assert.equal(renderInput.denials.length, 6);
+  assert.ok(renderInput.denials.every(({ label }) => label === 'profile'));
+  const text = resultText(runtime, basename(dir));
+  assert.equal(text.match(/^-.+ \(profile\)$/gm)?.length, renderInput.denials.length);
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 

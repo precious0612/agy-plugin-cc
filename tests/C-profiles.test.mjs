@@ -9,8 +9,6 @@ import { PROFILES, overlay as dispatchOverlay } from '../plugins/agy/scripts/lib
 import { reviewProfile } from '../plugins/agy/scripts/lib/agy-profiles-review.mjs';
 import { SEED_FIXED_DENY, seedProfile } from '../plugins/agy/scripts/lib/agy-profiles-seed.mjs';
 import {
-  K4_PERMISSION_MODES,
-  TASK_WRITE_INIT_TABLE,
   entryAtOrBelow,
   taskReadOnlyProfile,
   taskWriteProfile,
@@ -59,7 +57,7 @@ const fixtureInit = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.js
 test('IT3-O17 (a): the task-write overlay copies the user allow rules and adds none of its own', () => {
   assert.deepEqual(taskWriteProfile.overlay(USER), {
     agentMode: 'accept-edits',
-    toolPermission: 'request-review',
+    toolPermission: 'proceed-in-sandbox',
     allowNonWorkspaceAccess: false,
     permissions: { allow: USER.allow, ask: USER.ask, deny: USER.deny },
   });
@@ -67,53 +65,36 @@ test('IT3-O17 (a): the task-write overlay copies the user allow rules and adds n
   forAll(200, 31, (random) => {
     const list = () => Array.from({ length: Math.floor(random() * 5) }, () => `command(${randomString(random, 'abc *', 6)})`);
     const lists = { allow: list(), ask: list(), deny: list() };
-    assert.deepEqual(taskWriteProfile.overlay(lists).permissions, lists, 'the lists pass unchanged, duplicates and order included');
+    assert.deepEqual(taskWriteProfile.overlay(lists), {
+      agentMode: 'accept-edits',
+      toolPermission: 'proceed-in-sandbox',
+      allowNonWorkspaceAccess: false,
+      permissions: lists,
+    }, 'the lists pass unchanged, duplicates and order included');
   });
 });
 
 test('IT3 check Run arguments: task-write overlay and pinned flags; no forbidden flag', () => {
   const argv = buildArgv(runSpec({ effort: 'high' }));
   const modeAt = argv.indexOf('--mode');
-  assert.deepEqual(argv.slice(modeAt, modeAt + 2), ['--mode', 'accept-edits']);
+  assert.deepEqual(argv.slice(modeAt, modeAt + 3), ['--mode', 'accept-edits', '--sandbox']);
   assert.ok(argv.indexOf('--disable-slash-commands') < modeAt, 'the profile flags follow --disable-slash-commands');
   for (const flag of ['--settings', '--disable-slash-commands', '--print-timeout', '--log-file']) assert.ok(argv.includes(flag), flag);
   assert.deepEqual(argv.slice(argv.indexOf('--effort'), argv.indexOf('--effort') + 2), ['--effort', 'high']);
-  for (const flag of [...FORBIDDEN, '--sandbox']) assert.ok(!argv.includes(flag), flag);
+  for (const flag of FORBIDDEN) assert.ok(!argv.includes(flag), flag);
   assert.ok(!argv.join(' ').includes('--mode auto'));
-  assert.deepEqual(taskWriteProfile.argv(runSpec()), ['--mode', 'accept-edits']);
+  assert.deepEqual(taskWriteProfile.argv(runSpec()), ['--mode', 'accept-edits', '--sandbox']);
 });
 
-test('IT3 check Terminal-sandbox option: --sandbox and the proceed-in-sandbox overlay', () => {
-  const spec = runSpec({ terminalSandbox: true });
-  assert.deepEqual(taskWriteProfile.argv(spec), ['--mode', 'accept-edits', '--sandbox']);
-  assert.equal(taskWriteProfile.overlay(USER, spec).toolPermission, 'proceed-in-sandbox');
-  assert.equal(taskWriteProfile.overlay(USER, spec).agentMode, 'accept-edits');
-  assert.deepEqual(taskWriteProfile.overlay(USER, spec).permissions, { allow: USER.allow, ask: USER.ask, deny: USER.deny });
-  assert.equal(taskWriteProfile.overlay(USER, runSpec()).toolPermission, 'request-review');
-  assert.ok(!taskReadOnlyProfile.argv(spec).includes('--sandbox'), 'the read-only profile never passes --sandbox');
-});
-
-test('IT3-O3: under the terminal-sandbox option init proceed-in-sandbox passes without K4', () => {
-  const expected = taskWriteProfile.expectations('1.5.25', { terminalSandbox: true });
-  assert.equal(expected.permissionMode, 'proceed-in-sandbox');
-  assert.equal(expected.terminalSandboxPermissionMode, 'proceed-in-sandbox');
-  assert.ok(!expected.conflictModes.includes('proceed-in-sandbox'));
-  assert.deepEqual(expected.conflictModes, ['strict', 'always-proceed']);
-  assert.equal(fixtureInit('1.5.25/task-write-sandbox-sp13').permission_mode, expected.permissionMode, 'SP-13 init meets the expectation');
-});
-
-test('IT3 check Init table pin: the 1.5.20 entry equals SP-09 run B; an older entry adds a notice', () => {
-  assert.equal(TASK_WRITE_INIT_TABLE['1.5.20'], fixtureInit('1.5.20/resume-softdeny-sp09b').permission_mode);
-  const own = taskWriteProfile.expectations('1.5.20');
-  assert.equal(own.entryVersion, '1.5.20');
-  assert.equal(own.permissionMode, TASK_WRITE_INIT_TABLE['1.5.20']);
-  const newer = taskWriteProfile.expectations('1.5.25');
-  assert.equal(newer.entryVersion, '1.5.20', 'a version without its own entry names the older entry, which adds the notice');
-  assert.equal(newer.version, '1.5.25');
-  const older = taskWriteProfile.expectations('1.5.19');
-  assert.deepEqual([older.entryVersion, older.permissionMode], [null, null]);
-  assert.deepEqual(older.conflictModes, K4_PERMISSION_MODES);
-  assert.equal(taskWriteProfile.expectations('unknown').entryVersion, null);
+test('IT3-O3: write init expects proceed-in-sandbox across supported versions', () => {
+  for (const version of ['1.5.25', '1.5.32']) {
+    const expected = taskWriteProfile.expectations(version);
+    assert.equal(expected.version, version);
+    assert.equal(expected.permissionMode, 'proceed-in-sandbox');
+    assert.deepEqual(expected.conflictModes, ['strict', 'always-proceed']);
+  }
+  assert.equal(fixtureInit('1.5.25/task-write-sandbox-sp13').permission_mode, taskWriteProfile.expectations('1.5.25').permissionMode);
+  assert.ok(!taskReadOnlyProfile.argv(runSpec()).includes('--sandbox'), 'the denied read-only mode omits the sandbox flag');
 });
 
 test('the entry lookup picks the newest entry at or below the version for every generated table', () => {
@@ -137,19 +118,19 @@ test('task expectations: no probe, no agent, the workspace root and the resumed 
   }
 });
 
-test('IT4-O7 (b) task: an init that reports always-proceed still ends at K4', () => {
+test('saved modes are accepted only for denied read-only tasks', () => {
   assert.ok(taskWriteProfile.expectations('1.5.25').conflictModes.includes('always-proceed'));
-  assert.ok(taskReadOnlyProfile.expectations('1.5.25').conflictModes.includes('always-proceed'));
-  assert.deepEqual(taskReadOnlyProfile.expectations('1.5.25').conflictModes, ['strict', 'always-proceed', 'proceed-in-sandbox']);
+  assert.deepEqual(taskReadOnlyProfile.expectations('1.5.25').acceptedModes, ['always-proceed', 'proceed-in-sandbox']);
+  assert.deepEqual(taskReadOnlyProfile.expectations('1.5.25').conflictModes, ['strict']);
+  assert.deepEqual(taskReadOnlyProfile.expectations('1.5.32', { commandMode: 'sandboxed' }).conflictModes, ['strict', 'always-proceed']);
   assert.equal(taskReadOnlyProfile.expectations('1.5.25').permissionMode, 'request-review');
-  assert.equal(taskReadOnlyProfile.expectations('1.5.25').terminalSandboxPermissionMode, null);
 });
 
 test('IT3-O18 (a): task-read-only builds the review overlay with the user deny rules appended', () => {
   assert.deepEqual(taskReadOnlyProfile.overlay(USER), reviewProfile.overlay(USER));
   const built = taskReadOnlyProfile.overlay(USER);
-  assert.deepEqual(built.permissions.deny.slice(-2), USER.deny);
-  assert.equal(built.permissions.allow, undefined, 'the read-only overlay names no allow list');
+  assert.deepEqual(built.permissions.deny.slice(-3), [...USER.deny, ...USER.ask]);
+  assert.deepEqual(built.permissions.allow, ['read_url(*)']);
   assert.deepEqual(taskReadOnlyProfile.argv(runSpec({ permissionProfile: 'task-read-only', effort: 'low' })), ['--effort', 'low']);
   assert.deepEqual(taskReadOnlyProfile.argv(runSpec({ permissionProfile: 'task-read-only' })), []);
   const table = taskReadOnlyProfile.requestTable();
@@ -169,7 +150,7 @@ test('IT6 check Seed profile: seven fixed denies with the user deny rules; no --
   const argv = buildArgv(runSpec({ kind: 'seed', permissionProfile: 'transfer-seed', printTimeout: '3m', effort: 'high', model: null }));
   assert.ok(argv.includes('--disable-slash-commands'));
   for (const flag of [...FORBIDDEN, '--mode', '--sandbox', '--model', '--conversation']) assert.ok(!argv.includes(flag), flag);
-  assert.deepEqual(seedProfile.argv(runSpec({ effort: 'high', terminalSandbox: true })), [], 'the seed pins no flag, the requested effort included');
+  assert.deepEqual(seedProfile.argv(runSpec({ effort: 'high' })), [], 'the seed pins no flag, the requested effort included');
   const expected = seedProfile.expectations('1.5.25');
   assert.deepEqual(expected.probe.fixedDenyRules, [...SEED_FIXED_DENY]);
   assert.deepEqual(expected.probe.envelope, { status: 'success', numTurns: 0, conversationId: '' });

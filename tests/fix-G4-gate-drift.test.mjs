@@ -69,7 +69,7 @@ const stopWindow = async (gate) => {
     now: () => NOW_MS,
     identity: async () => ({ pid: process.pid, startedAt: 'now', command: 'node' }),
     lease: async () => ({ status: 'taken', release: () => {} }),
-    disclosureVersion: () => 'v1',
+    acceptedDisclosureVersions: () => ['v1'],
     redact: (text) => text,
     grants: () => [],
     launchGate: () => ({ ok: true, placement: { kind: 'hook' } }),
