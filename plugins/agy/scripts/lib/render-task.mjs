@@ -156,9 +156,12 @@ const resultLines = (result, resume, inherited = []) => [
   ...section(
     'Denied actions:',
     result.denials,
-    (denial) =>
-      `- ${oneLine(denial.displayName ?? denial.tool ?? denial.action ?? 'unknown tool', LIMITS.line)}: ${oneLine(denial.target ?? 'no target', LIMITS.path)}` +
-      `${denial.label ? ` (${oneLine(denial.label, LIMITS.line)})` : ''}${denial.allowRule ? ` (allow rule: ${oneLine(denial.allowRule, LIMITS.line)})` : ''}`,
+    (denial) => {
+      const actionLine = `- ${oneLine(denial.displayName ?? denial.tool ?? denial.action ?? 'unknown tool', LIMITS.line)}: ${oneLine(denial.target ?? 'no target', LIMITS.path)}`;
+      const label = denial.label ? ` (${oneLine(denial.label, LIMITS.line)})` : '';
+      const allowRule = denial.allowRule ? ` (allow rule: ${oneLine(denial.allowRule, LIMITS.line)})` : '';
+      return `${actionLine}${label}${allowRule}`;
+    },
   ),
   ...section('Subagents:', result.subagents, (subagent) => {
     const places = subagent.workspaces.map((workspace) => `${oneLine(workspace.uri, LIMITS.path)}${workspace.outside ? ' (outside)' : ''}`);

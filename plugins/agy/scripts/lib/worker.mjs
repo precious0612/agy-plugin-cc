@@ -738,6 +738,8 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
       return watch.cancel || exists(file('cancel.json')) ? { settings: before.settings, cancelled: true } : null;
     };
 
+    const needsPermissionProbe = (planned, confirmed) => planned.permissionsProbe && !confirmed;
+
     /**
      * Confirms the final policy before prompt construction, checking a replacement overlay only when required.
      *
@@ -776,7 +778,7 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
       publish(checked, confirmed);
       const afterSelectionCheck = interrupted();
       if (afterSelectionCheck) return afterSelectionCheck;
-      const probeFacts = planned.permissionsProbe && !confirmed
+      const probeFacts = needsPermissionProbe(planned, confirmed)
         ? await backend.confirmProfile({ ...planned, reconfirm: changed })
         : confirmed;
       if (probeFacts && !confirmed) checkedFacts = preflightJobFacts(checked, probeFacts);

@@ -379,7 +379,8 @@ const insideFolder = (path, folder) => {
 export const actionKindOf = (denial) => {
   if (denial?.action != null) return ACTION_KINDS.includes(denial.action) ? denial.action : null;
   const source = denial?.source;
-  const normalized = source === 'notice' ? null : permissionAction(denial?.tool, source === 'step' ? denial.text : null);
+  let normalized = null;
+  if (source !== 'notice') normalized = permissionAction(denial?.tool, source === 'step' ? denial.text : null);
   // WHY: older result records could put the whole delegate record, including the display name, in the evidence text.
   if (normalized !== null || source === 'denied_actions') return normalized;
   // WHY: legacy permission requests and stderr notices name the permission separately from a tool step.

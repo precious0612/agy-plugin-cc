@@ -416,6 +416,11 @@ const targetlessMatch = (entries, action, kind) => {
     ?? (action === null && sameKind.length === 1 ? sameKind[0] : undefined);
 };
 
+const inferredDenialAction = (denial, tool, isStep) => {
+  if (denial.source === 'notice') return null;
+  return permissionAction(tool, isStep ? denial.text : null);
+};
+
 /**
  * Groups denied steps by evidence kind, action and target, then attaches targetless evidence in its supplied order.
  * A step label takes precedence because the step identifies the denied target.
@@ -434,7 +439,7 @@ export const mergeDenials = (denials, steps) => {
     const isStep = denial.source === 'step';
     const step = isStep ? byStep.get(denial.stepIndex) : null;
     const tool = denial.tool ?? step?.name ?? null;
-    const action = denial.action ?? (denial.source === 'notice' ? null : permissionAction(tool, isStep ? denial.text : null));
+    const action = denial.action ?? inferredDenialAction(denial, tool, isStep);
     const target = isStep ? step?.path ?? denial.target ?? null : null;
     const prior = isStep ? entries.get(denialKey(action, target, denial.kind)) : targetlessMatch(entries, action, denial.kind);
     const label = prior?.label ?? denial.label;

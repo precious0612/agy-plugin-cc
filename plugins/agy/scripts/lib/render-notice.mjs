@@ -6,7 +6,7 @@ import { LIMITS, oneLine } from './render-text.mjs';
 
 const MODES = Object.freeze(['request-review', 'proceed-in-sandbox', 'always-proceed', 'strict']);
 const mode = (value) => MODES.includes(value) ? value : 'other';
-const VERSION = /^[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9.-]+)?$/;
+const VERSION = /^\d+(?:\.\d+)*(?:-[A-Za-z0-9.-]+)?$/;
 const version = (value) => typeof value === 'string' && value.length <= 32 && VERSION.test(value) ? value : 'unknown';
 const LOCATIONS = Object.freeze({ temp: 'temporary', cache: 'build-cache' });
 const location = (value) => typeof value === 'string' && Object.hasOwn(LOCATIONS, value) ? LOCATIONS[value] : 'temporary or build-cache';
@@ -55,7 +55,11 @@ const REVIEW_TEXT = Object.freeze({
 
 const TASK_TEXT = Object.freeze({
   outside_read: (p) => `agy read ${p.count} file(s) outside the workspace root.`,
-  unknown_tool: (p) => `agy used ${p.count} step(s) of tools that the plugin does not classify${p.tools ? `: ${p.tools}` : ''}.`,
+  unknown_tool: (p) => {
+    const summary = `agy used ${p.count} step(s) of tools that the plugin does not classify`;
+    const tools = p.tools ? `: ${p.tools}` : '';
+    return `${summary}${tools}.`;
+  },
   fanout: (p) => `agy started ${p.count} subagent step(s); the plugin tracks no change that a subagent makes outside the workspace root.`,
   outside_write: (p) => `agy wrote ${p.count} file(s) outside the workspace root; the list marks them outside.`,
   overlaps: (p) => `${p.count} file(s) changed again after agy wrote them; the list above names them.`,
@@ -95,5 +99,7 @@ export const renderNotice = (entry, kind) => {
     return [oneLine(entry.id, LIMITS.line), ...detail].join('; ');
   }
   const detail = Object.entries(params).map(([key, value]) => `${checkedToken(key)} ${checkedToken(value)}`);
-  return `Notice ${checkedToken(entry.id)}${detail.length > 0 ? `: ${detail.join(', ')}` : ''}.`;
+  const id = checkedToken(entry.id);
+  const suffix = detail.length > 0 ? `: ${detail.join(', ')}` : '';
+  return `Notice ${id}${suffix}.`;
 };
