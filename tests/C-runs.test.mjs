@@ -2,9 +2,9 @@
 /** @file Runs review and task jobs through the worker against the fake agy for the policy checks: one read across a slot wait, the follow-up digest, the job fields, task refusals, runtime conflicts, print-mode requests, the rendering and hermetic runs. */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -249,7 +249,26 @@ test('IT4 check Rendering: conflict names stay inside one block; the notice hold
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-const repositoryStatus = () => spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout;
+const repositoryStatus = () => {
+  const options = { cwd: REPO_ROOT, encoding: 'utf8' };
+  const tracked = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], options);
+  // WHY: parallel test files can create or remove these temporary directories between snapshots.
+  const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--',
+    ':(exclude,glob)tests/.command-workspace-*/**',
+    ':(exclude,glob)tests/.preflight-home-*/**',
+  ], options);
+  return tracked + untracked.replace(/^(.+)$/gm, '?? $1');
+};
+
+test('repositoryStatus ignores temporary folders from parallel test files', (t) => {
+  const before = repositoryStatus();
+  for (const prefix of ['.command-workspace-', '.preflight-home-']) {
+    const dir = mkdtempSync(join(REPO_ROOT, 'tests', prefix));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, 'example.txt'), 'example');
+  }
+  assert.equal(repositoryStatus(), before);
+});
 
 const treeOf = (dir) =>
   readdirSync(dir, { recursive: true })
