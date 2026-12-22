@@ -62,7 +62,7 @@ node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" t
 ```
 
 - After an Agent call that returns without an error, never run the `task` line, whatever the agent answered. The user's answer to the agent's prompt decides the launch.
-- Keep the launch output: the text that the agent returned, or the output of the `task` line. It can hold a notice for the user.
+- Keep the launch output: the text that the agent returned, or the output of the `task` line. It can hold a notice for the user. Return it verbatim exactly once, however this command ends: before the result, or before the message that ends the command.
 
 Step 5. Wait for the job. Run the first wait line:
 
@@ -70,22 +70,21 @@ Step 5. Wait for the job. Run the first wait line:
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" status --state-root '${CLAUDE_PLUGIN_DATA}/state' --session '${CLAUDE_SESSION_ID}' --args '<job-id>' --wait --timeout-ms 20000
 ```
 
-- When the ticket output shows `Wait: no, the job runs in the background`, stop after this line. Return the launch output once. Then tell the user the job id and that `/agy:status <job-id>` shows its progress.
+- When an output of this step shows the ticket as `expired`, return the launch output, tell the user that the rescue was not launched, with the reason when the launch output names one, and stop. This check comes first, also for a background job.
+- When the ticket output shows `Wait: no, the job runs in the background`, stop after this line. Return the launch output. Then tell the user the job id and that `/agy:status <job-id>` shows its progress.
 - Otherwise, while the output names the job or its ticket as still active, `awaiting-launch` or `launching`, run the next wait line again:
 
 ```bash
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" status --state-root '${CLAUDE_PLUGIN_DATA}/state' --session '${CLAUDE_SESSION_ID}' --args '<job-id>' --wait
 ```
 
-- When a wait line moves to the background or stops at its timeout, run this status line once:
+- When a wait line moves to the background or stops at its timeout, run this status line once and go on from its output:
 
 ```bash
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" status --state-root '${CLAUDE_PLUGIN_DATA}/state' --session '${CLAUDE_SESSION_ID}' --args '<job-id>'
 ```
 
-- When the output shows the ticket as `expired`, return the launch output once, tell the user that the rescue was not launched, with the reason that the output names, and stop.
-
-Step 6. When the output names a finished job, run the result line. Return the launch output once, then the output of the result line:
+Step 6. When the output names a finished job, run the result line. Return the launch output, then the output of the result line:
 
 ```bash
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" result --state-root '${CLAUDE_PLUGIN_DATA}/state' --session '${CLAUDE_SESSION_ID}' --args '<job-id>'
