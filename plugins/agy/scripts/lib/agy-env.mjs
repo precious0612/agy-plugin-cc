@@ -24,20 +24,21 @@ const pathOf = (env) => (env.PATH === undefined && 'Path' in env ? 'Path' : 'PAT
  * The process receives the full environment of the worker, so inherited MCP servers and hooks keep
  * their variables. The delegation marker lets the plugin stand down when agy loads it again.
  * Probes and the cleanup always hold the self-update; job runs hold it only while the update-hold
- * default is on and otherwise keep the user's own value. A write task with the terminal-sandbox
- * option gets the system folders first on its PATH outside native Windows. The function sets no
+ * default is on and otherwise keep the user's own value. A sandboxed process gets the system
+ * folders first on its PATH outside native Windows. The function sets no
  * credential variable and moves neither HOME nor the agy configuration folder. A call with only the
  * parent environment adds the marker alone.
  *
  * @param {Record<string, string | undefined>} parentEnv - The environment of the worker.
- * @param {string} [platform] - The operating system platform, which decides the terminal-sandbox PATH.
- * @param {'probe' | 'review' | 'task-write' | 'task-write-sandbox' | 'task-read-only' | 'seed' | 'gate' | 'cleanup'} [jobClass] - The class of the agy process; absent means a job run.
+ * @param {string} [platform] - The operating system platform, which decides the sandbox PATH.
+ * @param {'probe' | 'review' | 'task-write' | 'task-read-only' | 'seed' | 'gate' | 'cleanup'} [jobClass] - The class of the agy process; absent means a job run.
  * @param {import('./state-defaults.mjs').DefaultsView | null} [defaults] - The plugin defaults, whose update hold applies to job runs.
+ * @param {{sandbox?: boolean}} [options] - Whether argv includes --sandbox.
  * @returns {Record<string, string | undefined>} A new environment.
  */
-export const agyEnv = (parentEnv, platform, jobClass, defaults) => {
+export const agyEnv = (parentEnv, platform, jobClass, defaults, { sandbox = false } = {}) => {
   const held = ALWAYS_HELD.includes(jobClass) || holdOn(defaults);
-  const sandboxPath = jobClass === 'task-write-sandbox' && platform !== undefined && platform !== 'win32';
+  const sandboxPath = sandbox && platform !== undefined && platform !== 'win32';
   const key = pathOf(parentEnv);
   const inherited = parentEnv[key];
   return {

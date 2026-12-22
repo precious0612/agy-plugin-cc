@@ -300,6 +300,21 @@ test('IT7-D8 worker view facts: state.json carries the view facts and rewrites t
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
+test('worker status records the web activity during an active search step', { skip: !POSIX }, async (t) => {
+  const runtime = bRuntime(t, {
+    fixture: '1.5.32/web-denials', mode: 'R-probe', shorter: FAST,
+    extra: { FAKE_AGY_VERSION: '1.5.32', FAKE_AGY_DELAY_MS: '1800' },
+  });
+  const { dir } = launchReview(runtime);
+  const state = await waitFor(() => {
+    const view = readJson(join(dir, 'state.json'));
+    return view?.state === 'running' && view.lastStep?.state === 'active' && view.lastStep.toolName === 'search_web' ? view : null;
+  }, 12_000);
+  assert.ok(state, 'the active web step reaches the status record');
+  assert.equal(state.activity, 'reading the web');
+  await terminalResult(dir);
+});
+
 test('a completed run releases its run slot and removes its live entry', { skip: !POSIX }, async (t) => {
   const runtime = bRuntime(t, { fixture: '1.5.20/review-schema-sp07', mode: null, shorter: FAST });
   const { dir } = launchReview(runtime);

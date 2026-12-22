@@ -2,7 +2,8 @@
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
 /** @file Renders the rescue views: the ticket output, the launch output and the task result with its resume lines, without effects. */
 
-import { candidateLines, candidateNoticeText } from './render-inherited.mjs';
+import { candidateLines } from './render-inherited.mjs';
+import { renderNotice } from './render-notice.mjs';
 import { FAILURE_TEXT, LIMITS, clean, delegateBlock, oneLine } from './render-text.mjs';
 
 /**
@@ -39,7 +40,7 @@ const TASK_FAILURE_TEXT = Object.freeze({
   preparation_failed: 'The worker could not prepare the run, so agy did not start.',
   conversation_not_found: 'agy does not know the conversation that the follow-up continues.',
   profile_unconfirmed: 'agy started with settings that the task profile does not expect, so the plugin stopped it before the task.',
-  read_only_violation: 'agy changed files or ran a command during a read-only task.',
+  read_only_violation: 'agy changed files or ran a command that this read-only task denies.',
   outside_read: 'agy read files outside the workspace root during a read-only task.',
   fanout_unverified: 'agy started a subagent during a read-only task, and the plugin cannot verify its actions.',
   stalled: 'agy stopped making progress, so the plugin stopped the task.',
@@ -54,36 +55,6 @@ const TASK_FAILURE_TEXT = Object.freeze({
   empty_response: 'agy finished without a response.',
   unclassified_tool: 'agy used a tool that the plugin does not classify during a read-only task.',
 });
-
-const NOTICE_TEXT = Object.freeze({
-  outside_read: (p) => `agy read ${p.count} file(s) outside the workspace root.`,
-  unknown_tool: (p) => `agy used ${p.count} step(s) of tools that the plugin does not classify${p.tools ? `: ${p.tools}` : ''}.`,
-  fanout: (p) => `agy started ${p.count} subagent step(s); the plugin tracks no change that a subagent makes outside the workspace root.`,
-  outside_write: (p) => `agy wrote ${p.count} file(s) outside the workspace root; the list marks them outside.`,
-  overlaps: (p) => `${p.count} file(s) changed again after agy wrote them; the list above names them.`,
-  other_changes: (p) => `${p.count} other workspace path(s) changed during the job; a job command, a hook, Claude or you may have changed them.`,
-  drift_unavailable: () => 'The plugin could not compare the workspace before and after the job, so the list of other changes can be incomplete.',
-  census_unavailable: () => 'The run reported no tool steps, so the plugin cannot list the files that agy wrote.',
-  resume_notice: () => 'agy reported at the start of the resumed turn that it stopped earlier subagents or background tasks.',
-  version_changed: (p) => `The conversation continued under agy ${p.after}; the previous job ran agy ${p.before}.`,
-  second_driver: () => 'agy reported that another agy session uses this conversation too.',
-  resume_unavailable: () => 'The workspace path holds a line break or a control character, or it is too long, so no resume line is shown.',
-});
-
-/**
- * Renders one notice as plugin text: its fixed sentence, or its id and cleaned parameters when this module does not own it.
- *
- * @param {import('./outcome.mjs').Notice} notice - The notice.
- * @returns {string} The notice line without its bullet.
- */
-const noticeText = (notice) => {
-  const candidates = candidateNoticeText(notice);
-  if (candidates) return candidates;
-  const params = Object.fromEntries(Object.entries(notice.params ?? {}).map(([key, value]) => [key, oneLine(value, LIMITS.line)]));
-  if (Object.hasOwn(NOTICE_TEXT, notice.id)) return NOTICE_TEXT[notice.id](params);
-  const detail = Object.entries(params).map(([key, value]) => `${key} ${value}`);
-  return [oneLine(notice.id, LIMITS.line), ...detail].join('; ');
-};
 
 /**
  * Tells whether a resume line can quote a root so that it parses back to the exact root.
@@ -185,9 +156,12 @@ const resultLines = (result, resume, inherited = []) => [
   ...section(
     'Denied actions:',
     result.denials,
-    (denial) =>
-      `- ${oneLine(denial.tool ?? 'unknown tool', LIMITS.line)}: ${oneLine(denial.target ?? 'no target', LIMITS.path)}` +
-      `${denial.allowRule ? ` (allow rule: ${oneLine(denial.allowRule, LIMITS.line)})` : ''}`,
+    (denial) => {
+      const actionLine = `- ${oneLine(denial.displayName ?? denial.tool ?? denial.action ?? 'unknown tool', LIMITS.line)}: ${oneLine(denial.target ?? 'no target', LIMITS.path)}`;
+      const label = denial.label ? ` (${oneLine(denial.label, LIMITS.line)})` : '';
+      const allowRule = denial.allowRule ? ` (allow rule: ${oneLine(denial.allowRule, LIMITS.line)})` : '';
+      return `${actionLine}${label}${allowRule}`;
+    },
   ),
   ...section('Subagents:', result.subagents, (subagent) => {
     const places = subagent.workspaces.map((workspace) => `${oneLine(workspace.uri, LIMITS.path)}${workspace.outside ? ' (outside)' : ''}`);
@@ -234,7 +208,7 @@ export const renderTask = (outcome, nonce) => {
   const resumeMissing = Boolean(result?.conversationId) && resume.length === 0;
   const message = outcome.outcome.message ? [`Plugin message: ${oneLine(outcome.outcome.message, LIMITS.text)}`] : [];
   const delegate = [...message, ...(result ? resultLines(result, resume, candidateLines(notices)) : [])];
-  const allNotices = [...notices.map(noticeText), ...(resumeMissing ? [NOTICE_TEXT.resume_unavailable()] : []), RESCUE_NOTICE];
+  const allNotices = [...notices.map((notice) => renderNotice(notice, 'task')).filter(Boolean), ...(resumeMissing ? [renderNotice({ id: 'resume_unavailable' }, 'task')] : []), RESCUE_NOTICE];
   const completedWrite = outcome.outcome.state === 'completed' && outcome.profile === 'task-write';
   return [
     ...headLines(outcome),

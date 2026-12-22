@@ -2,11 +2,13 @@
 /** @file Checks the review estimate through the companion: the counts, the recommendation, the load disclosure and the flag rules. */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { jobDirs, makeRuntime, readJson, runCompanion, settleJobs } from './runtime-fixture.mjs';
+import { promisify } from 'node:util';
+import { text as disclosureText } from '../plugins/agy/scripts/lib/disclosure.mjs';
+import { COMPANION, jobDirs, makeRuntime, readJson, runCompanion, settleJobs } from './runtime-fixture.mjs';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const COMMITTER = { GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture' };
@@ -109,4 +111,62 @@ test('without a mode flag a direct call waits one slice, as the reference compan
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /^Outcome: completed/m);
   assert.equal(readJson(join(jobDirs(runtime.stateRoot)[0], 'request.json')).wait, true);
+});
+
+test('a JSON review leaves the notice for one of two concurrent text reviews of either variant', async (t) => {
+  const runtime = committed(t);
+  const raw = '--scope working-tree';
+  const jsonLaunch = call(runtime, raw, '--background', '--json');
+  assert.equal(jsonLaunch.status, 0, jsonLaunch.stdout + jsonLaunch.stderr);
+  assert.match(JSON.parse(jsonLaunch.stdout).job.id, /^review-/);
+  assert.equal(existsSync(join(runtime.stateRoot, 'notices')), false);
+
+  const execute = promisify(execFile);
+  const options = { cwd: runtime.repo, env: runtime.env };
+  const args = ['--state-root', runtime.stateRoot, '--session', SESSION, '--args', raw, '--background'];
+  const [review, adversarial] = await Promise.all([
+    execute(process.execPath, [COMPANION, 'review', ...args], options),
+    execute(process.execPath, [COMPANION, 'adversarial-review', ...args], options),
+  ]);
+  assert.match(review.stdout, /Agy review job .* started in the background/);
+  assert.match(adversarial.stdout, /Agy adversarial review job .* started in the background/);
+  const notice = `${disclosureText('first-run').trim()}\n\n`;
+  assert.equal([review, adversarial].filter(({ stdout }) => stdout.startsWith(notice)).length, 1);
+  assert.equal(`${review.stdout}${adversarial.stdout}`.split(notice).length, 2);
+  assert.ok(await settleJobs(runtime.stateRoot));
+});
+
+test('a review still active after its first wait slice prints the notice before the load disclosure and continuation', async (t) => {
+  const runtime = committed(t);
+  const release = join(runtime.base, 'release-review');
+  const notice = `${disclosureText('first-run').trim()}\n\n`;
+  try {
+    const run = runCompanion(runtime, ['review', '--state-root', runtime.stateRoot, '--session', SESSION, '--args', '--wait --scope working-tree'], {
+      env: {
+        ...runtime.env,
+        BASH_DEFAULT_TIMEOUT_MS: '1000',
+        FAKE_AGY_MODE: 'B-script',
+        FAKE_AGY_FIXTURE: '1.5.20/B-hold-review',
+        FAKE_AGY_HOLD_FILE: release,
+      },
+    });
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.ok(run.stdout.startsWith(notice), 'the first-run notice must open the wait-slice output');
+    const [load, hooks, ...continuation] = run.stdout.slice(notice.length).split('\n');
+    assert.match(load, /^Every customization of this repository loads in the review: 0 hooks\.json files/);
+    assert.equal(hooks, 'agy can start repository MCP server commands and run repository hook commands with your rights.');
+    assert.match(continuation.join('\n'), /^Agy review job (review-[a-z0-9]+-[a-z0-9]+) started\.\nStill (?:running|queued) after \d+ s\.\nNext: status \1 --wait --timeout-ms \d+ --poll-interval-ms 2000\n$/);
+  } finally {
+    writeFileSync(release, '');
+    assert.ok(await settleJobs(runtime.stateRoot), 'the released review must settle');
+  }
+  const [job] = jobDirs(runtime.stateRoot);
+  assert.equal(readJson(join(job, 'result.json'))?.outcome.state, 'completed');
+
+  const next = call(runtime, '--scope working-tree', '--background');
+  assert.ok(await settleJobs(runtime.stateRoot));
+  assert.equal(next.status, 0, next.stderr || next.stdout);
+  assert.match(next.stdout, /^Every customization of this repository loads in the review/);
+  assert.match(next.stdout, /Agy review job .* started in the background\./);
+  assert.ok(!next.stdout.includes(notice));
 });

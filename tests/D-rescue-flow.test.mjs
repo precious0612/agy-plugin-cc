@@ -11,11 +11,14 @@ import * as candidateHandler from '../plugins/agy/scripts/lib/handlers/task-resu
 import * as ticketHandler from '../plugins/agy/scripts/lib/handlers/task-ticket.mjs';
 import * as taskHandler from '../plugins/agy/scripts/lib/handlers/task.mjs';
 import { readPromptTemplate } from '../plugins/agy/scripts/lib/assets.mjs';
+import { text as disclosureText } from '../plugins/agy/scripts/lib/disclosure.mjs';
 import { CONTINUE_PROMPT_ASSET, DRIFT_BEFORE_FILE, WRITES_FILE, makeTaskKind } from '../plugins/agy/scripts/lib/kind-task.mjs';
+import { takeFirstRunNotice } from '../plugins/agy/scripts/lib/launch.mjs';
 import { renderTicket } from '../plugins/agy/scripts/lib/render-task.mjs';
 import { readTicket, revokeTicket } from '../plugins/agy/scripts/lib/state-tickets.mjs';
 import { createStartRecord } from '../plugins/agy/scripts/lib/state-sessions.mjs';
 import { openForWrite } from '../plugins/agy/scripts/lib/handlers/cli-contract.mjs';
+import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
 import { openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir } from './helpers.mjs';
 import { jobDirs, makeRuntime, runCompanion } from './runtime-fixture.mjs';
@@ -81,6 +84,7 @@ const portsOf = (world, overrides = {}) => {
       calls.launches.push({ launchRequest, ticket });
       return { jobId: ticket.jobId, jobDir: join(launchRequest.stateRoot, 'workspaces', ticket.workspaceKey, 'jobs', ticket.jobId), workerPid: 4242 };
     },
+    takeFirstRunNotice,
     readPromptTemplate,
     // WHY: the unit tests run without an agy installation; this gate keeps the delegation stop and opens the root as the real gate does.
     gate: async (subcommand, options, env) => {
@@ -145,7 +149,7 @@ const writeJob = (world, key, { id, sessionId = SESSION, conversationId, followU
 test('Launch ticket: the args file yields one ticket; task consumes it, launches its frozen request, and a reuse gets ticket_used', async (t) => {
   const world = makeWorld(t);
   const ports = portsOf(world);
-  const minted = await mint(t, world, ports, '--model gemini-3-pro --effort high fix the "off by one" in $(calc)');
+  const minted = await mint(t, world, ports, '--model gemini-3-pro --effort high fix the "off by one" in $(calc) --terminal-sandbox --fresh');
   assert.equal(minted.status, 0, minted.stderr + minted.stdout);
   const { ticket: summary } = JSON.parse(minted.stdout);
   assert.equal(summary.profile, 'task-write');
@@ -155,8 +159,8 @@ test('Launch ticket: the args file yields one ticket; task consumes it, launches
   const stored = readTicket(world.stateRoot, readdirSync(join(world.stateRoot, 'workspaces'))[0], summary.jobId);
   assert.equal(stored.state, 'pending');
   const { request } = stored.ticket;
-  assert.equal(request.taskText, 'fix the "off by one" in $(calc)');
-  assert.equal(request.rawArguments, '--model gemini-3-pro --effort high fix the "off by one" in $(calc)');
+  assert.equal(request.taskText, 'fix the "off by one" in $(calc) --terminal-sandbox --fresh');
+  assert.equal(request.rawArguments, '--model gemini-3-pro --effort high fix the "off by one" in $(calc) --terminal-sandbox --fresh');
   assert.equal(request.model, 'gemini-3-pro');
   assert.equal(request.effort, 'high');
   assert.equal(request.ticketId, summary.jobId);
@@ -170,8 +174,8 @@ test('Launch ticket: the args file yields one ticket; task consumes it, launches
   assert.deepEqual(launchRequest.request, { ...stored.ticket.request, placement: { kind: 'no_sandbox' } }, 'the launch keeps the frozen request and adds the placement of the launching call');
   assert.equal(ticket.jobId, summary.jobId);
   assert.deepEqual(launchRequest.workspace, { root: world.repo, key: stored.ticket.workspaceKey });
-  assert.deepEqual(launchRequest.assets.map((asset) => asset.name), [CONTINUE_PROMPT_ASSET]);
-  assert.doesNotMatch(launchRequest.assets[0].content, /SPDX/);
+  assert.deepEqual(launchRequest.assets.map((asset) => asset.name), [CONTINUE_PROMPT_ASSET, 'write-task.md']);
+  for (const asset of launchRequest.assets) assert.doesNotMatch(asset.content, /SPDX/);
   const reused = await launchTicket(t, world, ports, summary.jobId);
   assert.equal(reused.status, 1);
   assert.equal(JSON.parse(reused.stdout).error.type, 'ticket_used');
@@ -183,12 +187,59 @@ test('Forwarder routing (companion part): a late forwarder call after a body lau
   const ports = portsOf(world);
   const { ticket } = JSON.parse((await mint(t, world, ports, 'fix it')).stdout);
   const body = await call(t, taskHandler.runWith(ports), { 'state-root': world.stateRoot, session: SESSION, ticket: ticket.jobId });
-  assert.equal(body.stdout, `Agy rescue job ${ticket.jobId} started.\n`);
+  assert.equal(body.stdout, `${disclosureText('first-run').trim()}\n\nAgy rescue job ${ticket.jobId} started.\n`);
   const late = await call(t, taskHandler.runWith(ports), { 'state-root': world.stateRoot, ticket: ticket.jobId }, { CLAUDE_CODE_SESSION_ID: SESSION.toUpperCase() });
   assert.equal(late.status, 1);
   assert.match(late.stderr, /^ticket_used: /);
   const recorded = await launchTicket(t, world, portsOf(world, { launch: (request, one) => ({ jobId: one.jobId, jobDir: 'x', workerPid: null, recorded: { state: 'failed', failureClass: 'launch_failed' } }) }), (JSON.parse((await mint(t, world, ports, 'again')).stdout)).ticket.jobId);
   assert.equal(JSON.parse(recorded.stdout).job.state, 'failed');
+});
+
+test('rescue delays the first-run notice until a fresh text launch renders successfully', async (t) => {
+  const world = makeWorld(t);
+  const ports = portsOf(world);
+  const mintId = async () => JSON.parse((await mint(t, world, ports, 'fix it')).stdout).ticket.jobId;
+  const textCall = (ticket, callPorts = ports) => call(t, taskHandler.runWith(callPorts), {
+    'state-root': world.stateRoot, session: SESSION, ticket,
+  });
+  const notices = join(world.stateRoot, 'notices');
+  const jsonId = await mintId();
+  const jsonRun = await launchTicket(t, world, ports, jsonId);
+  assert.equal(JSON.parse(jsonRun.stdout).job.id, jsonId);
+  assert.equal(existsSync(notices), false);
+  assert.equal((await textCall(jsonId)).status, 1);
+  assert.equal(existsSync(notices), false);
+
+  const recordedId = await mintId();
+  const recorded = await textCall(recordedId, {
+    ...ports,
+    launch: () => ({ jobId: recordedId, jobDir: 'recorded', workerPid: null, recorded: { state: 'failed', failureClass: 'launch_failed' } }),
+  });
+  assert.equal(recorded.stdout, `Agy rescue job ${recordedId} did not start: its job folder records failed (launch_failed).\n`);
+  assert.equal(existsSync(notices), false);
+
+  const badRenderId = await mintId();
+  await assert.rejects(textCall(badRenderId, {
+    ...ports,
+    launch: (...args) => ({ ...ports.launch(...args), jobId: Symbol('invalid job id') }),
+  }), /Cannot convert a Symbol value to a string/);
+  assert.equal(existsSync(notices), false);
+
+  const firstId = await mintId();
+  const once = disclosureText('first-run').trim();
+  assert.equal((await textCall(firstId)).stdout, `${once}\n\nAgy rescue job ${firstId} started.\n`);
+  const laterId = await mintId();
+  assert.equal((await textCall(laterId)).stdout, `Agy rescue job ${laterId} started.\n`);
+});
+
+test('rescue prints the job id when the notices path is a file', async (t) => {
+  const world = makeWorld(t);
+  const ports = portsOf(world);
+  writeFileSync(join(world.stateRoot, 'notices'), 'file in place of the notices folder');
+  const { ticket } = JSON.parse((await mint(t, world, ports, 'fix it')).stdout);
+  const launched = await call(t, taskHandler.runWith(ports), { 'state-root': world.stateRoot, session: SESSION, ticket: ticket.jobId });
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.equal(launched.stdout, `Agy rescue job ${ticket.jobId} started.\n`);
 });
 
 test('Launch ticket: a ticket of another session, past its expiry, revoked or missing ends with launch_unauthorized and its reason', async (t) => {
@@ -349,7 +400,6 @@ test('Rescue arguments: task-ticket refuses a delegated call, contradicting flag
   assert.equal(JSON.parse(delegated.stdout).error.type, 'delegated_run');
   assert.deepEqual(filesUnder(world.stateRoot), untouched, 'a delegated call writes nothing into the state root');
   const cases = [
-    ['--terminal-sandbox fix it', { 'read-only': true }],
     ['--effort none fix it', {}],
     ['--effort minimal fix it', {}],
     ['--wait --background fix it', {}],
@@ -379,6 +429,26 @@ test('Rescue arguments: task-ticket refuses a delegated call, contradicting flag
   const readOnly = JSON.parse((await mint(t, world, ports, '--background explain the parser', { 'read-only': true })).stdout).ticket;
   assert.equal(readOnly.profile, 'task-read-only');
   assert.equal(readOnly.wait, false);
+});
+
+test('Leading --terminal-sandbox is an unknown option and leaves no ticket or job', async (t) => {
+  const world = makeWorld(t);
+  const ports = portsOf(world);
+  const { key } = workspaceKey(world.repo);
+  writeJob(world, key, { id: `task-${Date.now().toString(36)}-000099`, conversationId: 'conv-1', cwd: world.repo, createdAt: new Date().toISOString() });
+  const before = filesUnder(world.stateRoot);
+  for (const [text, extra] of [
+    ['--terminal-sandbox --wait fix it', {}],
+    ['--wait --terminal-sandbox fix it', {}],
+    ['--terminal-sandbox --resume continue', {}],
+    ['--resume --terminal-sandbox continue', {}],
+    ['--terminal-sandbox continue', { resume: true, 'read-only': true }],
+  ]) {
+    const refused = await mint(t, world, ports, text, extra);
+    assert.equal(refused.status, 1, text);
+    assert.deepEqual(JSON.parse(refused.stdout).error, { type: 'usage_error', message: 'Unknown option: --terminal-sandbox' });
+    assert.deepEqual(filesUnder(world.stateRoot), before, text);
+  }
 });
 
 test('Job ids (D part): task-ticket draws again while a ticket or a job folder of the drawn id exists', async (t) => {
@@ -471,6 +541,9 @@ const kindPorts = (root, overrides = {}) => ({
 const jobOf = (world, request) => {
   const dir = join(world.base, 'job');
   mkdirSync(join(dir, 'assets'), { recursive: true });
+  for (const name of ['task-continue', 'write-task', 'read-only-task', 'tool-rules-denied', 'tool-rules-sandboxed']) {
+    writeFileSync(join(dir, 'assets', `${name}.md`), readPromptTemplate(name));
+  }
   writeFileSync(join(dir, 'state.json'), JSON.stringify({ agy: { version: '1.5.25' } }));
   return { id: 'task-a-000001', dir, stateRoot: world.stateRoot, request };
 };
@@ -481,7 +554,6 @@ const requestOf = (world, overrides = {}) => ({
   workspaceRoot: world.repo,
   cwd: world.repo,
   resume: null,
-  terminalSandbox: false,
   taskText: 'fix it',
   followUp: null,
   ...overrides,
@@ -490,24 +562,24 @@ const requestOf = (world, overrides = {}) => ({
 test('the task kind prepares the run settings of its profile, with no permissions probe and the first drift record', async (t) => {
   const world = makeWorld(t);
   const kind = makeTaskKind(kindPorts(world.repo));
-  const write = jobOf(world, requestOf(world, { terminalSandbox: true, resume: 'conv-1' }));
+  const write = jobOf(world, requestOf(world, { resume: 'conv-1' }));
   const settings = await kind.prepare(write);
   assert.equal(settings.permissionProfile, 'task-write');
   assert.equal(settings.customizationProfile, 'inherit');
   assert.equal(settings.cwd, world.repo);
   assert.deepEqual(settings.addDirs, []);
   assert.equal(settings.schemaPath, null);
-  assert.equal(settings.templatePath, join(write.dir, 'assets', CONTINUE_PROMPT_ASSET));
+  assert.equal(settings.templatePath, join(write.dir, 'assets', 'write-task.md'));
   assert.equal(settings.printTimeout, '57m');
   assert.deepEqual(settings.expectation, { schema: null });
-  assert.deepEqual(settings.initCheck, { profile: 'task-write', cwd: world.repo, conversationId: 'conv-1', terminalSandbox: true });
+  assert.deepEqual(settings.initCheck, { profile: 'task-write', cwd: world.repo, conversationId: 'conv-1' });
   assert.equal(settings.mode, 'accept-edits');
-  assert.equal(settings.terminalSandbox, true);
+  assert.equal('terminalSandbox' in settings, false);
   assert.equal('permissionsProbe' in settings, false);
   assert.ok(settings.jobFacts.drift.before);
   assert.ok(existsSync(join(write.dir, DRIFT_BEFORE_FILE)));
   rmSync(write.dir, { recursive: true });
-  const readOnly = await kind.prepare(jobOf(world, requestOf(world, { profile: 'task-read-only', terminalSandbox: true })));
+  const readOnly = await kind.prepare(jobOf(world, requestOf(world, { profile: 'task-read-only' })));
   assert.equal(readOnly.printTimeout, '27m');
   assert.equal(readOnly.mode, null);
   assert.equal('terminalSandbox' in readOnly, false);
@@ -516,8 +588,11 @@ test('the task kind prepares the run settings of its profile, with no permission
 
 test('the task kind sends the task text verbatim, and the continue prompt for a follow-up without text', () => {
   const kind = makeTaskKind(kindPorts('/'));
-  assert.equal(kind.buildPrompt({ taskText: "fix 'it' $(now)" }, 'CONTINUE'), "fix 'it' $(now)");
-  assert.equal(kind.buildPrompt({ taskText: '' }, 'CONTINUE'), 'CONTINUE');
+  const preamble = readPromptTemplate('write-task');
+  const continuation = readPromptTemplate('task-continue');
+  const taskText = "fix 'it' $(now) {{X}}";
+  assert.equal(kind.buildPrompt({ profile: 'task-write', taskText }, preamble, { continuation }), preamble + taskText);
+  assert.equal(kind.buildPrompt({ profile: 'task-write', taskText: '' }, preamble, { continuation }), preamble + continuation);
   assert.doesNotMatch(readPromptTemplate('task-continue'), /SPDX|codex/i);
   assert.equal('afterTerminal' in kind, false);
 });
@@ -608,4 +683,16 @@ test('the task kind result of a job without an agy run keeps the preparation mes
   assert.deepEqual(built.payload, { task: null });
   assert.equal(built.renderInput.outcome.message, 'The working folder is gone.');
   assert.match(built.rendered, /Plugin message: The working folder is gone\./);
+});
+
+test('a read-only follow-up renders the preamble alone and appends the frozen continuation or literal task', async (t) => {
+  const world = makeWorld(t);
+  const kind = makeTaskKind(kindPorts(world.repo));
+  const request = requestOf(world, { profile: 'task-read-only', taskText: '', resume: 'conv-1' });
+  const job = jobOf(world, request);
+  const settings = await kind.prepare(job);
+  const render = (taskText) => kind.buildPrompt({ ...request, taskText }, settings.template, settings.promptValues, 'denied');
+  const preamble = `Rules for this read-only run:\n${readPromptTemplate('tool-rules-denied')}\nTask:\n`;
+  assert.equal(render(''), preamble + readPromptTemplate('task-continue'));
+  assert.equal(render('  {{X}}\n'), preamble + '  {{X}}\n');
 });

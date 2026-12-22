@@ -25,8 +25,7 @@ const FAST = Object.freeze({
   containmentWaitMs: 1500,
   pipeDrainMs: 1000,
 });
-// WHY: the write-task init entry of agy 1.5.20, which 1.5.25 uses, reports this permission mode.
-const WRITE_INIT = { FAKE_AGY_INIT_MODE: 'request-review' };
+const WRITE_INIT = { FAKE_AGY_INIT_MODE: 'proceed-in-sandbox' };
 const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 /**
@@ -69,8 +68,9 @@ const mintTicket = (runtime, text, flags = []) => {
  * @param {string[]} [flags] - The flags of the task-ticket line.
  * @returns {{jobId: string, dir: string}} The job.
  */
-const startTask = (runtime, text, flags = []) => {
-  const jobId = mintTicket(runtime, text, flags);
+const startTask = (runtime, text, flags = []) => launchTask(runtime, mintTicket(runtime, text, flags));
+
+const launchTask = (runtime, jobId) => {
   const launched = runCompanion(runtime, ['task', '--state-root', runtime.stateRoot, '--session', SESSION, '--ticket', jobId, '--json']);
   assert.equal(launched.status, 0, launched.stdout + launched.stderr);
   const dir = jobDirs(runtime.stateRoot).find((candidate) => candidate.endsWith(jobId));
@@ -190,30 +190,103 @@ test('IT3 check Run arguments: the task-write argv pins accept-edits, the overla
   const pair = (flag) => argv[argv.indexOf(flag) + 1];
   assert.deepEqual([pair('--mode'), pair('--model'), pair('--effort'), pair('--input-format'), pair('--output-format')], ['accept-edits', 'gemini-3-pro', 'high', 'stream-json', 'stream-json']);
   assert.ok(argv.includes('--disable-slash-commands'));
-  for (const forbidden of ['--dangerously-skip-permissions', '--continue', '--agent', '--sandbox', '-p', '--json-schema']) assert.ok(!argv.includes(forbidden), forbidden);
+  assert.ok(argv.includes('--sandbox'));
+  for (const forbidden of ['--dangerously-skip-permissions', '--continue', '--agent', '-p', '--json-schema']) assert.ok(!argv.includes(forbidden), forbidden);
   assert.ok(!argv.includes('auto'), 'no --mode auto');
   assert.equal(stream.cwd, realpathSync(runtime.repo));
   assert.doesNotMatch(argv.join(' '), /fix it/, 'the task text travels on stdin only');
   const overlay = JSON.parse(readFileSync(join(dir, 'profile.json'), 'utf8'));
-  assert.deepEqual([overlay.agentMode, overlay.toolPermission, overlay.allowNonWorkspaceAccess], ['accept-edits', 'request-review', false]);
+  assert.deepEqual([overlay.agentMode, overlay.toolPermission, overlay.allowNonWorkspaceAccess], ['accept-edits', 'proceed-in-sandbox', false]);
   assert.deepEqual(overlay.permissions, userLists);
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-test('IT3 check Terminal-sandbox option: --sandbox, a proceed-in-sandbox overlay and the system folders first on the PATH of agy', { skip: !POSIX }, async (t) => {
-  const runtime = bRuntime(t, { fixture: '1.5.25/task-write-sandbox-sp13', mode: 'D-record-path', shorter: FAST });
-  const { dir } = startTask(runtime, '--terminal-sandbox fix it');
-  assert.equal(readJson(join(dir, 'request.json')).terminalSandbox, true);
-  const result = await terminalResult(dir);
-  assert.notEqual(result.slot, '3:profile_unconfirmed', 'init proceed-in-sandbox meets the expectation of the option');
-  const argv = callsOf(runtime).find((call) => call.kind === 'stream').argv;
-  assert.ok(argv.includes('--sandbox'));
-  assert.equal(argv[argv.indexOf('--mode') + 1], 'accept-edits');
-  assert.equal(JSON.parse(readFileSync(join(dir, 'profile.json'), 'utf8')).toolPermission, 'proceed-in-sandbox');
-  const path = callsOf(runtime).find((call) => call.kind === 'path').path;
-  assert.ok(path.startsWith(`${SYSTEM_PATH}:`), `the system folders come first: ${path.slice(0, 80)}`);
-  assert.deepEqual(await settleLeaks(runtime), []);
-});
+for (const version of ['1.5.25', '1.5.32']) {
+  test(`Write rescue on agy ${version}: fresh and resumed runs use the sandbox and send the preamble`, { skip: !POSIX }, async (t) => {
+    const runtime = bRuntime(t, {
+      fixture: '1.5.20/D-t1-inside-write',
+      mode: 'D-record-path',
+      shorter: FAST,
+      extra: { FAKE_AGY_VERSION: version },
+    });
+    const taskText = 'fix {{X}} with --terminal-sandbox';
+    const fresh = startTask(runtime, `--effort high ${taskText}`);
+    const first = await terminalResult(fresh.dir);
+    const resumed = startTask(runtime, '--resume --effort max');
+    const second = await terminalResult(resumed.dir);
+    const calls = callsOf(runtime);
+    const streams = calls.filter((call) => call.kind === 'stream');
+    const paths = calls.filter((call) => call.kind === 'path');
+    const preamble = readPromptTemplate('write-task');
+    const continuation = readPromptTemplate('task-continue');
+    assert.equal(streams.length, 2);
+    assert.equal(paths.length, 2);
+    for (const [index, { dir }] of [fresh, resumed].entries()) {
+      const result = [first, second][index];
+      assert.deepEqual(outcomeOf(result), ['completed', null]);
+      assert.equal(result.facts.promptSent, true);
+      assert.equal(result.facts.init.permissionMode, 'proceed-in-sandbox');
+      assert.equal(result.facts.confirmation.ok, true);
+      const { argv, stdin } = streams[index];
+      assert.deepEqual(argv.slice(argv.indexOf('--mode'), argv.indexOf('--mode') + 3), ['--mode', 'accept-edits', '--sandbox']);
+      assert.equal(argv[argv.indexOf('--effort') + 1], index === 0 ? 'high' : 'max');
+      assert.equal(argv.includes('--conversation'), index === 1);
+      assert.equal(JSON.parse(stdin).message.content, preamble + (index === 0 ? taskText : continuation));
+      assert.equal(readFileSync(join(dir, 'assets', 'write-task.md'), 'utf8'), preamble);
+      const expectedPath = [SYSTEM_PATH, runtime.env.PATH].filter(Boolean).join(':');
+      assert.equal(paths[index].path, expectedPath);
+      assert.deepEqual(readJson(join(dir, 'profile.json')), {
+        agentMode: 'accept-edits', toolPermission: 'proceed-in-sandbox', allowNonWorkspaceAccess: false,
+        permissions: { allow: [], ask: [], deny: [] },
+      });
+      const state = readJson(join(dir, 'state.json'));
+      assert.equal(state.agy.version, version);
+      assert.equal(state.preflight.pinned.terminalSandbox, true);
+      assert.equal(state.preflight.pinned.toolPermission, 'proceed-in-sandbox');
+    }
+    assert.equal(streams[1].argv[streams[1].argv.indexOf('--conversation') + 1], first.facts.conversationId);
+    assert.deepEqual(await settleLeaks(runtime), []);
+  });
+}
+
+for (const legacy of [true, false, undefined]) {
+  test(`A 0.1.4 write ticket and stored job with terminalSandbox ${legacy ?? 'absent'} support launch, views and follow-up`, { skip: !POSIX }, async (t) => {
+    const runtime = bRuntime(t, { fixture: '1.5.20/D-t1-inside-write', mode: null, shorter: FAST });
+    const jobId = mintTicket(runtime, 'fix it');
+    const [key] = readdirSync(join(runtime.stateRoot, 'workspaces'));
+    const pending = join(runtime.stateRoot, 'workspaces', key, 'tickets', `${jobId}.json`);
+    const ticket = readJson(pending);
+    const oldFields = legacy === undefined ? {} : { terminalSandbox: legacy };
+    const request = {
+      ...ticket.request,
+      ...oldFields,
+      rawArguments: legacy === true ? '--terminal-sandbox fix it' : ticket.request.rawArguments,
+      flags: { ...ticket.request.flags, ...oldFields },
+    };
+    writeFileSync(pending, JSON.stringify({ ...ticket, request }));
+    const { dir } = launchTask(runtime, jobId);
+    const first = await terminalResult(dir);
+    assert.deepEqual(outcomeOf(first), ['completed', null]);
+    const stream = callsOf(runtime).find((call) => call.kind === 'stream');
+    assert.ok(stream.argv.includes('--sandbox'));
+    assert.equal(JSON.parse(stream.stdin).message.content, readPromptTemplate('write-task') + 'fix it');
+    const saved = readJson(join(dir, 'request.json'));
+    assert.equal(saved.terminalSandbox, legacy);
+    assert.equal(Object.hasOwn(saved, 'terminalSandbox'), legacy !== undefined);
+
+    for (const command of ['status', 'result']) {
+      const view = runCompanion(runtime, [command, '--state-root', runtime.stateRoot, '--session', SESSION, '--args', jobId, '--json']);
+      assert.equal(view.status, 0, view.stdout + view.stderr);
+      const shown = JSON.parse(view.stdout);
+      assert.equal(shown.job.id, jobId);
+      assert.equal(shown.job.state, 'completed');
+    }
+    const next = startTask(runtime, '--resume continue');
+    assert.deepEqual(outcomeOf(await terminalResult(next.dir)), ['completed', null]);
+    assert.equal(readJson(join(next.dir, 'request.json')).followUp.predecessorId, jobId);
+    assert.deepEqual(await settleLeaks(runtime), []);
+  });
+}
 
 test('IT3 check Init check: an init that names an agent stops agy before the prompt with profile_unconfirmed', { skip: !POSIX }, async (t) => {
   const runtime = bRuntime(t, { fixture: '1.5.20/D-t11-init-mismatch', mode: null, shorter: FAST });

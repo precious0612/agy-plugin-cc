@@ -16,7 +16,6 @@ import { inLineage } from './session-links.mjs';
  * @property {boolean} resume - Whether the request continues the resume candidate's conversation.
  * @property {boolean} fresh - Whether the request starts a new conversation.
  * @property {boolean} readOnly - Whether the run uses `task-read-only` instead of `task-write`.
- * @property {boolean} terminalSandbox - Whether a write task requests agy's terminal sandbox.
  * @property {string | null} model - The requested model, or null for the agy default.
  * @property {string | null} effort - The requested effort level, or null when the user gave none.
  * @property {string} taskText - The task text after the leading flags, verbatim; empty for a follow-up that only continues.
@@ -51,7 +50,6 @@ import { inLineage } from './session-links.mjs';
  * @property {string} ticketId - The id of the launch ticket, which equals the job id.
  * @property {string} mintedAt - The minting time of the ticket, ISO 8601 in UTC.
  * @property {FollowUp | null} followUp - The follow-up target, or null for a fresh conversation.
- * @property {boolean} terminalSandbox - Whether the write task requests agy's terminal sandbox.
  * @property {string} taskText - The task text; empty sends the continue prompt.
  * @property {string} cwd - The working folder of agy: the predecessor's folder for a follow-up, else the workspace root.
  */
@@ -117,7 +115,7 @@ export const TICKET_LIFETIME_MS = 10 * 60 * 1000;
 /** The grammar of the raw `/agy:rescue` arguments: the leading flags, then the task text verbatim. */
 export const rawGrammar = Object.freeze({
   values: { model: 'plain', effort: 'plain' },
-  flags: ['wait', 'background', 'resume', 'fresh', 'terminal-sandbox'],
+  flags: ['wait', 'background', 'resume', 'fresh'],
   freeText: true,
 });
 
@@ -147,7 +145,6 @@ export const parseTaskArgs = (text) => {
       background: options.background === true,
       resume: options.resume === true,
       fresh: options.fresh === true,
-      terminalSandbox: options['terminal-sandbox'] === true,
       model: options.model ?? null,
       effort: options.effort ?? null,
       taskText,
@@ -182,7 +179,6 @@ const contextRefusal = (facts) => {
 const flagRefusal = (flags) => {
   if (flags.wait && flags.background) return usage('Pass --wait or --background, not both.');
   if (flags.resume && flags.fresh) return usage('Pass --resume or --fresh, not both.');
-  if (flags.terminalSandbox && flags.readOnly) return usage('--terminal-sandbox applies to write tasks only, so it cannot join --read-only.');
   if (flags.effort !== null && !EFFORT_LEVELS.includes(flags.effort)) return usage(`--effort accepts ${EFFORT_LEVELS.join(', ')}.`);
   if (!flags.resume && flags.taskText.trim() === '') return usage('Give agy a task, or pass --resume to continue the last rescue conversation.');
   return null;
@@ -222,9 +218,9 @@ const followUpOf = (flags, candidate) => {
  *
  * The validation refuses a delegated call, a call without a session id and a workspace that
  * contains the state root. It refuses `--wait` with `--background`, `--resume` with `--fresh`,
- * `--terminal-sandbox` with `--read-only`, an effort outside `EFFORT_LEVELS`, a fresh request
- * without task text and `--resume` without an idle candidate. A refusal on a held conversation
- * lease asks the caller to start the reaper. Waiting is the default: only `--background` returns at once.
+ * an effort outside `EFFORT_LEVELS`, a fresh request without task text and `--resume` without an
+ * idle candidate. A refusal on a held conversation lease asks the caller to start the reaper.
+ * Waiting is the default: only `--background` returns at once.
  *
  * @param {TaskFlags} flags - The merged flags of the request.
  * @param {TaskFacts} facts - The session, workspace, candidate and ticket facts of the call.
@@ -257,7 +253,6 @@ export const validateTaskRequest = (flags, facts) => {
       ticketId: facts.ticketId,
       mintedAt: facts.mintedAt,
       followUp,
-      terminalSandbox: flags.terminalSandbox,
       taskText: flags.taskText,
       cwd: followUp?.cwd ?? facts.workspace.root,
     }),

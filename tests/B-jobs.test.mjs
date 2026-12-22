@@ -68,13 +68,14 @@ const taskRequest = (runtime, { profile, followUp = null }) => {
     profile,
     createdAt: new Date().toISOString(),
     followUp,
-    terminalSandbox: false,
     taskText: 'fix it',
     cwd: workspace.root,
   };
 };
 
 const TASK_ASSETS = [{ name: CONTINUE_PROMPT_ASSET, content: readPromptTemplate('task-continue') }];
+const WRITE_ASSETS = [...TASK_ASSETS, { name: 'write-task.md', content: readPromptTemplate('write-task') }];
+const READ_ASSETS = [...TASK_ASSETS, ...['read-only-task', 'tool-rules-denied', 'tool-rules-sandboxed'].map((name) => ({ name: `${name}.md`, content: readPromptTemplate(name) }))];
 
 const MESSAGE = 'Done with the change.';
 const gateRequest = (runtime, waiter) => {
@@ -190,8 +191,8 @@ test('IT6 check Waiter watch (worker part): a killed Stop entry ends its gate jo
 
 test('IT3 check Write serialization: two write tasks never run agy at once; the second waits', { skip: !POSIX }, async (t) => {
   const runtime = bRuntime(t, { fixture: '1.5.20/D-t1-inside-write', mode: null, shorter: FAST });
-  const first = launchDirect(t, runtime, taskRequest(runtime, { profile: 'task-write' }), { assets: TASK_ASSETS, extra: { FAKE_AGY_DELAY_MS: '250' } });
-  const second = launchDirect(t, runtime, taskRequest(runtime, { profile: 'task-write' }), { assets: TASK_ASSETS, extra: { FAKE_AGY_DELAY_MS: '250' } });
+  const first = launchDirect(t, runtime, taskRequest(runtime, { profile: 'task-write' }), { assets: WRITE_ASSETS, extra: { FAKE_AGY_DELAY_MS: '250' } });
+  const second = launchDirect(t, runtime, taskRequest(runtime, { profile: 'task-write' }), { assets: WRITE_ASSETS, extra: { FAKE_AGY_DELAY_MS: '250' } });
   const waited = new Set();
   const sampler = sampleAgy([first.jobDir, second.jobDir], (dir) => {
     if (readJson(join(dir, 'state.json'))?.waitingFor?.lease === 'write-slot') waited.add(dir);
@@ -212,7 +213,7 @@ test('IT3 check Write serialization: two write tasks never run agy at once; the 
 test('IT3 check One driver per conversation: two follow-ups never run agy on one conversation', { skip: !POSIX }, async (t) => {
   const runtime = bRuntime(t, { fixture: '1.5.20/review-schema-sp07', mode: null, shorter: FAST });
   const followUp = { predecessorId: 'task-mabc0000-000001', conversationId: CONVERSATION, cwd: workspaceOf(runtime).root, agyVersion: '1.5.25' };
-  const launches = [0, 1].map(() => launchDirect(t, runtime, taskRequest(runtime, { profile: 'task-read-only', followUp }), { assets: TASK_ASSETS, extra: { FAKE_AGY_DELAY_MS: '200' } }));
+  const launches = [0, 1].map(() => launchDirect(t, runtime, taskRequest(runtime, { profile: 'task-read-only', followUp }), { assets: READ_ASSETS, extra: { FAKE_AGY_DELAY_MS: '200' } }));
   const waited = new Set();
   const sampler = sampleAgy(
     launches.map((entry) => entry.jobDir),

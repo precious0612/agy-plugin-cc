@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Holds the `review-read-only` permission profile: its fixed overlay rules, its expected facts and its request table, without effects. */
 
-// WHY: the overlay replaces each permission list that it names, so the user's own deny rules are appended to keep them.
-const FIXED = Object.freeze({
-  agentMode: '',
-  toolPermission: 'request-review',
-  allowNonWorkspaceAccess: false,
-  deny: Object.freeze(['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)']),
-});
-
-// WHY: a saved always-proceed or proceed-in-sandbox value can win over the overlay, and the deny rules still cover every effect.
+const BASE_DENY = Object.freeze(['mcp(*)', 'execute_url(*)', 'unsandboxed(*)']);
+const WEB = Object.freeze(['read_url(*)']);
+const EMPTY = Object.freeze([]);
 const SAVED_PERMISSION_MODES = Object.freeze(['always-proceed', 'proceed-in-sandbox']);
+
+const rules = (sandbox) => Object.freeze({
+  allow: WEB,
+  ask: EMPTY,
+  deny: Object.freeze(['write_file(*)', ...(sandbox ? [] : ['command(*)']), ...BASE_DENY]),
+});
+const DENIED = Object.freeze({ toolPermission: 'request-review', permissions: rules(false), saved: SAVED_PERMISSION_MODES, flags: EMPTY });
+const SANDBOXED = Object.freeze({ toolPermission: 'proceed-in-sandbox', permissions: rules(true), saved: EMPTY, flags: Object.freeze(['--sandbox']) });
+const policyOf = (options) => options?.commandMode === 'sandboxed' ? SANDBOXED : DENIED;
 
 // WHY: print mode raises no request that a client answers, so each row states what the plugin does with agy's own handling.
 const REQUEST_TABLE = Object.freeze({
@@ -36,31 +39,37 @@ const REQUEST_TABLE = Object.freeze({
 export const reviewProfile = Object.freeze({
   name: 'review-read-only',
   /**
-   * Builds the settings overlay of the profile from its fixed rules and the user's deny rules.
+   * Converts asks to denies because print mode cannot collect approval.
    *
-   * @param {import('./agy-profiles.mjs').UserLists} userLists - The user's permission lists of the same settings read.
-   * @returns {object} The overlay that `--settings` applies to the session only.
+   * @param {import('./agy-profiles.mjs').UserLists} userLists - The user's permission lists.
+   * @param {{commandMode?: string}} [options] - The selected mode.
+   * @returns {object} The session overlay.
    */
-  overlay: (userLists) => {
-    const { deny, ...settings } = FIXED;
-    return { ...settings, permissions: { deny: [...new Set([...deny, ...(userLists.deny ?? [])])] } };
+  overlay: ({ deny = [], ask = [] }, options) => {
+    const { toolPermission, permissions } = policyOf(options);
+    return Object.freeze({
+      agentMode: '',
+      toolPermission,
+      allowNonWorkspaceAccess: false,
+      permissions: Object.freeze({ ...permissions, deny: Object.freeze([...new Set([...permissions.deny, ...deny, ...ask])]) }),
+    });
   },
   /**
-   * Names the facts that the permissions probe and the init event must show for this profile.
+   * Names the expected init facts and global permissions for the review's command mode.
    *
-   * The init must report `request-review`, or a saved always-proceed or proceed-in-sandbox value,
-   * the output schema and no agent. The probe must report SUCCESS without a model turn or a
-   * conversation, and its global deny list must hold every deny rule of the overlay.
-   *
-   * @param {string} version - The agy version of the run.
-   * @returns {{profile: string, version: string, init: {permissionModes: readonly string[], savedPermissionModes: readonly string[], schema: boolean, agent: null}, probe: {status: string, numTurns: number, conversationId: string, deny: readonly string[]}}} The expectations of the profile.
+   * @param {string} version - The installation version.
+   * @param {{commandMode?: string}} [options] - The selected mode.
+   * @returns {object} The expected init and global permissions.
    */
-  expectations: (version) => ({
-    profile: 'review-read-only',
-    version,
-    init: { permissionModes: Object.freeze([FIXED.toolPermission]), savedPermissionModes: SAVED_PERMISSION_MODES, schema: true, agent: null },
-    probe: { status: 'SUCCESS', numTurns: 0, conversationId: '', deny: FIXED.deny },
-  }),
+  expectations: (version, options) => {
+    const { toolPermission, permissions, saved } = policyOf(options);
+    return Object.freeze({
+      profile: 'review-read-only',
+      version,
+      init: Object.freeze({ permissionModes: Object.freeze([toolPermission]), savedPermissionModes: saved, schema: true, agent: null }),
+      probe: Object.freeze({ status: 'SUCCESS', numTurns: 0, conversationId: '', ...permissions }),
+    });
+  },
   /**
    * Returns the print-mode request table of the profile: the answer to each backend request kind.
    *
@@ -73,5 +82,5 @@ export const reviewProfile = Object.freeze({
    * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The extra flags; reviews pin no mode flag.
    */
-  argv: (runSpec) => [],
+  argv: (runSpec) => [...policyOf(runSpec).flags],
 });

@@ -216,7 +216,7 @@ export const seedKindWith = (reader) => Object.freeze({
    * @param {string} template - The content of `handoff.txt`, which `prepare` names as the template.
    * @returns {string} The turn text.
    */
-  buildPrompt: (request, template) => template,
+  buildPrompt: (request, template, values, commandMode) => template,
   /**
    * Takes the drift record after the drain; drift never fails a seed.
    *

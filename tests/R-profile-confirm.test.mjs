@@ -3,16 +3,22 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { toProbeFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { confirm, confirmProbe } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
 import { expectations, overlay, requestTable } from '../plugins/agy/scripts/lib/agy-profiles.mjs';
+import { forAll } from './generators.mjs';
 
-const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'];
+const UNSANDBOXED = 'unsandboxed(*)';
+const FIXED = Object.freeze(['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', UNSANDBOXED]);
 const IDENTITY = { size: 10, mtimeMs: 1, dev: 2, ino: 3 };
 const CHECK = { profile: 'review-read-only', cwd: '/repo', schema: true };
 const runSpec = (overrides = {}) => ({ permissionProfile: 'review-read-only', cwd: '/repo', spawn: { agyPath: '/bin/agy', version: '1.5.25', identity: IDENTITY }, ...overrides });
 const init = (overrides = {}) => ({ kind: 'init', cwd: '/repo', permissionMode: 'request-review', model: 'm', agent: null, toolCount: 60, schemaAccepted: true, ...overrides });
-const probe = (overrides = {}) => ({ readable: true, rules: [], status: 'SUCCESS', numTurns: 0, conversationId: '', globalDeny: [...FIXED, 'read_file(/secret/*)'], expectedDeny: [...FIXED, 'read_file(/secret/*)'], exit: { code: 0, signal: null }, identity: IDENTITY, ...overrides });
+const probe = (overrides = {}) => ({ readable: true, status: 'SUCCESS', numTurns: 0, conversationId: '', globalAllow: ['read_url(*)'], globalAsk: [], globalDeny: [...FIXED, 'read_file(/secret/*)'], expectedDeny: [...FIXED, 'read_file(/secret/*)'], exit: { code: 0, signal: null }, identity: IDENTITY, ...overrides });
 const facts = (verdict) => verdict.problems.map((entry) => entry.fact);
+const parsePermissions = (...permissions) => toProbeFacts(JSON.stringify({
+  status: 'SUCCESS', num_turns: 0, command: { data: { permissions } },
+}));
 
 test('IT2 check Run arguments: the overlay pins default mode, request-review, no outside access and the five rules plus the user deny rules', () => {
   const settings = overlay('review-read-only', { deny: ['read_file(/secret/*)', 'command(*)'] });
@@ -20,13 +26,13 @@ test('IT2 check Run arguments: the overlay pins default mode, request-review, no
     agentMode: '',
     toolPermission: 'request-review',
     allowNonWorkspaceAccess: false,
-    permissions: { deny: [...FIXED, 'read_file(/secret/*)'] },
+    permissions: { allow: ['read_url(*)'], ask: [], deny: [...FIXED, 'read_file(/secret/*)'] },
   });
-  assert.equal(settings.permissions.allow, undefined);
+  assert.deepEqual(settings.permissions.allow, ['read_url(*)']);
   assert.equal(requestTable('review-read-only').answers, false);
   assert.ok(requestTable('review-read-only').rows.some((row) => row.request === 'wait_for_input' && row.handling === 'incomplete_run'));
   const expected = expectations('review-read-only', '1.5.25');
-  assert.deepEqual(expected.probe, { status: 'SUCCESS', numTurns: 0, conversationId: '', deny: FIXED });
+  assert.deepEqual(expected.probe, { status: 'SUCCESS', numTurns: 0, conversationId: '', allow: ['read_url(*)'], ask: [], deny: FIXED });
   assert.deepEqual(expected.init.savedPermissionModes, ['always-proceed', 'proceed-in-sandbox']);
 });
 
@@ -56,10 +62,78 @@ test('the probe check fails closed on unreadable output, a missed bound, a model
   assert.deepEqual(confirmProbe(CHECK, probe({ missedBound: true }), runSpec()).problems[0].found, 'no probe result within the bound');
   assert.deepEqual(facts(confirmProbe(CHECK, probe({ numTurns: 1, conversationId: 'c-1' }), runSpec())), ['probe.num_turns', 'probe.conversation_id']);
   assert.deepEqual(facts(confirmProbe(CHECK, probe({ globalDeny: FIXED }), runSpec())), ['probe.global_deny'], 'the user deny rule must reach the global list');
+  const globalDenyWithoutUnsandboxed = probe().globalDeny.filter((rule) => rule !== UNSANDBOXED);
+  assert.equal(confirmProbe(CHECK, probe({ globalDeny: globalDenyWithoutUnsandboxed }), runSpec()).ok, true);
   for (const rule of FIXED) {
-    const verdict = confirmProbe(CHECK, probe({ globalDeny: [...FIXED.filter((fixed) => fixed !== rule), 'read_file(/secret/*)'] }), runSpec());
+    const globalDeny = [...FIXED.filter((fixed) => fixed !== rule), 'read_file(/secret/*)', 'unsandboxed(other-target)'];
+    const verdict = confirmProbe(CHECK, probe({ globalDeny }), runSpec());
     assert.deepEqual(verdict.problems, [{ fact: 'probe.global_deny', expected: [rule], found: 'rules missing from the global deny list' }], `the fixed rule ${rule} must reach the global list`);
   }
   assert.deepEqual(facts(confirmProbe(CHECK, probe({ status: 'ERROR' }), runSpec())), ['probe.status']);
   assert.throws(() => confirm({ profile: 'no-such-profile' }, null, init(), runSpec()), /not available/);
+});
+
+test('personal-account answers require write_file(*) and require the unsandboxed deny when a shared allow reports it', () => {
+  const sandboxedDeny = Object.freeze(['write_file(*)', 'mcp(*)', 'execute_url(*)']);
+  const reviewAllow = Object.freeze(['read_url(*)']);
+  const samples = [
+    [{ profile: CHECK.profile, commandMode: 'sandboxed' }, { allow: reviewAllow, deny: sandboxedDeny }],
+    [{ profile: CHECK.profile, commandMode: 'denied' }, { allow: reviewAllow, deny: [...sandboxedDeny, 'command(*)'] }],
+    [{ profile: 'transfer-seed' }, { deny: [...sandboxedDeny, 'command(*)', 'read_file(*)', 'read_url(*)'] }],
+  ];
+  const shared = Object.freeze({ scope: 'shared', allow: Object.freeze([UNSANDBOXED]) });
+  for (const [check, permissions] of samples) {
+    const label = check.commandMode ?? check.profile;
+    const global = Object.freeze({ scope: 'global', ...permissions });
+    assert.equal(confirmProbe(check, parsePermissions(global), runSpec()).ok, true, label);
+    const deny = permissions.deny.filter((rule) => rule !== 'write_file(*)');
+    const verdict = confirmProbe(check, parsePermissions({ ...global, deny }), runSpec());
+    assert.equal(verdict.ok, false, label);
+    assert.deepEqual(verdict.problems.map(({ fact, expected }) => [fact, expected]), [['probe.global_deny', ['write_file(*)']]], label);
+
+    const withSharedAllow = confirmProbe(check, parsePermissions(global, shared), runSpec());
+    assert.equal(withSharedAllow.ok, false, label);
+    assert.deepEqual(withSharedAllow.problems.map(({ fact, expected }) => [fact, expected]), [['probe.global_deny', [UNSANDBOXED]]], label);
+  }
+});
+
+test('property: every report requires all ordinary global denies and all unsandboxed global denies if the action appears anywhere', () => {
+  const profiles = Object.freeze([
+    Object.freeze({ profile: CHECK.profile, commandMode: 'sandboxed' }),
+    Object.freeze({ profile: CHECK.profile, commandMode: 'denied' }),
+    Object.freeze({ profile: 'transfer-seed' }),
+  ]);
+  const actions = Object.freeze(['unsandboxed', 'read_file', 'command', 'mcp']);
+  const isUnsandboxed = (rule) => rule.startsWith('unsandboxed(');
+  forAll(600, 4401, (random, index) => {
+    const check = profiles[index % profiles.length];
+    const randomRules = () => Object.freeze(Array.from({ length: Math.floor(random() * 7) }, () => {
+      const action = actions[Math.floor(random() * actions.length)];
+      return `${action}(target-${Math.floor(random() * 10)})`;
+    }));
+    const { allow, ask, deny } = overlay(check.profile, { deny: randomRules(), ask: randomRules() }, check).permissions;
+    const keep = random();
+    // WHY: Keeping all ordinary denies in some cases lets the other lists decide the verdict.
+    const keepOrdinary = random() < 0.5 ? 1 : keep;
+    const reported = Object.freeze(deny.filter((rule) => random() < (isUnsandboxed(rule) ? keep : keepOrdinary)));
+    const global = Object.freeze({ scope: 'global', deny: reported, allow: allow ?? randomRules(), ask: ask ?? randomRules() });
+    const shared = Object.freeze({ scope: 'shared', deny: randomRules(), allow: randomRules(), ask: randomRules() });
+    const reportedLists = [global.deny, global.allow, global.ask, shared.deny, shared.allow, shared.ask];
+    const supportsUnsandboxed = reportedLists.some((rules) => rules.some(isUnsandboxed));
+    const countUnsandboxed = (rules) => rules.filter(isUnsandboxed).length;
+    const reportedUnsandboxed = countUnsandboxed(reported);
+    const expectedUnsandboxed = countUnsandboxed(deny);
+    const missesOrdinary = reported.length - reportedUnsandboxed < deny.length - expectedUnsandboxed;
+    const fails = missesOrdinary || (supportsUnsandboxed && reportedUnsandboxed < expectedUnsandboxed);
+    const verdict = confirmProbe(check, Object.freeze({ ...parsePermissions(global, shared), expectedDeny: deny }), runSpec());
+    assert.equal(verdict.ok, !fails, JSON.stringify({ check, deny, global, shared, problems: verdict.problems }));
+  });
+});
+
+test('only seed denies must be included when the overlay omits allow and ask', () => {
+  const seed = { profile: 'transfer-seed' };
+  const deny = overlay(seed.profile, { deny: [] }).permissions.deny;
+  const facts = { ...probe(), expectedDeny: deny, globalDeny: [...deny, 'extra'], globalAsk: ['ask'], globalAllow: ['allow'] };
+  assert.equal(confirmProbe(seed, facts, {}).ok, true);
+  assert.equal(confirmProbe(seed, { ...facts, globalDeny: deny.slice(1) }, {}).ok, false);
 });

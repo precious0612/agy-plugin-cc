@@ -14,6 +14,9 @@ import {
   ruleFiles,
   signaturesFor,
 } from '../plugins/agy/scripts/lib/agy-conflicts.mjs';
+import { mergeDenials } from '../plugins/agy/scripts/lib/agy-events.mjs';
+import { confirm } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
+import { attributeRun } from '../plugins/agy/scripts/lib/preflight.mjs';
 import { forAll, randomString } from './generators.mjs';
 
 const SETTINGS_LABEL = '~/.gemini/antigravity-cli/settings.json';
@@ -118,8 +121,8 @@ test('K3 task: an unparsable or above-cap CLI settings file refuses read-only an
   for (const profile of PROFILES) assert.deepEqual(ids(preflight(record({ settings: { readable: false, toolPermission: null } }), profile)), ['K3'], profile);
 });
 
-const stoppedAtInit = (savedPermission) =>
-  runFacts({ promptSent: false, pluginStop: { phase: 'before_prompt', reason: 'init_check', signal: 'SIGINT', at: 'x' }, confirmation: { ok: false, problems: [], savedPermission } });
+const stoppedAtInit = (savedPermission, problems = [{ fact: 'init.permission_mode' }]) =>
+  runFacts({ promptSent: false, pluginStop: { phase: 'before_prompt', reason: 'init_check', signal: 'SIGINT', at: 'x' }, confirmation: { ok: false, problems, savedPermission } });
 
 test('K4 review: init reports strict; failed inherited_config_conflict naming toolPermission', () => {
   const [exact] = attribute(stoppedAtInit('strict'), record({ settings: { toolPermission: 'strict' } }), { profile: 'review-read-only' });
@@ -128,17 +131,35 @@ test('K4 review: init reports strict; failed inherited_config_conflict naming to
   assert.deepEqual([outside.scope, outside.fileLabel, outside.confidence], ['outside the inheritance record', null, 'candidate']);
 });
 
-test('K4 task: init reports strict, always-proceed or proceed-in-sandbox; failed at rule 3', () => {
-  for (const value of ['strict', 'always-proceed', 'proceed-in-sandbox']) {
+test('K4 write task: init reports strict or always-proceed; failed at rule 3', () => {
+  for (const value of ['strict', 'always-proceed']) {
     const facts = attribute(stoppedAtInit(value), record({ settings: { toolPermission: value } }), { profile: 'task-write' });
     assert.deepEqual(facts.map((fact) => [fact.id, fact.value, fact.confidence]), [['K4', value, 'exact']]);
   }
-  assert.deepEqual(attribute(stoppedAtInit(null), record(), { profile: 'task-write' }), [], 'another init mismatch is no K4');
+  assert.deepEqual(attribute(stoppedAtInit('proceed-in-sandbox'), record(), { profile: 'task-write' }), []);
+  assert.deepEqual(attribute(stoppedAtInit('proceed-in-sandbox'), record(), { profile: 'task-read-only' }), []);
+  assert.deepEqual(attribute(stoppedAtInit(null, [{ fact: 'init.agent' }]), record(), { profile: 'task-write' }), [], 'another init mismatch is no K4');
   const sent = runFacts({ confirmation: { ok: true, problems: [], savedPermission: 'always-proceed' } });
   assert.deepEqual(attribute(sent, record(), { profile: 'review-read-only' }), [], 'a sent prompt is no K4');
   const bound = { ...stoppedAtInit('strict'), pluginStop: { phase: 'before_prompt', reason: 'startup_bound', signal: 'SIGINT', at: 'x' } };
   assert.deepEqual(attribute(bound, record(), { profile: 'task-write' }), [], 'a stop at the startup bound is no K4');
 });
+
+for (const profile of ['review-read-only', 'task-read-only']) {
+  test(`K4 stays silent for ${profile} in denied mode when only the binary identity fails`, () => {
+    for (const permissionMode of ['always-proceed', 'proceed-in-sandbox']) {
+      const commandMode = 'denied';
+      const confirmation = confirm(
+        { profile, commandMode }, null, { permissionMode, schemaAccepted: profile === 'review-read-only' },
+        { spawn: { version: 'unknown' } },
+      );
+      assert.equal(confirmation.savedPermission, permissionMode);
+      assert.deepEqual(confirmation.problems.map(({ fact }) => fact), ['identity']);
+      const run = { ...stoppedAtInit(permissionMode), confirmation };
+      assert.deepEqual(attribute(run, record({ settings: { toolPermission: permissionMode } }), { profile }, { commandMode }), []);
+    }
+  });
+}
 
 const unknownModelRun = (overrides = {}) =>
   runFacts({ exit: { code: 1, signal: null, spawnError: null }, resultStatus: 'error', response: '', conversationId: '', stderrTail: UNKNOWN_MODEL, promptSent: false, ...overrides });
@@ -211,13 +232,13 @@ test('K8 review: approval denial of a read inside the repository root ends at ru
   });
   const context = { root: ROOT, toolSteps: facts.toolSteps };
   const [fact] = attribute(facts, record({ settings: { permissions: { allow: listSummary(), ask: listSummary({ read_file: 1 }, ['read_file']), deny: listSummary() } } }), { profile: 'review-read-only' }, context);
-  assert.deepEqual([fact.id, fact.part, fact.scope, fact.confidence, fact.value, fact.detection], ['K8', 'permissions.ask', 'user', 'exact', 'read_file', 'denial']);
+  assert.deepEqual([fact.id, fact.part, fact.scope, fact.confidence, fact.value, fact.detection], ['K8', 'permissions.ask', 'outside the inheritance record', 'candidate', 'read_file', 'denial']);
   const candidate = attribute(facts, record({ settings: { permissions: { allow: listSummary(), ask: listSummary({ read_file: 1 }), deny: listSummary() } } }), { profile: 'review-read-only' }, context)[0];
-  assert.deepEqual([candidate.scope, candidate.confidence], ['user', 'candidate']);
+  assert.deepEqual([candidate.scope, candidate.confidence], ['outside the inheritance record', 'candidate']);
   const outside = attribute(facts, record(), { profile: 'review-read-only' }, context)[0];
   assert.deepEqual([outside.scope, outside.fileLabel, outside.confidence], ['outside the inheritance record', null, 'candidate']);
   const sources = denialSources(facts.denials, record(), 'review-read-only', context);
-  assert.deepEqual(sources.map((source) => source.label), ['inherited conflict', 'inherited conflict'], 'the notice takes the label of its step');
+  assert.deepEqual(sources.map((source) => source.label), ['inherited conflict', 'approval needed'], 'the targetless read has no evidence of a workspace path');
   const contextRead = runFacts({ denials: [approvalDenial('read_file', 1)], toolSteps: [{ stepIndex: 1, path: '/tmp/ctx/diff.patch' }] });
   assert.equal(denialSources(contextRead.denials, record(), 'review-read-only', { root: ROOT, contextDir: '/tmp/ctx', toolSteps: contextRead.toolSteps })[0].label, 'inherited conflict');
   const escaped = denialSources(contextRead.denials, record(), 'review-read-only', { root: ROOT, toolSteps: [{ stepIndex: 1, path: `${ROOT}/../other/a` }] });
@@ -228,8 +249,8 @@ test('K8 task: approval denial of a workspace write under task-write ends at tas
   const write = runFacts({ denials: [approvalDenial('write_file', 3)], toolSteps: [{ stepIndex: 3, path: 'src/new.js' }] });
   const context = { root: ROOT, toolSteps: write.toolSteps };
   assert.deepEqual(ids(attribute(write, record(), { profile: 'task-write' }, context)), ['K8']);
-  assert.equal(denialSources(write.denials, record(), 'task-read-only', context)[0].label, 'approval needed', 'the read-only profile allows no write');
-  assert.equal(denialSources(write.denials, record(), 'transfer-seed', context)[0].label, 'approval needed', 'the seed allows no action');
+  assert.equal(denialSources(write.denials, record(), 'task-read-only', context)[0].label, 'profile', 'the read-only profile has a fixed write deny');
+  assert.equal(denialSources(write.denials, record(), 'transfer-seed', context)[0].label, 'profile', 'the seed has a fixed write deny');
   const outside = runFacts({ denials: [approvalDenial('write_file', 3)], toolSteps: [{ stepIndex: 3, path: '/elsewhere/x' }] });
   assert.deepEqual(attribute(outside, record(), { profile: 'task-write' }, { root: ROOT, toolSteps: outside.toolSteps }), [], 'an outside write needs an approval');
 });
@@ -271,30 +292,86 @@ test('K11 review: a user deny rule denial keeps soft_denied, degraded, source us
   assert.deepEqual(attribute(runFacts({ denials: [denial] }), withRule, { profile: 'review-read-only' }, { root: ROOT }), [], 'K11 is no conflict');
 });
 
-test('IT4 check Denial sources: six fixtures cover the six source labels', () => {
-  const withReadDeny = record({ settings: { permissions: { allow: listSummary(), ask: listSummary(), deny: listSummary({ read_file: 1 }) } } });
+test('IT4 check Denial sources: seven fixtures cover the seven source labels', () => {
+  const saved = record({ settings: { permissions: { ask: listSummary({ read_url: 1 }), deny: listSummary({ read_file: 1 }) } } });
+  const context = {
+    root: ROOT, commandMode: 'sandboxed',
+    toolSteps: [{ stepIndex: 5, path: `${ROOT}/c` }],
+  };
   const denials = [
-    { source: 'step', kind: 'deny_rule', stepIndex: 1, tool: 'write_file', text: `Permission denied for write_file(${ROOT}/a). Matches user-configured deny rule.` },
-    { source: 'step', kind: 'deny_rule', stepIndex: 2, tool: 'read_file', text: `Permission denied for read_file(${ROOT}/b). Matches user-configured deny rule.` },
-    { source: 'step', kind: 'deny_rule', stepIndex: 3, tool: 'run_command', text: 'Permission denied for unsandboxed(make). Matches user-configured deny rule.' },
-    { source: 'notice', kind: 'approval_unavailable', text: 'command(git push) needs an approval that headless mode cannot get; add command(git push) to permissions.allow' },
+    { source: 'step', kind: 'deny_rule', action: 'unsandboxed', text: '' },
+    { source: 'step', kind: 'deny_rule', action: 'read_file', text: '' },
+    { source: 'step', kind: 'deny_rule', action: 'read_url', text: '' },
+    { source: 'step', kind: 'deny_rule', action: 'custom', text: '' },
+    { source: 'notice', kind: 'approval_unavailable', action: 'command', text: 'Allow command(make check).' },
     approvalDenial('read_file', 5),
-    { source: 'request', kind: 'request_rejected', stepIndex: 6, tool: 'command', text: 'rejected command', continued: true },
+    { source: 'request', kind: 'request_rejected', tool: 'unsandboxed', text: '', continued: true },
   ];
-  const context = { root: ROOT, toolSteps: [{ stepIndex: 5, path: `${ROOT}/c` }] };
-  const sources = denialSources(denials, withReadDeny, 'review-read-only', context);
-  assert.deepEqual(sources.map((source) => source.label), ['profile', 'user deny rule', 'other scope', 'approval needed', 'inherited conflict', 'answer table']);
-  assert.equal(sources[3].allowRule, 'command(git push)');
-  assert.equal(sources[4].conflict.id, 'K8');
-  assert.deepEqual(sources.map((source) => source.denial), [0, 1, 2, 3, 4, 5]);
+  const sources = denialSources(denials, saved, 'review-read-only', context);
+  assert.deepEqual(sources.map((source) => source.label), ['profile', 'user deny rule', 'user ask rule', 'other scope', 'approval needed', 'inherited conflict', 'answer table']);
+  assert.equal(sources[4].allowRule, null);
+  assert.equal(denialSources([denials[4]], saved, 'task-read-only', context)[0].allowRule, null);
+  assert.equal(denialSources([denials[4]], saved, 'task-write', context)[0].allowRule, 'command(make check)');
+  assert.equal(sources[5].conflict.id, 'K8');
+  assert.deepEqual(sources.map((source) => source.denial), denials.map((_, index) => index));
   assert.deepEqual(new Set(sources.map((source) => source.label)), new Set(SOURCE_LABELS));
-  assert.equal(denialSources([denials[0]], record(), 'task-write', context)[0].label, 'other scope', 'task-write holds no fixed deny rule');
-  assert.equal(denialSources([denials[0]], record(), 'transfer-seed', context)[0].label, 'profile', 'the seed overlay denies writes');
+  assert.equal(denialSources([denials[0]], record(), 'task-write', context)[0].label, 'other scope');
+  assert.equal(denialSources([denials[0]], record(), 'transfer-seed', context)[0].label, 'profile');
+  assert.equal(denialSources([denials[4]], record(), 'task-read-only', { ...context, commandMode: 'denied' })[0].label, 'profile');
+});
+
+test('only the following stderr notice supplies the allow rule for a write task command refusal', () => {
+  const command = 'printf %s "unsandboxed(*)"';
+  const noticeRule = 'command(printf example)';
+  const denials = [
+    { source: 'step', kind: 'approval_unavailable', action: 'command', stepIndex: 1, target: command,
+      text: `permission check failed for command ${JSON.stringify(command)}: user denied permission to run command:\n${command}` },
+    { source: 'notice', kind: 'approval_unavailable', action: 'command', text: `Add an allow rule (e.g. ${noticeRule}).` },
+  ];
+  const sources = denialSources(denials, record(), 'task-write');
+  const merged = mergeDenials(denials.map((denial, index) => ({ ...denial, allowRule: sources[index].allowRule })), []);
+  assert.deepEqual([sources[0].allowRule, merged.map((denial) => denial.allowRule)], [null, [noticeRule]]);
+});
+
+test('attribution uses saved permission counts and profile-specific approval rules', () => {
+  const saved = record({ settings: { permissions: { ask: listSummary({ read_file: 1 }, ['read_file']), deny: listSummary({ read_url: 1 }) } } });
+  const readOnly = 'task-read-only';
+  const classify = (action, kind, profile = readOnly, target = null, text = '', inherited = saved) =>
+    denialSources([{ source: 'step', action, kind, text, target }], inherited, profile, { root: ROOT })[0];
+  const approval = 'approval_unavailable';
+  for (const target of [null, 'https://example.invalid/']) {
+    const { label, conflict } = classify('read_url', approval, readOnly, target);
+    assert.equal(label, 'inherited conflict');
+    assert.deepEqual([conflict.scope, conflict.fileLabel, conflict.confidence], ['outside the inheritance record', null, 'candidate']);
+  }
+  assert.equal(classify(null, approval).label, 'approval needed');
+  assert.equal(classify('custom', approval, readOnly, null, 'Try custom(tool:search_web)').allowRule, null);
+  assert.equal(classify('custom', approval).label, 'approval needed');
+  assert.equal(classify('read_file', 'deny_rule').label, 'user ask rule');
+  assert.equal(classify('read_url', 'deny_rule', 'task-write').label, 'user deny rule');
+  const both = record({ settings: { permissions: { ask: listSummary({ read_url: 1 }), deny: listSummary({ read_url: 1 }) } } });
+  assert.equal(classify('read_url', 'deny_rule', readOnly, null, '', both).label, 'other scope');
+  assert.equal(classify('read_url', 'deny_rule', readOnly, null, '', record()).label, 'other scope');
+  assert.equal(classify('read_file', approval, readOnly, `${ROOT}/a`).label, 'inherited conflict');
+  const writeConflict = classify('read_file', approval, 'task-write', null, `read_file(${ROOT}/a)`).conflict;
+  assert.deepEqual([writeConflict.scope, writeConflict.fileLabel, writeConflict.confidence], ['user', SETTINGS_LABEL, 'exact']);
+  assert.equal(classify('read_url', approval, 'task-write').label, 'approval needed');
+  assert.equal(classify('read_file', 'request_rejected', readOnly, null, `read_file(${ROOT}/a)`).conflict.scope, 'user');
+});
+
+test('attributeRun passes the read-only command mode to denial attribution', () => {
+  const facts = runFacts({ denials: [{ source: 'notice', kind: 'approval_unavailable', action: 'command', text: '' }] });
+  const request = { profile: 'task-read-only', cwd: ROOT };
+  for (const [commandMode, label] of [['denied', 'profile'], ['sandboxed', 'approval needed']]) {
+    const { denialSources: sources } = attributeRun(facts, { record: record(), commandMode }, request);
+    assert.deepEqual(sources.map((source) => source.label), [label], commandMode);
+  }
 });
 
 test('denial sources label every generated denial once, and only an inherited conflict carries a fact', () => {
   const kinds = ['deny_rule', 'approval_unavailable', 'request_rejected', 'other'];
   const tools = ['read_file', 'write_file', 'run_command', 'command', undefined];
+  const actions = ['read_file', 'write_file', 'read_url', 'command', 'unsandboxed'];
   forAll(400, 53, (random) => {
     const pick = (items) => items[Math.floor(random() * items.length)];
     const denials = Array.from({ length: Math.floor(random() * 6) }, (_, index) => ({
@@ -303,10 +380,28 @@ test('denial sources label every generated denial once, and only an inherited co
       stepIndex: random() < 0.7 ? index : undefined,
       tool: pick(tools),
       text: randomString(random, 'abc read_file()/.* ', 40),
+      target: `${ROOT}/denial-${index}-${randomString(random, '0123456789abcdef', 18)}`,
     }));
-    const toolSteps = denials.map((_, index) => ({ stepIndex: index, path: random() < 0.5 ? `${ROOT}/x${index}` : `/other/${index}` }));
+    const toolSteps = denials.map((_, index) => ({
+      stepIndex: index,
+      path: `${pick([ROOT, '/other'])}/step-${index}-${randomString(random, '0123456789abcdef', 18)}`,
+    }));
     const profile = pick(PROFILES);
-    const sources = denialSources(denials, record(), profile, { root: ROOT, toolSteps });
+    const permissions = Object.fromEntries(['ask', 'deny'].map((list) => {
+      const counts = {};
+      const count = Math.floor(random() * 8);
+      for (let index = 0; index < count; index += 1) {
+        const action = pick(actions);
+        counts[action] = (counts[action] ?? 0) + 1;
+      }
+      return [list, listSummary(counts)];
+    }));
+    const saved = record({ settings: { permissions } });
+    const sources = denialSources(denials, saved, profile, { root: ROOT, toolSteps, commandMode: pick(['sandboxed', 'denied', null]) });
+    const serialized = JSON.stringify(sources);
+    for (const target of [...denials.map(({ target }) => target), ...toolSteps.map(({ path }) => path)]) {
+      assert.ok(!serialized.includes(target));
+    }
     assert.equal(sources.length, denials.length);
     for (const source of sources) {
       assert.ok(SOURCE_LABELS.includes(source.label));

@@ -4,12 +4,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { catalogueVersion, entries, readmeSection, text, version } from '../plugins/agy/scripts/lib/disclosure.mjs';
+import { acceptedVersions, catalogueVersion, entries, readmeSection, text, version } from '../plugins/agy/scripts/lib/disclosure.mjs';
 import { PLUGIN_ROOT, REPO_ROOT, makeTempDir } from './helpers.mjs';
 
 const hash16 = (value) => createHash('sha256').update(value).digest('hex').slice(0, 16);
@@ -51,7 +51,7 @@ test('every egress row names its consent point inside its row text', () => {
 test('the rescue and setup egress rows disclose starts by the user or by Claude', () => {
   for (const [id, consentPoint] of [
     ['egress.rescue', '`/agy:rescue` or the `agy:agy-rescue` subagent, started by you or by Claude without a typed command, under your Claude Code permission rules'],
-    ['egress.gate', '`/agy:setup --enable-review-gate` in that repository, run by you or by Claude, bound to the version of the gate disclosure'],
+    ['egress.gate', '`/agy:setup --enable-review-gate` in that repository, run by you or by Claude, bound to a version of the gate disclosure that this plugin accepts'],
     ['egress.setup-probes', '`/agy:setup`, run by you or by Claude'],
     ['egress.cleanup', '`/agy:setup --enable-conversation-cleanup`, run by you or by Claude, for every repository'],
   ]) {
@@ -60,13 +60,22 @@ test('the rescue and setup egress rows disclose starts by the user or by Claude'
 });
 
 test('the review gate disclosure retains the version stored in existing consents', () => {
-  assert.equal(version('gate'), '7f366cc179ae56e4');
+  assert.deepEqual(acceptedVersions('gate'), ['0cafb5731c222471', '7f366cc179ae56e4']);
+  assert.equal(new Set(acceptedVersions('gate')).size, 2);
+  for (const entry of entries()) {
+    const accepted = acceptedVersions(entry.id);
+    assert.ok(Object.isFrozen(accepted), entry.id);
+    if (entry.id !== 'gate') assert.deepEqual(accepted, [entry.version], entry.id);
+  }
+  assert.throws(() => acceptedVersions('no-such-text'), /no text/);
 });
 
 test('text fills the parameters, ends with a line break and refuses a missing value', () => {
   const gate = text('gate', { WORKSPACE_ROOT: '/repo', POLICY: 'block' });
   assert.ok(gate.startsWith('Review gate on for /repo. Failure policy: block.\n'));
   assert.ok(gate.endsWith('\n'));
+  assert.equal(gate.split('\n')[3], "Each review sends the edits unmasked, a masked copy of Claude's last message and the files that agy reads to Google. It can also search the web, read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that read files outside the repository and environment values and can write temporary and cache folders; searches, page requests and command network can carry your edits, Claude's last message or what agy reads to other services and sites, and a shared agy command grant can let a command run outside the sandbox and change any file.");
+  assert.equal(gate.split('\n')[5], 'Each review costs one or two permissions probes and one agy turn, and Claude waits up to 12 minutes at Stop.');
   assert.deepEqual(entries().find((entry) => entry.id === 'gate').params, ['WORKSPACE_ROOT', 'POLICY']);
   assert.throws(() => text('gate', { POLICY: 'block' }), /WORKSPACE_ROOT/);
   assert.throws(() => text('no-such-text'), /no text/);
@@ -76,17 +85,35 @@ test('text fills the parameters, ends with a line break and refuses a missing va
 test('the transfer disclosure names the hook risk, the unmapped-tool residual and the policy-gate residual', () => {
   const transfer = text('transfer');
   assert.match(transfer, /Repository hooks and MCP server commands run with your rights/);
-  assert.match(transfer, /unmapped tool fails the seed only after it ran/);
+  assert.equal(transfer.split('\n')[3], 'The seed profile denies every permission action that agy documents. A step outside them, such as a web search, fails the seed only after it ran.');
   assert.match(transfer, /policy gate, not a security boundary/);
   assert.equal(transfer.trimEnd().split('\n').length, 7);
 });
 
-test('the first-run notice has the eight lines of the design', () => {
+test('the egress rows and disclosures name web searches and their permission limits', () => {
+  for (const id of ['egress.review', 'egress.rescue']) {
+    assert.match(text(id), /web searches and their results/, id);
+  }
+  assert.match(text('egress.gate'), /\| As for a review\. \|/);
+  for (const id of ['transfer', 'egress.seed', 'readme.seed-profile']) {
+    assert.match(text(id), /such as a web search/, id);
+  }
+  const webReads = text('readme.web-reads');
+  assert.match(webReads, /agy documents no permission rule for searches/);
+  assert.match(webReads, /read public web pages under the plugin rule `read_url\(\*\)`/);
+});
+
+test('the first-run notice has eight lines and discloses job permissions', () => {
   const lines = text('first-run').trimEnd().split('\n');
   assert.equal(lines.length, 8);
-  assert.equal(lines[1], 'Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs.');
+  assert.equal(lines[0], 'agy plugin: every job sends code and text to the Google Antigravity service.');
+  assert.equal(lines[1], 'Reviews send the diff and the files that agy reads. A rescue, which Claude can also start on its own, sends the task and what agy reads and runs; a write rescue edits your files, runs commands without asking each time, and can write the temporary and cache folders and, where your agy rules allow, other paths. Commands can read files outside the repository and environment values. Every review, gate run and rescue can search the web. Reviews, gate runs and read-only rescues can also read web pages and, on macOS with agy 1.5.32 or later, run sandboxed commands that can write temporary and cache folders; searches, page requests and command network can carry what a job sends or reads to other services and sites, and a shared agy command grant can let a command run outside the sandbox and change any file.');
   assert.equal(lines[2], "Claude can also run /agy:setup. Its review gate is off until setup turns it on for one repository; then it sends Claude's edits and a masked copy of Claude's last message. Conversation cleanup, the update hold and the parallel limit apply to every repository.");
+  assert.equal(lines[3], 'Transfer sends a masked copy of this Claude session after you read the preview and confirm.');
+  assert.equal(lines[4], 'Runs load your Antigravity configuration and every customization of the repository. Repository hooks run with your rights.');
+  assert.equal(lines[5], 'Google stores these as Antigravity Interactions under its terms, which state no retention period.');
   assert.equal(lines[6], 'agy keeps each conversation on this machine. /agy:setup --enable-conversation-cleanup applies to every repository and removes each review and gate conversation when its job ends.');
+  assert.equal(lines[7], 'The plugin sends no telemetry of its own. The README section "What leaves your machine" lists every disclosure.');
 });
 
 test('the README items name the accepted residuals that the architect decided', () => {
@@ -113,19 +140,22 @@ test('the README section renders the egress table, every item and the catalogue 
     assert.ok(section.includes(`\n- ${entry.template}\n`), entry.id);
   }
   assert.ok(section.includes(catalogueVersion()));
+  assert.ok(text('egress.probe').startsWith('| permissions probes of each review, gate and seed job, and of a read-only rescue whose commands are on before the probe |'));
+  assert.ok(text('readme.billing').endsWith('Each gate run costs one or two permissions probes and one agy turn.\n'));
 });
 
-test('the README holds the section exactly as the catalogue renders it', (t) => {
-  const readmePath = join(REPO_ROOT, 'README.md');
-  const readme = existsSync(readmePath) ? readFileSync(readmePath, 'utf8') : '';
-  if (!readme.includes('## What leaves your machine')) {
-    t.todo('the README owner pastes readmeSection() into README.md [blocked: the README section lands in S6]');
-    return;
-  }
-  assert.ok(readme.includes(readmeSection()));
+test('the read-only commands disclosure covers overlapping or unresolved writable folders', () => {
+  assert.ok(text('readme.read-only-commands').includes('unless the workspace lies in or contains a temporary or cache folder, the plugin cannot resolve such a folder,'));
 });
 
-test('Disclosure: ten concurrent first launches take the first-run marker once, so one launch prints the first-run notice', async (t) => {
+test('the README ends with the section exactly as the catalogue renders it', () => {
+  const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8');
+  const start = readme.indexOf('\n## What leaves your machine\n');
+  assert.ok(start >= 0);
+  assert.equal(readme.slice(start + 1), readmeSection());
+});
+
+test('ten concurrent marker claims return the first-run notice exactly once', async (t) => {
   const root = join(makeTempDir(t), 'state');
   mkdirSync(root, { recursive: true });
   const script = `import { takeFirstRunNotice } from ${JSON.stringify(pathToFileURL(join(PLUGIN_ROOT, 'scripts', 'lib', 'launch.mjs')).href)}; process.stdout.write(takeFirstRunNotice(process.argv[1]) ? 'notice' : 'none');`;

@@ -376,6 +376,7 @@ export const renderJobStatus = (view, nonce) => {
     ...(view.expiresAt ? [`Expires: ${view.expiresAt}`] : []),
     ...factLines(view),
     `Placement: ${view.detail.placement ?? 'not recorded'}`,
+    ...(view.detail.commandMode ? [`Commands: ${view.detail.commandMode}`] : []),
     view.terminal
       ? `Billing route: ${view.detail.billingRoute ?? 'not recorded'}. Tokens: ${tokensText(view.detail)}.`
       : `Tokens so far: ${view.facts?.usageSoFar ?? 'not reported yet'}.`,

@@ -4,14 +4,14 @@
 import { readPromptTemplate } from '../assets.mjs';
 import { detect } from '../context.mjs';
 import { checkReference } from '../job-control.mjs';
-import { CONTINUE_PROMPT_ASSET } from '../kind-task.mjs';
-import { launch } from '../launch.mjs';
+import { CONTINUE_PROMPT_ASSET, TASK_PROMPT_ASSETS } from '../kind-task.mjs';
+import { launch, takeFirstRunNotice } from '../launch.mjs';
 import { renderLaunch } from '../render-task.mjs';
 import { consumeTicket, readTicket } from '../state-tickets.mjs';
 import { checkTicket } from '../task-request.mjs';
 import { workspaceKey } from '../workspace.mjs';
 import { gateLaunch } from '../launch-gate.mjs';
-import { COMMON_VALUES, COMPANION_ENTRY, fail, report, sessionOf } from './cli-contract.mjs';
+import { COMMON_VALUES, COMPANION_ENTRY, fail, reportLaunch, sessionOf } from './cli-contract.mjs';
 import { CANDIDATE_PORTS, lineageOf } from './task-resume-candidate.mjs';
 
 /**
@@ -22,12 +22,13 @@ import { CANDIDATE_PORTS, lineageOf } from './task-resume-candidate.mjs';
  *   gate: typeof import('../launch-gate.mjs').gateLaunch,
  *   checkReference: (reference: string) => import('./cli-contract.mjs').CommandError | null,
  *   launch: (request: import('../launch.mjs').LaunchRequest, ticket: import('../state-tickets.mjs').Ticket) => import('../launch.mjs').LaunchResult,
+ *   takeFirstRunNotice: typeof import('../launch.mjs').takeFirstRunNotice,
  *   readPromptTemplate: (name: string) => string
  * }} TaskPorts
  */
 
 /** The ports of `task` in a real call. */
-export const TASK_PORTS = Object.freeze({ ...CANDIDATE_PORTS, detect, gate: gateLaunch, checkReference, launch, readPromptTemplate });
+export const TASK_PORTS = Object.freeze({ ...CANDIDATE_PORTS, detect, gate: gateLaunch, checkReference, launch, takeFirstRunNotice, readPromptTemplate });
 
 /** The argv grammar of `task`: the ticket and the plumbing flags only, so any request flag ends the call with `usage_error`. */
 export const grammar = Object.freeze({
@@ -83,17 +84,21 @@ export const runWith = (ports) => async (options, env) => {
       stateRoot: opened.root,
       workspace: { root: ticket.request.workspaceRoot, key: ticket.workspaceKey },
       request: { ...ticket.request, placement: gate.verdict.placement },
-      assets: [{ name: CONTINUE_PROMPT_ASSET, content: ports.readPromptTemplate('task-continue') }],
+      assets: [
+        { name: CONTINUE_PROMPT_ASSET, content: ports.readPromptTemplate('task-continue') },
+        ...TASK_PROMPT_ASSETS[ticket.request.profile].map((name) => ({ name: `${name}.md`, content: ports.readPromptTemplate(name) })),
+      ],
       companionPath: COMPANION_ENTRY,
     },
     ticket,
   );
   const recorded = launched.recorded ?? null;
-  const notice = launched.firstRunNotice ? `${launched.firstRunNotice}\n\n` : '';
-  return report(
+  return reportLaunch(
     json,
     { ok: true, job: { id: launched.jobId, state: recorded?.state ?? 'queued', failureClass: recorded?.failureClass ?? null } },
-    `${notice}${renderLaunch({ jobId: launched.jobId, recorded })}`,
+    renderLaunch({ jobId: launched.jobId, recorded }),
+    recorded ? null : opened.root,
+    ports.takeFirstRunNotice,
   );
 };
 

@@ -111,7 +111,12 @@ test('IT6 Gate run: probe, init check, census, argv and cwd against the fake agy
   const output = await stop(gate);
   const decided = JSON.parse(output.stdout);
   assert.equal(decided.decision, undefined, 'an ALLOW lets Claude stop');
-  assert.match(decided.systemMessage, /^agy review gate: ALLOW for 1 changed paths after \d+ s\.$/);
+  const [decisionLine, ...noticeLines] = decided.systemMessage.split('\n');
+  assert.match(decisionLine, /^agy review gate: ALLOW for 1 changed paths after \d+ s\.$/);
+  const commandsOff = process.platform === 'darwin'
+    ? 'Commands stay off in this read-only job, because agy 1.5.25 is older than 1.5.32.'
+    : "Commands stay off in this read-only job, because the plugin uses agy's sandbox for read-only jobs on macOS only.";
+  assert.deepEqual(noticeLines, [commandsOff]);
   assert.ok(await settleJobs(gate.stateRoot));
   const dir = onlyJob(gate);
   const result = readJson(join(dir, 'result.json'));
@@ -224,7 +229,7 @@ test('IT6 Job attribution end to end: the path that a finished write task wrote 
   // WHY: the companion accepts an arguments file only from the scratchpad that a start record of the session names.
   createStartRecord(gate.stateRoot, SESSION, { schemaVersion: 1, sessionId: SESSION, source: 'startup', transcriptPath: null, scratchpadDir: scratch, cwd: gate.repo, workspaceKey: null, hostPid: process.pid, at: new Date().toISOString() });
   writeFileSync(join(scratch, 'agy-args-e1.txt'), '--background add the helper');
-  const env = { ...process.env, FAKE_AGY_PERMISSION_MODE: 'request-review', FAKE_AGY_WRITE_FILE: 'src/written.js' };
+  const env = { ...process.env, FAKE_AGY_WRITE_FILE: 'src/written.js' };
   const minted = runNode(COMPANION, ['task-ticket', '--state-root', gate.stateRoot, '--session', SESSION, '--args-file', join(scratch, 'agy-args-e1.txt'), '--json'], { cwd: gate.repo, env });
   assert.equal(minted.status, 0, minted.stderr || minted.stdout);
   const { jobId } = JSON.parse(minted.stdout).ticket;

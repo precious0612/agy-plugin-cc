@@ -108,7 +108,7 @@ test('M4-gate#6: the gated Stop orders the jobs by their creation time, not by t
     now: () => Date.parse('2026-12-10T10:00:00.000Z'),
     identity: async () => ({ pid: process.pid, startedAt: 'now', command: 'node' }),
     lease: async () => ({ status: 'taken', release: () => {} }),
-    disclosureVersion: () => 'v1',
+    acceptedDisclosureVersions: () => ['v1'],
     redact: (text) => text,
     grants: () => [],
     launchGate: () => ({ ok: true, placement: { kind: 'hook' } }),

@@ -18,19 +18,19 @@ const waitForSignal = () =>
 /**
  * Lists the deny rules that a probe variant reports in the global deny list.
  *
- * The mismatch variant leaves out the last overlay rule, and the drop variant leaves out the rule
- * that FAKE_AGY_DROP_RULE names, so a test can take away any one rule, a fixed rule included.
+ * The mismatch variant leaves out the last rule the account would report so it can omit an
+ * appended user rule. The drop variant leaves out the rule that FAKE_AGY_DROP_RULE names.
  *
- * @param {string[]} deny - The deny rules of the overlay.
+ * @param {readonly string[]} deny - The deny rules supported by the account.
  * @param {string} variant - The probe variant.
  * @param {Record<string, string | undefined>} env - The environment of the fake.
- * @returns {string[]} The reported rules.
- * @throws {Error} When the drop variant names no rule or a rule that the overlay lacks, so a test cannot drop nothing.
+ * @returns {readonly string[]} The reported rules.
+ * @throws {Error} When the drop variant names no rule that the account would report.
  */
 const reportedDeny = (deny, variant, env) => {
-  if (variant === 'mismatch') return deny.slice(0, -1);
+  if (variant === 'mismatch') return Object.freeze(deny.slice(0, -1));
   if (variant !== 'drop') return deny;
-  if (!deny.includes(env.FAKE_AGY_DROP_RULE)) throw new Error(`fake agy: the overlay holds no deny rule ${env.FAKE_AGY_DROP_RULE} to drop`);
+  if (!deny.includes(env.FAKE_AGY_DROP_RULE)) throw new Error(`fake agy: the account reports no deny rule ${env.FAKE_AGY_DROP_RULE} to drop`);
   return deny.filter((rule) => rule !== env.FAKE_AGY_DROP_RULE);
 };
 
@@ -39,13 +39,13 @@ const reportedDeny = (deny, variant, env) => {
  *
  * @param {string[]} argv - The command-line arguments.
  * @param {object} helpers - The helpers of the fake agy.
- * @param {string} variant - answer, mismatch, drop, unreadable, turn, hang or exit2.
+ * @param {string} requestedVariant - answer, mismatch, drop, unreadable, turn, hang or exit2.
  * @param {Record<string, string | undefined>} env - The environment of the fake, with FAKE_AGY_DROP_RULE for the drop variant.
  * @returns {Promise<number | undefined>} The exit code, or undefined when a signal ends the fake.
  */
-const answerProbe = async (argv, helpers, variant, env) => {
+const answerProbe = async (argv, helpers, requestedVariant, env) => {
   helpers.record({ kind: 'permissions', argv, cwd: process.cwd() });
-  const scenario = JSON.parse(readFileSync(ENVELOPE_FIXTURE, 'utf8'));
+  const variant = env.FAKE_AGY_PROBE_ENVELOPE ? 'answer' : requestedVariant;
   if (variant === 'hang') {
     await waitForSignal();
     process.kill(process.pid, 'SIGTERM');
@@ -59,15 +59,11 @@ const answerProbe = async (argv, helpers, variant, env) => {
     process.stderr.write('error: unknown flag\n');
     return 2;
   }
-  const settings = JSON.parse(readFileSync(helpers.flagValue(argv, '--settings'), 'utf8'));
-  const deny = settings.permissions?.deny ?? [];
-  const envelope = structuredClone(scenario.envelope);
-  envelope.command.data.permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', deny: reportedDeny(deny, variant, env) }];
-  if (variant === 'turn') {
-    envelope.num_turns = 1;
-    envelope.conversation_id = '00000000-0000-4000-8000-0000000000aa';
-  }
-  process.stdout.write(`${JSON.stringify(envelope)}\n`);
+  const scenario = JSON.parse(readFileSync(ENVELOPE_FIXTURE, 'utf8'));
+  const envelope = variant === 'turn'
+    ? { ...scenario.envelope, num_turns: 1, conversation_id: '00000000-0000-4000-8000-0000000000aa' }
+    : scenario.envelope;
+  helpers.answerPermissions(argv, { envelope }, (deny) => reportedDeny(deny, variant, env));
   return 0;
 };
 

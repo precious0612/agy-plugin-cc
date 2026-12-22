@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import * as agyTools from './agy-tools.mjs';
 import { driftRecord } from './git.mjs';
+import { renderPrompt } from './prompts.mjs';
 import { renderTask } from './render-task.mjs';
 import { readLedger } from './state-containment.mjs';
 import { appendLine, createExclusive, findJobDir, readRecord } from './state.mjs';
@@ -27,6 +28,32 @@ import { NO_WRITES, buildTaskResult } from './task-result.mjs';
 
 /** The continue prompt copy in the job folder, which a follow-up without task text sends. */
 export const CONTINUE_PROMPT_ASSET = 'task-continue.md';
+
+/** The prompt assets of each task profile, with the preamble first and file extensions omitted. */
+export const TASK_PROMPT_ASSETS = Object.freeze({
+  'task-write': Object.freeze(['write-task']),
+  'task-read-only': Object.freeze(['read-only-task', 'tool-rules-denied', 'tool-rules-sandboxed']),
+});
+
+const hasTask = (request) => typeof request.taskText === 'string' && request.taskText.trim() !== '';
+
+const taskTemplates = (job) => {
+  const asset = (file) => join(job.dir, 'assets', file);
+  const load = (file) => readFileSync(asset(file), 'utf8');
+  const [preamble] = TASK_PROMPT_ASSETS[job.request.profile];
+  const templatePath = asset(`${preamble}.md`);
+  return {
+    templatePath,
+    template: readFileSync(templatePath, 'utf8'),
+    promptValues: Object.freeze({
+      continuation: hasTask(job.request) ? '' : load(CONTINUE_PROMPT_ASSET),
+      ...(job.request.profile === 'task-read-only' ? {
+        denied: load('tool-rules-denied.md').trimEnd(),
+        sandboxed: load('tool-rules-sandboxed.md').trimEnd(),
+      } : {}),
+    }),
+  };
+};
 
 /** The first drift record of a task job, which a reader of a running job also reads. */
 export const DRIFT_BEFORE_FILE = 'fingerprint.json';
@@ -217,11 +244,10 @@ export const makeTaskKind = (ports) =>
      * Prepares the job folder and returns the run settings.
      *
      * The settings take the permission profile and the working folder of the request, no extra
-     * folder, no output schema, the continue prompt copy as template and the turn limit of the
+     * folder, no output schema, the frozen templates and the turn limit of the
      * profile's class. They hold the init expectations: the working folder, the follow-up's
-     * conversation id and no agent. `terminalSandbox` is set only for a write task that requested
-     * it. `permissionsProbe` is never set, because task runs skip the prompt-free `/permissions`
-     * probe. The first drift record goes into the job folder before agy starts.
+     * conversation id and no agent. The worker selects the permissions check once it knows the
+     * read-only command mode.
      *
      * @param {import('./kinds.mjs').JobContext} job - The job folder and its `TaskRequest`.
      * @returns {Promise<import('./kinds.mjs').KindSettings>} The run settings.
@@ -239,25 +265,31 @@ export const makeTaskKind = (ports) =>
         cwd,
         addDirs: [],
         schemaPath: null,
-        templatePath: join(job.dir, 'assets', CONTINUE_PROMPT_ASSET),
+        ...taskTemplates(job),
         printTimeout: turnLimit,
         expectation: { schema: null },
-        initCheck: { profile: request.profile, cwd, conversationId: request.resume ?? null, terminalSandbox: request.terminalSandbox === true },
+        initCheck: { profile: request.profile, cwd, conversationId: request.resume ?? null },
         mode: request.profile === 'task-write' ? 'accept-edits' : null,
-        ...(request.terminalSandbox === true && request.profile === 'task-write' ? { terminalSandbox: true } : {}),
         jobFacts: { drift: { before, after: null }, predecessorDigest: predecessorDigestOf(job.stateRoot, request.followUp) },
       });
     },
     /**
      * Renders the turn text from the request and the template.
      *
-     * The turn text is the task text of the request, verbatim. A follow-up without task text sends the continue prompt template.
+     * The preamble renders separately so the task text stays verbatim. A follow-up without task
+     * text appends the rendered continuation.
      *
      * @param {import('./task-request.mjs').TaskRequest} request - The content of `request.json`.
-     * @param {string} template - The continue prompt copy of the job folder.
+     * @param {string} template - The preamble for the task profile.
+     * @param {Record<string, string>} values - Rule texts and any continuation.
+     * @param {string | null} commandMode - The selected read-only policy.
      * @returns {string} The turn text.
      */
-    buildPrompt: (request, template) => (typeof request.taskText === 'string' && request.taskText.trim() !== '' ? request.taskText : template),
+    buildPrompt: (request, template, values, commandMode) => {
+      const rules = request.profile === 'task-read-only' ? { TOOL_RULES: values[commandMode] } : {};
+      const preamble = renderPrompt(template, rules);
+      return preamble + (hasTask(request) ? request.taskText : renderPrompt(values.continuation, {}));
+    },
     /**
      * Records the post-write digest of a DONE write step of a write task in `writes.ndjson`.
      *
@@ -315,10 +347,12 @@ export const makeTaskKind = (ports) =>
     buildResult: (input) => {
       const { jobId, request, facts, outcome, notices = [], jobFacts = {}, nonce } = input;
       const census = jobFacts.census ?? null;
-      // WHY: the denial sources name the allow rule that a stderr notice quotes, in the order of the denials.
-      const allowRules = new Map((jobFacts.denialSources ?? []).map((source) => [source.denial, source.allowRule ?? null]));
-      const withRules = facts ? { ...facts, denials: (facts.denials ?? []).map((denial, at) => ({ ...denial, allowRule: denial.allowRule ?? allowRules.get(at) ?? null })) } : facts;
-      const marked = withRules && census ? { ...withRules, toolSteps: census.steps, subagents: census.subagents } : withRules;
+      // WHY: attribution describes the raw evidence in order, before duplicate reports are merged.
+      const sources = new Map((jobFacts.denialSources ?? []).map((source) => [source.denial, source]));
+      const denials = (facts?.denials ?? []).map((denial, index) => ({
+        ...denial, allowRule: denial.allowRule ?? sources.get(index)?.allowRule ?? null, label: sources.get(index)?.label,
+      }));
+      const marked = facts ? { ...facts, denials, ...(census ? { toolSteps: census.steps, subagents: census.subagents } : {}) } : null;
       const task = marked ? buildTaskResult(marked, jobFacts.ledger ?? [], jobFacts.writes ?? NO_WRITES, jobFacts.drift ?? { before: null, after: null }) : null;
       const message = outcome.message ?? jobFacts.preparation?.message;
       const renderInput = {

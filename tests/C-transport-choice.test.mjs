@@ -31,7 +31,7 @@ test('IT4 check Transport choice: every job class takes print mode for every com
 test('IT4-O1 (b): a write task stays in print mode whatever the offers', () => {
   forAll(500, 41, (random) => {
     const draw = () => CAPABILITY_NAMES.filter(() => random() < 0.5);
-    const request = { model: random() < 0.5 ? 'm' : null, effort: random() < 0.5 ? 'high' : null, terminalSandbox: random() < 0.5, resume: random() < 0.5 ? 'id' : null };
+    const request = { model: random() < 0.5 ? 'm' : null, effort: random() < 0.5 ? 'high' : null, resume: random() < 0.5 ? 'id' : null };
     const offered = [
       { transport: 'acp', covers: CAPABILITY_NAMES, gaps: [] },
       { transport: 'print', covers: draw(), gaps: [] },
@@ -47,9 +47,10 @@ test('the needs of each class name the overlay, the schema and the probe where t
   assert.deepEqual(needs('task-read-only', {}).required.sort(), ['initFacts', 'settingsOverlay', 'slashSuppression']);
   assert.ok(needs('seed', {}).required.includes('permissionsProbe'));
   assert.ok(!needs('seed', {}).required.includes('outputSchema'), 'the seed sends no schema');
-  const write = needs('task-write', { resume: 'id', model: 'm', effort: 'max', terminalSandbox: true });
+  const write = needs('task-write', { resume: 'id', model: 'm', effort: 'max' });
   assert.deepEqual(write.preferred, ['protocolCancel']);
   for (const need of ['resume', 'model', 'effort', 'terminalSandbox', 'tokenUsage']) assert.ok(write.required.includes(need), need);
+  assert.ok(CLASS_NEEDS['task-write'].includes('terminalSandbox'));
   assert.deepEqual(needs('task-write', {}).required, [...CLASS_NEEDS['task-write']]);
   for (const jobClass of JOB_CLASSES.filter((name) => name !== 'task-write')) assert.deepEqual(needs(jobClass, { model: 'm' }).preferred, []);
   assert.deepEqual(needs('unknown', {}), { jobClass: 'unknown', required: [], preferred: [] });

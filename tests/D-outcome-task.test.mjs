@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { toEvent, toFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { RULE_TABLES, classifyJob } from '../plugins/agy/scripts/lib/outcome.mjs';
 import { ACTIVE, SLOTS, matchSlot, notices, stateFor } from '../plugins/agy/scripts/lib/outcome-task.mjs';
 import { forAll } from './generators.mjs';
@@ -97,6 +98,25 @@ test('task rule 4a: task-read-only read step outside the root DONE or open: outs
   assert.deepEqual(outcomeOf(input({ profile: 'task-read-only', steps: [{ ...outsideRead, lastState: 'active', open: true }] })), ['failed', 'outside_read']);
   assert.equal(matchSlot('task', '4a', input({ profile: 'task-read-only', steps: [{ ...outsideRead, outside: false }] })), null);
   assert.equal(matchSlot('task', '4a', input({ profile: 'task-write', steps: [outsideRead] })), null);
+});
+
+test('read-only tasks accept web steps and recognize custom denial evidence in 1.5.25 and 1.5.32', () => {
+  const denied = 'permission check failed for custom "tool:search_web": user denied permission for custom(tool:search_web)';
+  for (const agyVersion of ['1.5.25', '1.5.32']) {
+    for (const error of [null, 'service unavailable', denied]) {
+      const name = error === null ? 'read_url_content' : 'search_web';
+      const events = [
+        { event: 'step_update', step_update: {
+          step_index: 2, step_type: 'tool', state: error === null ? 'DONE' : 'ERROR', tool_name: name,
+          tool_info: { name, ...(error && { error: { type: 'TOOL_ERROR', message: error } }) },
+        } },
+        { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+      ].map((event) => toEvent(JSON.stringify(event)));
+      const facts = toFacts({ events, exit: { code: 0, signal: null }, decodeFailures: 0, stderrTail: '', agyVersion, drain: null });
+      assert.deepEqual(outcomeOf(input({ profile: 'task-read-only', facts, steps: facts.toolSteps })),
+        error === denied ? ['partial', 'soft_denied'] : ['completed', null], `${agyVersion}: ${error ?? 'DONE'}`);
+    }
+  }
 });
 
 test('task rule 5: task-read-only fan-out step DONE or open: fanout_unverified, failed', () => {

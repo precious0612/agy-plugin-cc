@@ -2,11 +2,14 @@
 /** @file Checks the masked log copies: bounded head and tail, the masking table, the reaper prefix and the removal of the raw logs. */
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { reapWorkspace } from '../plugins/agy/scripts/lib/reaper.mjs';
 import { redact } from '../plugins/agy/scripts/lib/redact.mjs';
 import { ACTIVE, maskLogCopies } from '../plugins/agy/scripts/lib/redact-logs.mjs';
+import { BASE_MS, SESSIONS, jobIdOf, makeViewRoot, writeJob } from './fixtures/state/G-view-fixtures.mjs';
 import { makeTempDir } from './helpers.mjs';
 import { jobDirs, makeRuntime, runCompanion, settleJobs } from './runtime-fixture.mjs';
 
@@ -45,6 +48,23 @@ test('a missing raw log yields no copy, and a second pass keeps the first copy',
   assert.deepEqual(maskLogCopies(dir, { prefix: 'reap-', homePrefix: null }), { written: [], removed: ['probe.log'] });
   assert.equal(readFileSync(join(dir, 'reap-probe-log.txt'), 'utf8'), 'first\n');
   assert.equal(existsSync(join(dir, 'probe.log')), false);
+});
+
+test('the reaper masks probe-denied.log and removes the raw log after the worker dies', async (t) => {
+  const root = makeViewRoot(t);
+  const id = jobIdOf('review', BASE_MS);
+  const worker = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(worker.status, 0);
+  const dir = writeJob(root, {
+    id, kind: 'review', sessionId: SESSIONS.a, createdMs: BASE_MS,
+    state: { worker: { pid: worker.pid } }, files: { 'probe-denied.log': LOG },
+  });
+  assert.equal(await reapWorkspace(root.stateRoot, root.workspace.key, id), 0);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'reap.json'), 'utf8')).failureClass, 'worker_lost');
+  const copy = readFileSync(join(dir, 'reap-probe-denied-log.txt'), 'utf8');
+  assert.equal(copy, redact(LOG, process.env.HOME ?? process.env.USERPROFILE ?? null).text);
+  assert.ok(!copy.includes('person@example.invalid'));
+  assert.equal(existsSync(join(dir, 'probe-denied.log')), false);
 });
 
 test('the reaper pass writes reap- copies, and a large raw log keeps a bounded head and tail with a note', (t) => {

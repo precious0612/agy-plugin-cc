@@ -3,6 +3,7 @@
 
 import { K4_PERMISSION_MODES, entryAtOrBelow } from './agy-profiles-task.mjs';
 import { PROFILES } from './agy-profiles.mjs';
+import { ACTION_KINDS, permissionAction } from './agy-tools.mjs';
 
 /** The part labels that a conflict notice may show outside the delegate block. */
 export const PART_LABELS = Object.freeze([
@@ -23,14 +24,12 @@ export const SCOPE_LABELS = Object.freeze(['user', 'agy plugin', 'workspace', 'o
 export const SOURCE_LABELS = Object.freeze([
   'profile',
   'user deny rule',
+  'user ask rule',
   'other scope',
   'approval needed',
   'inherited conflict',
   'answer table',
 ]);
-
-/** The documented permission actions of a rule `action(target)`. */
-export const ACTION_KINDS = Object.freeze(['read_file', 'write_file', 'command', 'unsandboxed', 'mcp', 'execute_url', 'read_url']);
 
 /** The documented hook events. */
 export const HOOK_EVENTS = Object.freeze(['SessionStart', 'PreToolUse', 'PostToolUse', 'PreInvocation', 'PostInvocation', 'Stop']);
@@ -91,6 +90,7 @@ export const SIGNATURES = Object.freeze({
  * @property {{stepIndex: number | null, path: string | null}[]} [toolSteps] - The tool steps of the run, for the target of a denial whose text names none.
  * @property {number | null} [firstStepDelayMs] - The delay from the user event to the first step, for the K10 slow-start notice.
  * @property {Record<string, {unknownModel: RegExp | null, hookError: RegExp | null}>} [signatures] - The signature table; `SIGNATURES` when absent.
+ * @property {string | null} [commandMode] - The resolved command mode of the job.
  * @property {string} [platform] - The platform of the process census, such as `darwin` or `linux`, for the length at which it cuts command names; without it, K6 matches whole names only.
  */
 
@@ -155,7 +155,8 @@ export const preflight = (record, profile) => {
 const k4 = (runFacts, record) => {
   const reported = runFacts.confirmation?.savedPermission;
   const stoppedAtInit = runFacts.promptSent === false && runFacts.pluginStop?.reason === 'init_check';
-  if (!stoppedAtInit || !K4_PERMISSION_MODES.includes(reported)) return [];
+  const modeMismatch = runFacts.confirmation?.problems?.some(({ fact }) => fact === 'init.permission_mode');
+  if (!stoppedAtInit || !modeMismatch || !K4_PERMISSION_MODES.includes(reported)) return [];
   const exact = record.settings?.toolPermission === reported;
   return [
     conflictFact({
@@ -323,7 +324,7 @@ const k10 = (runFacts, record, context) => {
  *
  * @param {import('./agy-events.mjs').RunFacts} runFacts - The facts of the run.
  * @param {import('./agy-inventory.mjs').InheritanceRecord} record - The inheritance record of the job.
- * @param {object} request - The content of `request.json`, for the model flag, the profile and the terminal-sandbox option.
+ * @param {object} request - The content of `request.json`, for its model flag and permission profile.
  * @param {AttributionContext} [context] - The supervision facts, the roots, the tool steps, the first-step delay and the signature table.
  * @returns {ConflictFact[]} The run conflict facts; empty for a run without a conflict symptom.
  */
@@ -369,27 +370,47 @@ const insideFolder = (path, folder) => {
   return target === root || target.startsWith(root.endsWith('/') ? root : `${root}/`);
 };
 
-const actionKindOf = (denial) => (ACTION_KINDS.includes(denial?.tool) ? denial.tool : (ACTION_PATTERN.exec(denial?.text ?? '')?.[1] ?? null));
+/**
+ * Names the known permission action for conflict attribution.
+ *
+ * @param {import('./agy-events.mjs').DenialEvidence} denial - The denial evidence.
+ * @returns {string | null} The known action, or null when the evidence names none.
+ */
+export const actionKindOf = (denial) => {
+  if (denial?.action != null) return ACTION_KINDS.includes(denial.action) ? denial.action : null;
+  const source = denial?.source;
+  let normalized = null;
+  if (source !== 'notice') normalized = permissionAction(denial?.tool, source === 'step' ? denial.text : null);
+  // WHY: older result records could put the whole delegate record, including the display name, in the evidence text.
+  if (normalized !== null || source === 'denied_actions') return normalized;
+  // WHY: legacy permission requests and stderr notices name the permission separately from a tool step.
+  if (source === 'request' && ACTION_KINDS.includes(denial.tool)) return denial.tool;
+  return ACTION_PATTERN.exec(denial?.text ?? '')?.[1] ?? null;
+};
 
-const targetOf = (denial, kind, context) => {
+const targetOf = (denial, kind, context, readOnlyApproval) => {
   const named = kind ? new RegExp(String.raw`(?<![a-z_])${kind}\(([^)\n]*)\)`).exec(denial.text ?? '')?.[1] : undefined;
   if (named && named !== '*') return named;
   const step = (context.toolSteps ?? []).find((candidate) => candidate.stepIndex != null && candidate.stepIndex === denial.stepIndex);
-  return typeof step?.path === 'string' ? step.path : null;
+  if (typeof step?.path === 'string') return step.path;
+  return readOnlyApproval && typeof denial.target === 'string' && denial.target !== '*' ? denial.target : null;
 };
 
 const allows = (profile, kind, target, context) =>
   Boolean(kind && target && (ALLOWED_INSIDE[profile] ?? []).includes(kind) && (insideFolder(target, context.root) || insideFolder(target, context.contextDir)));
 
-const fixedDenyKinds = (profile) => {
-  const part = PROFILES[profile];
+const readOnlyProfile = (profile) => profile === 'review-read-only' || profile === 'task-read-only';
+
+const fixedDenyKinds = (profile, commandMode) => {
+  const part = Object.hasOwn(PROFILES, profile) ? PROFILES[profile] : null;
   if (!part) return new Set();
-  const deny = part.overlay({ allow: [], ask: [], deny: [] }).permissions?.deny ?? [];
+  const deny = part.overlay({ allow: [], ask: [], deny: [] }, { commandMode }).permissions?.deny ?? [];
   return new Set(deny.map((rule) => /^([a-z_]+)\(\*\)$/.exec(rule)?.[1]).filter(Boolean));
 };
 
-const k8Fact = (record, kind) => {
-  const ask = record.settings?.permissions?.ask ?? {};
+const k8Fact = (record, kind, readOnly = false) => {
+  // WHY: the read-only overlay replaced the user's asks, so they cannot explain an approval request.
+  const ask = readOnly ? {} : record.settings?.permissions?.ask ?? {};
   const exact = (ask.targetsAll ?? []).includes(kind);
   const saved = exact || (ask.kinds?.[kind] ?? 0) > 0;
   return conflictFact({
@@ -404,21 +425,21 @@ const k8Fact = (record, kind) => {
   });
 };
 
-const denyLabel = (kind, fixed, record) => {
-  if (kind && fixed.has(kind)) return 'profile';
-  return kind && (record.settings?.permissions?.deny?.kinds?.[kind] ?? 0) > 0 ? 'user deny rule' : 'other scope';
+const denyLabel = (kind, record, readOnly) => {
+  if (!kind) return 'other scope';
+  const deny = (record.settings?.permissions?.deny?.kinds?.[kind] ?? 0) > 0;
+  if (!readOnly) return deny ? 'user deny rule' : 'other scope';
+  const ask = (record.settings?.permissions?.ask?.kinds?.[kind] ?? 0) > 0;
+  if (deny === ask) return 'other scope';
+  return deny ? 'user deny rule' : 'user ask rule';
 };
 
 /**
  * Labels every denial of a run with its source.
  *
- * The function compares action kinds only and leaves rule matching to agy. A deny-rule denial of an
- * action that a fixed rule of the profile denies is `profile`; any other deny-rule denial is `user
- * deny rule` when the record holds a deny rule of that action kind, and `other scope` otherwise. An
- * approval denial of an action that the profile does not allow is `approval needed`; of an action
- * that the profile allows it is `inherited conflict` with the K8 part. An approval denial without
- * a target of its own, such as the stderr notice, takes the label of a denial of the same action
- * kind whose target the profile allows. A rejected request that no conflict explains is `answer table`.
+ * Fixed denies take precedence over the saved settings. When the read-only overlay converts asks
+ * into denies, the source is ambiguous if both lists mention the kind. Only approval denials of
+ * actions allowed by the profile can point to K8. Rejected requests keep their answer-table rules.
  *
  * @param {import('./agy-events.mjs').RunFacts['denials']} denials - The denial evidence of the run.
  * @param {import('./agy-inventory.mjs').InheritanceRecord} record - The inheritance record of the job.
@@ -427,19 +448,27 @@ const denyLabel = (kind, fixed, record) => {
  * @returns {DenialSource[]} One source per denial, in the order of `denials`.
  */
 export const denialSources = (denials, record, profile, context = {}) => {
-  const fixed = fixedDenyKinds(profile);
+  const readOnly = readOnlyProfile(profile);
+  const fixed = fixedDenyKinds(profile, context.commandMode);
   const seen = (denials ?? []).map((denial, index) => {
     const kind = actionKindOf(denial);
-    const approval = denial?.kind === 'approval_unavailable' || denial?.kind === 'request_rejected';
-    const target = approval ? targetOf(denial, kind, context) : null;
-    return { denial, index, kind, approval, target, allowed: approval && allows(profile, kind, target, context) };
+    const requested = denial.kind === 'request_rejected';
+    const approval = denial.kind === 'approval_unavailable';
+    const target = approval || requested ? targetOf(denial, kind, context, readOnly && approval) : null;
+    return { denial, index, kind, approval, requested, target, inside: allows(profile, kind, target, context) };
   });
-  const conflicted = new Set(seen.filter((item) => item.allowed).map((item) => item.kind));
-  return seen.map(({ denial, index, kind, approval, target, allowed }) => {
+  // WHY: for write jobs and rejected requests, a targetless report can accompany the denial of an allowed path.
+  const insideKinds = new Set(seen.filter((item) => item.inside).map((item) => item.kind));
+  return seen.map(({ denial, index, kind, approval, requested, target, inside }) => {
     const source = (label, fields = {}) => ({ denial: index, label, allowRule: null, conflict: null, ...fields });
-    if (!approval) return source(denyLabel(kind, fixed, record));
-    if (allowed || (target === null && conflicted.has(kind))) return source('inherited conflict', { conflict: k8Fact(record, kind) });
-    if (denial.kind === 'request_rejected') return source('answer table');
-    return source('approval needed', { allowRule: RULE_PATTERN.exec(denial.text ?? '')?.[0] ?? null });
+    const legacyConflict = inside || (target === null && insideKinds.has(kind));
+    if (requested) return legacyConflict ? source('inherited conflict', { conflict: k8Fact(record, kind) }) : source('answer table');
+    if (fixed.has(kind)) return source('profile');
+    if (!approval) return source(denyLabel(kind, record, readOnly));
+    if (readOnly ? inside || kind === 'read_url' : legacyConflict) {
+      return source('inherited conflict', { conflict: k8Fact(record, kind, readOnly) });
+    }
+    const allowRule = denial.source === 'notice' && !readOnly && kind && kind !== 'custom' ? RULE_PATTERN.exec(denial.text ?? '')?.[0] ?? null : null;
+    return source('approval needed', { allowRule });
   });
 };

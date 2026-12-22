@@ -457,7 +457,7 @@ export const readJobRecords = (dir, id) => {
 };
 
 // WHY: these entries leave a job folder at its terminal state: the copies of sent text, the probe folder and the raw logs that the masked copies replace.
-const TERMINAL_TRANSIENT_ENTRIES = new Set(['context', 'probe', 'message.txt', 'handoff.txt', 'prompt.ndjson', 'agy.log', 'probe.log']);
+const TERMINAL_TRANSIENT_ENTRIES = new Set(['context', 'probe', 'message.txt', 'handoff.txt', 'prompt.ndjson', 'agy.log', 'probe.log', 'probe-denied.log']);
 
 const quietLstat = (path) => {
   try {

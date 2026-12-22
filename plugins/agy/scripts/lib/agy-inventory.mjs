@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import process from 'node:process';
-import { ACTION_KINDS, HOOK_EVENTS } from './agy-conflicts.mjs';
+import { HOOK_EVENTS } from './agy-conflicts.mjs';
+import { ruleSummary } from './agy-tools.mjs';
 import { AdapterError } from './backend-error.mjs';
 import { SCHEMA_VERSION } from './state.mjs';
 
@@ -180,23 +181,22 @@ const settingsText = (path) => {
 };
 
 /**
- * Reads the deny rules of the user's agy CLI settings file.
+ * Reads the three permission lists of the user's agy CLI settings file.
  *
  * A missing file holds no rule. A file that cannot be read or parsed refuses the run, because an
  * overlay without the user's rules would drop them for the session.
  *
  * @param {Record<string, string | undefined>} env - The environment that names the home folder.
- * @returns {import('./agy-profiles.mjs').UserLists} The user's lists; this reader fills only `deny`.
+ * @returns {import('./agy-profiles.mjs').UserLists} The user's three lists.
  * @throws {AdapterError} When the file exists but cannot be read or parsed.
  */
 export const readUserLists = (env) => {
   const home = POSIX ? env.HOME : env.USERPROFILE;
-  if (!home) return { deny: [] };
+  if (!home) return EMPTY_LISTS;
   const text = settingsText(join(home, ...USER_SETTINGS));
-  if (text === undefined) return { deny: [] };
+  if (text === undefined) return EMPTY_LISTS;
   try {
-    const deny = JSON.parse(text)?.permissions?.deny ?? [];
-    return { deny: Array.isArray(deny) ? deny.filter((rule) => typeof rule === 'string') : [] };
+    return permissionLists(JSON.parse(text)?.permissions ?? {});
   } catch {
     throw new AdapterError('inherited_config_conflict', 'The agy CLI settings file does not parse as JSON.');
   }
@@ -475,7 +475,7 @@ const pluginParts = (bases, plugins) =>
 
 const sharedConfig = (bases, target) =>
   withJson(target, (config, opened) => {
-    const grants = isObject(config) && isObject(config.permissions) ? strings(config.permissions.allow).length : 0;
+    const grants = strings(config?.permissions?.allow).length + strings(config?.userSettings?.globalPermissionGrants?.allow).length;
     const shared = { part: 'grants', scope: target.scope, fileLabel: target.label, linked: opened.linked, counts: { sharedAllow: grants } };
     const plugins = pluginParts(bases, pluginList(isObject(config) ? config.plugins : undefined));
     return { parts: [shared, ...plugins.parts], readErrors: plugins.readErrors };
@@ -543,10 +543,9 @@ const listSummary = (rules) => {
   const kinds = {};
   const targetsAll = new Set();
   for (const rule of rules) {
-    const match = /^([a-z_]+)\((.*)\)$/s.exec(rule.trim());
-    const kind = match && ACTION_KINDS.includes(match[1]) ? match[1] : 'other';
+    const { action: kind, targetsAll: wildcard } = ruleSummary(rule);
     kinds[kind] = (kinds[kind] ?? 0) + 1;
-    if (match && match[2].trim() === '*') targetsAll.add(kind);
+    if (wildcard) targetsAll.add(kind);
   }
   return { count: rules.length, kinds, targetsAll: [...targetsAll].sort() };
 };
@@ -558,7 +557,12 @@ const enumValue = (settings, key) => {
 
 const booleanValue = (settings, key) => (typeof settings[key] === 'boolean' ? settings[key] : null);
 
-const EMPTY_LISTS = Object.freeze({ allow: [], ask: [], deny: [] });
+const EMPTY_LISTS = Object.freeze({ allow: Object.freeze([]), ask: Object.freeze([]), deny: Object.freeze([]) });
+const permissionLists = (lists) => Object.freeze({
+  allow: Object.freeze(strings(lists.allow)),
+  ask: Object.freeze(strings(lists.ask)),
+  deny: Object.freeze(strings(lists.deny)),
+});
 
 /**
  * Summarizes the CLI settings file and takes the user's three lists from the same bytes.
@@ -596,7 +600,7 @@ const readSettings = (bases) => {
   if (parsed.error || !isObject(parsed.value)) return refused('unparsable');
   const saved = parsed.value;
   const lists = isObject(saved.permissions) ? saved.permissions : {};
-  const userLists = { allow: strings(lists.allow), ask: strings(lists.ask), deny: strings(lists.deny) };
+  const userLists = permissionLists(lists);
   const trusted = new Set(strings(saved.trustedWorkspaces).map(withoutTrailingSeparators));
   const settings = {
     ...blank,

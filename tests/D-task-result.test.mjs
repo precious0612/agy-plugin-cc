@@ -3,8 +3,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { renderTask } from '../plugins/agy/scripts/lib/render-task.mjs';
 import { NO_WRITES, buildTaskResult, changedPaths, overlapPaths, writtenPaths } from '../plugins/agy/scripts/lib/task-result.mjs';
-import { forAll } from './generators.mjs';
+import { forAll, randomString } from './generators.mjs';
 
 const step = (overrides) => ({ stepIndex: 2, name: 'write_file', toolClass: 'effect', lastState: 'done', open: false, path: 'src/a.js', outside: false, fanOut: false, ...overrides });
 
@@ -79,25 +80,73 @@ test('Read-only task: a read-only task lists its drift as other changes; a write
   assert.deepEqual(write.otherChanges, ['b.txt']);
 });
 
-test('Write boundary: denials merge step, denied_actions and notice evidence into one entry per denied action', () => {
+test('Write boundary: ambiguous targetless evidence gets its own line and later evidence joins that line', () => {
   const result = buildTaskResult(
     facts({
       response: '',
-      toolSteps: [step({ stepIndex: 3, path: '/work/outside/escape.txt', outside: true, lastState: 'error' })],
+      toolSteps: [
+        step({ stepIndex: 3, path: '/work/outside/escape.txt', outside: true, lastState: 'error' }),
+        step({ stepIndex: 4, path: 'src/new.js', lastState: 'error' }),
+      ],
       denials: [
         { source: 'step', kind: 'approval_unavailable', stepIndex: 3, tool: 'write_file', text: 'user denied permission for write_file' },
-        { source: 'notice', kind: 'approval_unavailable', text: 'jetski: ... auto-denied', allowRule: 'write_file(/work/outside/**)' },
+        { source: 'step', kind: 'approval_unavailable', stepIndex: 4, tool: 'write_file', text: 'user denied permission for write_file' },
         { source: 'denied_actions', kind: 'approval_unavailable', tool: 'write_file', text: '{"tool":"write_file"}' },
+        { source: 'notice', kind: 'approval_unavailable', action: 'write_file', text: 'jetski: ... auto-denied', allowRule: 'write_file(/work/outside/**)' },
         { source: 'denied_actions', kind: 'approval_unavailable', tool: 'run_command', text: '{"tool":"run_command"}' },
       ],
     }),
     [],
   );
   assert.deepEqual(result.denials, [
-    { tool: 'write_file', target: '/work/outside/escape.txt', allowRule: 'write_file(/work/outside/**)' },
-    { tool: 'run_command', target: null, allowRule: null },
+    { action: 'write_file', displayName: null, tool: 'write_file', target: '/work/outside/escape.txt', allowRule: null },
+    { action: 'write_file', displayName: null, tool: 'write_file', target: 'src/new.js', allowRule: null },
+    { action: 'write_file', displayName: null, tool: 'write_file', target: null, allowRule: 'write_file(/work/outside/**)' },
+    { action: 'command', displayName: null, tool: 'run_command', target: null, allowRule: null },
+  ]);
+  const rendered = renderTask({ jobId: 'task-mabc-123456', outcome: { state: 'failed', failureClass: 'soft_denied' }, result }, 'a1b2c3d4e5f60718');
+  assert.deepEqual(rendered.split('\n').filter((line) => line.startsWith('- write_file:')), [
+    '- write_file: /work/outside/escape.txt', '- write_file: src/new.js', '- write_file: no target (allow rule: write_file(/work/outside/**))',
   ]);
   assert.equal(buildTaskResult(facts({ denials: [{ source: 'notice', kind: 'approval_unavailable', text: 'x' }] }), []).denials.length, 1);
+});
+
+test('generated denial lists keep one entry per step pair and preserve the target of each entry’s first evidence', () => {
+  forAll(450, 7733, (random) => {
+    const pick = (values) => values[Math.floor(random() * values.length)];
+    const word = randomString(random, 'ab|:/[]"', 20);
+    const actions = [null, 'command', 'custom', 'read_file', word];
+    const targets = [null, '', '/workspace/a', '/workspace/b', word];
+    const denials = Array.from({ length: Math.floor(random() * 24) }, (_, index) => {
+      const source = pick(['step', 'denied_actions', 'notice']);
+      return {
+        source,
+        kind: 'approval_unavailable',
+        action: pick(source === 'notice' ? [null, 'command', 'custom', 'read_file'] : actions),
+        target: source === 'step' ? pick(targets) : null,
+        tool: pick([null, 'unregistered', word]),
+        displayName: `${index}:${randomString(random, 'abc', 8)}`,
+        text: '',
+      };
+    });
+    const { denials: merged } = buildTaskResult(facts({ denials }), []);
+    assert.ok(merged.length <= denials.length);
+    for (const evidence of denials) {
+      const { action, target, displayName } = evidence;
+      const first = evidence.source === 'step'
+        ? denials.find((denial) => denial.source === 'step' && denial.action === action && denial.target === target)
+        : evidence;
+      const matches = merged.filter((entry) => entry.action === action && entry.target === target && entry.displayName === displayName);
+      assert.equal(matches.length, first === evidence ? 1 : 0, `Merged entry count for ${evidence.source} ${JSON.stringify([action, target, displayName])}`);
+    }
+    for (const entry of merged) {
+      // WHY: every generated display name identifies its evidence, so the target check needs no matching oracle.
+      const first = denials.find((denial) => denial.displayName === entry.displayName);
+      assert.ok(first);
+      assert.equal(entry.action, first.action);
+      assert.equal(entry.target, first.target);
+    }
+  });
 });
 
 test('the task result keeps the response, the conversation, the version, the subagents, the digests, the drift and the ledger', () => {

@@ -114,7 +114,7 @@ export const encodeTurn = (runSpec) => encodeUserEvent(runSpec.turnText);
  * Builds the settings overlay of a run from its permission profile and the user's lists.
  *
  * The preflight hands over the user's lists of the read that yields the inheritance record; a run
- * without them reads the user's deny rules here.
+ * without them reads the user's lists here.
  *
  * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
  * @param {Record<string, string | undefined>} env - The environment of the worker.
@@ -158,12 +158,28 @@ export const pickInstallation = (env) => {
     const binary = binaryIdentity(candidate.path);
     const probe = probeVersion(candidate, env);
     if (probe.ok) {
-      return { candidate, identity: binary, version: probe.version };
+      return Object.freeze({
+        candidate: Object.freeze({ ...candidate, prefix: Object.freeze(candidate.prefix) }),
+        identity: Object.freeze(binary),
+        version: probe.version,
+      });
     }
     reasons.push(probe.reason);
   }
   const detail = reasons.length > 0 ? ` ${reasons.join('; ')}.` : '';
   throw unavailable(`No usable agy installation was found.${detail}`);
+};
+
+/**
+ * Checks that the selected executable still matches its identity at version selection.
+ *
+ * @param {ReturnType<typeof pickInstallation>} installation - The selected installation.
+ * @throws {AdapterError} When the binary changed before spawn.
+ */
+export const checkInstallation = ({ candidate, identity }) => {
+  if (!sameIdentity(identity, binaryIdentity(candidate.path))) {
+    throw Object.assign(new AdapterError('profile_unconfirmed', 'The agy binary changed after installation selection.'), { reason: 'binary_changed' });
+  }
 };
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -200,15 +216,12 @@ const identityWithRetry = async (pid, left = IDENTITY_READS) => {
 const isoOrNull = (ms) => (ms === null ? null : iso(ms));
 
 /**
- * Names the class of an agy process for its environment: the job kind, or the task profile with the terminal-sandbox option.
+ * Names the class of an agy process for its environment: the job kind, or the task profile.
  *
  * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
- * @returns {'review' | 'gate' | 'seed' | 'task-write' | 'task-write-sandbox' | 'task-read-only'} The class.
+ * @returns {'review' | 'gate' | 'seed' | 'task-write' | 'task-read-only'} The class.
  */
-const jobClassOf = (runSpec) => {
-  if (runSpec.kind !== 'task') return runSpec.kind;
-  return runSpec.permissionProfile === 'task-write' && runSpec.terminalSandbox ? 'task-write-sandbox' : runSpec.permissionProfile;
-};
+const jobClassOf = (runSpec) => runSpec.kind === 'task' ? runSpec.permissionProfile : runSpec.kind;
 
 const yieldToReads = async () => {
   await new Promise((resolve) => setImmediate(resolve));
@@ -234,19 +247,20 @@ const yieldToReads = async () => {
  * @returns {Promise<{promptSent: boolean, pluginStop: object | null, confirmation: object | null}>} The prompt facts of the run.
  */
 const sendPrompt = async (child, runSpec, initSeen, markStop, promptHeld) => {
-  if (!runSpec.initCheck) {
+  const init = runSpec.initCheck ? await initSeen : null;
+  if (runSpec.initCheck && !init) return { promptSent: false, pluginStop: null, confirmation: null };
+  const verdict = runSpec.initCheck ? confirm(runSpec.initCheck, runSpec.probeFacts ?? null, init, runSpec) : null;
+  if (verdict?.ok && promptHeld()) return { promptSent: false, pluginStop: null, confirmation: verdict };
+  const unchanged = sameIdentity(runSpec.spawn.identity, binaryIdentity(runSpec.spawn.agyPath));
+  if (unchanged && (!verdict || verdict.ok)) {
     child.stdin.end(encodeTurn(runSpec));
-    return { promptSent: true, pluginStop: null, confirmation: null };
+    return { promptSent: true, pluginStop: null, confirmation: verdict };
   }
-  const init = await initSeen;
-  // WHY: agy exited before any init event, so a stop record would name a signal that reached no live process.
-  if (!init) return { promptSent: false, pluginStop: null, confirmation: null };
-  const confirmation = confirm(runSpec.initCheck, runSpec.probeFacts ?? null, init, runSpec);
-  if (confirmation.ok && promptHeld()) return { promptSent: false, pluginStop: null, confirmation };
-  if (confirmation.ok) {
-    child.stdin.end(encodeTurn(runSpec));
-    return { promptSent: true, pluginStop: null, confirmation };
-  }
+  const confirmation = unchanged || verdict?.problems.some(({ fact }) => fact === 'identity') ? verdict : {
+    ok: false,
+    savedPermission: verdict?.savedPermission ?? null,
+    problems: [...(verdict?.problems ?? []), { fact: 'identity', expected: 'the selected binary', found: 'a changed binary' }],
+  };
   const signal = 'SIGINT';
   markStop();
   signalGroup(child.pid, signal);
@@ -529,11 +543,15 @@ export const start = async (runSpec, onEvent, options = {}) => {
   const platform = process.platform;
   const limits = runSpec.supervision ?? bounds(runSpec.kind, runSpec.permissionProfile, { platform });
   const signInPrompt = options.signInPrompt ?? signatureSignInPrompt;
-  const { candidate, identity: binary, version } = pickInstallation(env);
+  const installation = runSpec.installation ?? pickInstallation(env);
+  const { candidate, identity: binary, version } = installation;
+  const argv = buildArgv(runSpec);
+  const childEnv = agyEnv(env, platform, jobClassOf(runSpec), runSpec.defaults ?? null, { sandbox: argv.includes('--sandbox') });
   createExclusive(runSpec.settingsPath, settingsOverlay(runSpec, env));
-  const child = spawnDetached(candidate.command, [...candidate.prefix, ...buildArgv(runSpec)], {
+  checkInstallation(installation);
+  const child = spawnDetached(candidate.command, [...candidate.prefix, ...argv], {
     cwd: runSpec.cwd,
-    env: agyEnv(env, platform, jobClassOf(runSpec), runSpec.defaults ?? null),
+    env: childEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
@@ -629,7 +647,7 @@ export const start = async (runSpec, onEvent, options = {}) => {
       userEvent: isoOrNull(tracker.state.promptSentAtMs),
       firstStep: isoOrNull(tracker.state.firstStepAtMs),
     };
-    if (!runSpec.initCheck) return { ...reduced, marks };
+    if (!runSpec.initCheck && promptFacts.promptSent) return { ...reduced, marks };
     // WHY: a startup stop before the prompt is a plugin stop of the init wait, so the run ends at rule 3 and not as a crash before the prompt.
     const boundStop = !promptFacts.promptSent && !promptFacts.pluginStop && tracker.state.startupStop;
     const pluginStop = boundStop ? { phase: 'before_prompt', reason: 'startup_bound', signal: 'SIGINT', at: iso() } : promptFacts.pluginStop;

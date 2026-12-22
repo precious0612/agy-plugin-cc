@@ -10,7 +10,7 @@ import { PLUGIN_ROOT, readPromptTemplate, readSchema } from '../assets.mjs';
 import { detect } from '../context.mjs';
 import { GitError, collectFacts } from '../git.mjs';
 import { waitLaunched } from '../job-wait.mjs';
-import { launch } from '../launch.mjs';
+import { launch, takeFirstRunNotice } from '../launch.mjs';
 import { gateLaunch } from '../launch-gate.mjs';
 import { renderEstimate, renderLoadDisclosure } from '../render-review.mjs';
 import { renderWaitNotice } from '../render-status.mjs';
@@ -19,7 +19,7 @@ import { pruneFolders } from '../review-context.mjs';
 import { DEFAULT_LIMITS, estimate, loadDisclosureCounts, resolveReviewTarget } from '../review-target.mjs';
 import { SCHEMA_VERSION, checkStateRootArgument } from '../state.mjs';
 import { workspaceKey } from '../workspace.mjs';
-import { COMMON_VALUES, COMPANION_ENTRY, fail, nonce, rawArgumentsOf, report, sessionOf, usageError } from './cli-contract.mjs';
+import { COMMON_VALUES, COMPANION_ENTRY, fail, nonce, rawArgumentsOf, report, reportLaunch, sessionOf, usageError } from './cli-contract.mjs';
 
 /** The argv grammar of `review`. */
 export const grammar = Object.freeze({ values: COMMON_VALUES, flags: ['estimate', 'wait', 'background', 'json'] });
@@ -164,27 +164,31 @@ export const runReviewCall = async (call, options, env) => {
   const workspaceDir = join(gate.root, 'workspaces', workspace.key);
   if (existsSync(workspaceDir)) pruneFolders(workspaceDir);
   const request = requestOf(call, options, env, workspace, resolved.target, resolved.counts, gate.verdict.placement);
-  const { jobId, jobDir, firstRunNotice } = launch({ stateRoot: gate.root, workspace, request, assets: assetsOf(call.variant), companionPath: COMPANION_ENTRY });
+  const { jobId, jobDir } = launch({ stateRoot: gate.root, workspace, request, assets: assetsOf(call.variant), companionPath: COMPANION_ENTRY });
   call.consume?.();
-  const disclosure = `${firstRunNotice ? `${firstRunNotice}\n\n` : ''}${renderLoadDisclosure(resolved.counts).join('\n')}\n`;
+  const disclosure = `${renderLoadDisclosure(resolved.counts).join('\n')}\n`;
   const label = LABELS[call.variant];
   if (call.mode === 'background') {
-    return report(
+    return reportLaunch(
       json,
       { ok: true, job: { id: jobId, state: 'queued' }, loadDisclosure: resolved.counts },
       `${disclosure}Agy ${label} job ${jobId} started in the background.\nCheck it with: /agy:status ${jobId}\n`,
+      gate.root,
+      takeFirstRunNotice,
     );
   }
   const waited = await waitLaunched(jobDir, jobId, env);
   const { view, records } = waited.observation;
   if (!view.terminal) {
-    return report(
+    return reportLaunch(
       json,
       { ok: true, job: view, loadDisclosure: resolved.counts },
       `${disclosure}Agy ${label} job ${jobId} started.\n${renderWaitNotice(view, waited.slice, waited.pollMs)}`,
+      gate.root,
+      takeFirstRunNotice,
     );
   }
-  return report(json, { ...resultPayload(view, records), loadDisclosure: resolved.counts }, `${disclosure}${renderStored(records, view, false, nonce())}`);
+  return reportLaunch(json, { ...resultPayload(view, records), loadDisclosure: resolved.counts }, `${disclosure}${renderStored(records, view, false, nonce())}`, gate.root, takeFirstRunNotice);
 };
 
 /**

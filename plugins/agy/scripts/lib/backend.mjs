@@ -14,7 +14,9 @@ import * as policy from './preflight.mjs';
  * @property {string} kind - The job kind: review, task, gate or seed.
  * @property {string} cwd - The working folder of agy.
  * @property {string[]} addDirs - The extra folders that agy may read.
- * @property {string} turnText - The prompt of the turn.
+ * @property {string} [turnText] - Required after preflight.
+ * @property {'sandboxed' | 'denied' | null} [commandMode] - The read-only command policy.
+ * @property {ReturnType<typeof printMode.pickInstallation>} [installation] - The installation selected at preflight.
  * @property {string | null} schemaPath - The output schema file, or null.
  * @property {string | null} resume - The conversation id to resume, or null.
  * @property {string} permissionProfile - The permission profile; every RunSpec names one.
@@ -27,8 +29,7 @@ import * as policy from './preflight.mjs';
  * @property {boolean} [permissionsProbe] - Whether the worker runs `confirmProfile` before `start`.
  * @property {object | null} [initCheck] - The expectations that the init event must meet before the prompt; absent sends the prompt at once.
  * @property {import('./backend-print-probe.mjs').ProbeFacts | null} [probeFacts] - The facts of the permissions probe that `confirm` reads with the init event.
- * @property {import('./agy-profiles.mjs').UserLists} [userLists] - The user's lists of the preflight read; absent makes the adapter read the deny rules itself.
- * @property {boolean} [terminalSandbox] - Whether a write task requests agy's terminal sandbox.
+ * @property {import('./agy-profiles.mjs').UserLists} [userLists] - The user's lists of the preflight read; absent makes the adapter read the lists itself.
  * @property {string} [transport] - The transport that the preflight chose; print mode when absent.
  * @property {import('./supervision.mjs').Bounds | null} [supervision] - The bounds of the job class for the run; the permissions probe reads its startup bound at `startup.boundMs`.
  * @property {{agyPath: string, version: string, identity: object | null}} [spawn] - The facts of the review spawn that the adapter adds before `confirm` judges the init event.

@@ -304,6 +304,15 @@ test('review rule 9: denial evidence is degraded with a valid review and failed 
   assert.deepEqual(pair(classifyReview(facts({ toolSteps: [step('run_command', 'effect', 'error')] }))), ['degraded', 'soft_denied'], 'an ERROR effect step with unknown text is a denial');
 });
 
+test('read-only reviews accept web steps and require evidence to classify a web error as a denial', () => {
+  const page = step('read_url_content', 'web', 'done');
+  const search = step('search_web', 'web', 'error');
+  assert.deepEqual(pair(classifyReview(facts({ toolSteps: [page] }), { readPaths: [{ stepIndex: page.stepIndex, inside: false }] })), ['completed', null]);
+  assert.deepEqual(pair(classifyReview(facts({ toolSteps: [search] }))), ['completed', null]);
+  const denial = { source: 'step', kind: 'approval_unavailable', action: 'custom', stepIndex: search.stepIndex, tool: search.name, text: 'user denied permission' };
+  assert.deepEqual(pair(classifyReview(facts({ toolSteps: [search], denials: [denial] }))), ['degraded', 'soft_denied']);
+});
+
 test('review rule 10: no valid ReviewResult ends failed with schema_invalid and its JSON pointers', () => {
   const classification = classifyReview(facts({ structuredOutput: { ...REVIEW, verdict: 'maybe' } }));
   assert.deepEqual(pair(classification), ['failed', 'schema_invalid']);
@@ -347,7 +356,7 @@ test('the shared slots of rules 2 and 8 answer task and seed tables and leave th
 test('notices quote counts, checked tool names and fixed labels only', () => {
   const classification = classifyReview(
     facts({ decodeFailures: 2, unknownEvents: 1, otherToolErrors: [{ stepIndex: 4, tool: 'read_file', text: 'not found' }, { stepIndex: 5, tool: 'Weird Tool!', text: 'x' }], confirmation: { ok: true, problems: [], savedPermission: 'always-proceed' } }),
-    { drift: { change: { changed: true, added: ['a'], removed: [], modified: ['b'], partial: false } }, missingGitProtections: ['attr-source'], dirtyBranchReview: true },
+    { commandMode: 'denied', drift: { change: { changed: true, added: ['a'], removed: [], modified: ['b'], partial: false } }, missingGitProtections: ['attr-source'], dirtyBranchReview: true },
   );
   const ids = classification.notices.map((entry) => entry.id);
   for (const id of ['drift', 'dirty_branch_review', 'decode_failures', 'unknown_events', 'other_tool_error', 'git_protection_missing', 'saved_permission_accepted']) assert.ok(ids.includes(id), id);

@@ -18,7 +18,7 @@
      "invoke_subagent",
      "view_file"
     ],
-    "permission_mode": "request-review"
+    "permission_mode": "proceed-in-sandbox"
    }
   },
   {

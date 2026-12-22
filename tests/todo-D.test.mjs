@@ -17,4 +17,4 @@ test.todo('Argument canary [host suite]: quote, $(...) and backquote run nothing
 
 test.todo('HC-7 [host suite]: forwarder approval, classifier and failed Agent call facts; argument canary');
 test.todo('LC-12 [live suite]: write and read-only tasks in an untrusted repository; outside allow rule');
-test.todo('LC-13 [live suite]: write task with the terminal-sandbox option per agy version and platform');
+test.todo('LC-13 [live suite]: sandboxed write task per agy version and platform');

@@ -27,7 +27,6 @@ const flags = (overrides = {}) => ({
   resume: false,
   fresh: false,
   readOnly: false,
-  terminalSandbox: false,
   model: null,
   effort: null,
   taskText: 'fix the failing test',
@@ -58,24 +57,23 @@ const candidate = (overrides = {}) => ({
 });
 
 test('parseTaskArgs keeps the task text after the leading flags verbatim', () => {
-  const parsed = parseTaskArgs("--model gemini-3-pro --effort high --resume --terminal-sandbox fix the 'quoted' $(touch x) `y` bug  ");
+  const parsed = parseTaskArgs("--model gemini-3-pro --effort high --resume fix the 'quoted' $(touch x) `y` bug --terminal-sandbox --background  ");
   assert.equal(parsed.ok, true);
   assert.deepEqual(parsed.value, {
     wait: false,
     background: false,
     resume: true,
     fresh: false,
-    terminalSandbox: true,
     model: 'gemini-3-pro',
     effort: 'high',
-    taskText: "fix the 'quoted' $(touch x) `y` bug",
+    taskText: "fix the 'quoted' $(touch x) `y` bug --terminal-sandbox --background",
   });
   assert.equal(parseTaskArgs('').value.taskText, '');
   assert.equal(parseTaskArgs('--wait').value.wait, true);
 });
 
 test('Rescue arguments: the args file cannot carry --read-only, and malformed flags end with usage_error', () => {
-  for (const text of ['--read-only explain the code', '--wait --wait fix it', '--model /etc/passwd fix it', '--effort', '--unknown fix it']) {
+  for (const text of ['--read-only explain the code', '--wait --wait fix it', '--model /etc/passwd fix it', '--effort', '--unknown fix it', '--terminal-sandbox --wait fix it', '--wait --terminal-sandbox fix it', '--resume --terminal-sandbox']) {
     const parsed = parseTaskArgs(text);
     assert.equal(parsed.ok, false, text);
     assert.equal(parsed.error.type, 'usage_error', text);
@@ -100,7 +98,6 @@ test('validateTaskRequest refuses the call contexts and the contradicting choice
     [flags(), facts({ stateRootInside: true }), 'invalid_state_root'],
     [flags({ wait: true, background: true }), facts(), 'usage_error'],
     [flags({ resume: true, fresh: true }), facts({ candidate: candidate() }), 'usage_error'],
-    [flags({ terminalSandbox: true, readOnly: true }), facts(), 'usage_error'],
     [flags({ taskText: '   ' }), facts(), 'usage_error'],
     [flags({ resume: true }), facts(), 'usage_error'],
   ];
@@ -122,7 +119,7 @@ test('One driver per conversation: a follow-up of a driven or ticketed conversat
 });
 
 test('a fresh request freezes the write profile, the wait default and the workspace root as cwd', () => {
-  const verdict = validateTaskRequest(flags({ model: 'gemini-3-pro', terminalSandbox: true }), facts());
+  const verdict = validateTaskRequest(flags({ model: 'gemini-3-pro' }), facts());
   assert.equal(verdict.ok, true);
   assert.deepEqual(
     { ...verdict.value, flags: undefined },
@@ -144,7 +141,6 @@ test('a fresh request freezes the write profile, the wait default and the worksp
       ticketId: facts().ticketId,
       mintedAt: MINTED,
       followUp: null,
-      terminalSandbox: true,
       taskText: 'fix the failing test',
       cwd: WORKSPACE.root,
     },
@@ -164,7 +160,7 @@ test('a follow-up names the newest job of the conversation, keeps its cwd and ac
 });
 
 test('generative: every accepted request has consistent choices and every refusal has a reason', () => {
-  const words = ['fix it', '', '  ', 'continue'];
+  const words = ['fix it', '', '  ', 'continue', 'explain --terminal-sandbox --fresh'];
   forAll(400, 31, (random) => {
     const pick = (values) => values[Math.floor(random() * values.length)];
     const requestFlags = flags({
@@ -173,11 +169,22 @@ test('generative: every accepted request has consistent choices and every refusa
       resume: random() < 0.4,
       fresh: random() < 0.3,
       readOnly: random() < 0.4,
-      terminalSandbox: random() < 0.3,
       effort: pick([null, ...EFFORT_LEVELS, 'none', 'minimal']),
       model: pick([null, randomString(random, 'abc-123', 8) || null]),
       taskText: pick(words),
     });
+    const { readOnly, ...rawFlags } = requestFlags;
+    const { wait, background, resume, fresh, model, effort, taskText } = rawFlags;
+    const raw = [
+      wait && '--wait', background && '--background', resume && '--resume', fresh && '--fresh',
+      model && `--model ${model}`, effort && `--effort ${effort}`, taskText,
+    ].filter(Boolean).join(' ');
+    const parsed = parseTaskArgs(raw);
+    if (model?.startsWith('-')) {
+      assert.deepEqual(parsed, { ok: false, error: { type: 'usage_error', message: '--model needs a value.' } });
+    } else {
+      assert.deepEqual(parsed, { ok: true, value: { ...rawFlags, taskText: taskText.trimEnd() } });
+    }
     const callFacts = facts({
       delegated: random() < 0.1,
       sessionId: random() < 0.1 ? null : SESSION,
@@ -191,13 +198,12 @@ test('generative: every accepted request has consistent choices and every refusa
       !callFacts.stateRootInside &&
       !(requestFlags.wait && requestFlags.background) &&
       !(requestFlags.resume && requestFlags.fresh) &&
-      !(requestFlags.terminalSandbox && requestFlags.readOnly) &&
       (requestFlags.effort === null || EFFORT_LEVELS.includes(requestFlags.effort)) &&
       (requestFlags.resume || requestFlags.taskText.trim() !== '') &&
       (!requestFlags.resume || callFacts.candidate?.driver === 'idle');
     assert.equal(verdict.ok, acceptable);
     if (verdict.ok) {
-      assert.equal(verdict.value.profile, requestFlags.readOnly ? 'task-read-only' : 'task-write');
+      assert.equal(verdict.value.profile, readOnly ? 'task-read-only' : 'task-write');
       assert.equal(verdict.value.wait, !requestFlags.background);
       assert.equal(verdict.value.resume !== null, requestFlags.resume);
     } else {

@@ -4,17 +4,21 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { acceptedVersions, text as disclosureText } from '../plugins/agy/scripts/lib/disclosure.mjs';
 import { BREAKER_BASE_MS, emptyState, msToIso } from '../plugins/agy/scripts/lib/gate-policy.mjs';
 import { maskedMessage, onSessionStart, runGatedStop } from '../plugins/agy/scripts/lib/gate-hook.mjs';
+import { takeFirstRunNotice } from '../plugins/agy/scripts/lib/launch.mjs';
+import { renderGateResult } from '../plugins/agy/scripts/lib/render-gate.mjs';
 import { markOf, takeMark } from '../plugins/agy/scripts/lib/gate-window.mjs';
 import { createGateState, createMark, readNewestMark, readNewestState, readSuspension, writeConfig, writeGate } from '../plugins/agy/scripts/lib/state-gate.mjs';
 import { SCHEMA_VERSION, ensureWorkspace, openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
 import { FAKE_AGY, makeTempDir } from './helpers.mjs';
+import { hookEnv, runWithOpenStdin } from './fixtures/state/E-stop-entry-runs.mjs';
 import { settleJobs } from './runtime-fixture.mjs';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -22,7 +26,7 @@ const OTHER = '22222222-2222-4222-8222-222222222222';
 const ENABLED_AT = '2026-12-01T00:00:00.000Z';
 const HOLDER = Object.freeze({ pid: process.pid, startedAt: 'Thu Dec 10 10:00:00 2026', command: 'node' });
 
-const makeGate = async (t, { mark = true } = {}) => {
+const makeGate = async (t, { mark = true, disclosureVersion = 'v1' } = {}) => {
   const base = makeTempDir(t);
   const repo = join(base, 'repo');
   mkdirSync(join(repo, 'src'), { recursive: true });
@@ -37,7 +41,7 @@ const makeGate = async (t, { mark = true } = {}) => {
   assert.ok(openRoot(stateRoot, { create: true }).ok);
   const workspace = workspaceKey(repo);
   ensureWorkspace(stateRoot, workspace);
-  writeGate(stateRoot, workspace.key, { schemaVersion: SCHEMA_VERSION, enabledAt: ENABLED_AT, disclosureVersion: 'v1' });
+  writeGate(stateRoot, workspace.key, { schemaVersion: SCHEMA_VERSION, enabledAt: ENABLED_AT, disclosureVersion });
   if (mark) {
     const taken = await takeMark(repo, 30_000);
     createMark(stateRoot, workspace.key, SESSION, markOf(taken.snapshot, ENABLED_AT, 'setup'));
@@ -61,7 +65,7 @@ const fakeLauncher = (gate, finish) => {
     launches.push({ ...request, jobId: id, jobDir: dir });
     const ended = finish(request, launches.length);
     if (ended) {
-      writeFileSync(join(dir, 'result.json'), JSON.stringify({ schemaVersion: 1, jobId: id, kind: 'gate', outcome: ended.outcome, verdict: ended.verdict ?? null, facts: null }));
+      writeFileSync(join(dir, 'result.json'), JSON.stringify({ schemaVersion: 1, jobId: id, kind: 'gate', outcome: ended.outcome, verdict: ended.verdict ?? null, notices: ended.notices, facts: null }));
       writeFileSync(join(dir, 'state.json'), JSON.stringify({ schemaVersion: 1, jobId: id, kind: 'gate', state: ended.outcome.state, failureClass: ended.outcome.failureClass }));
     } else {
       writeFileSync(join(dir, 'state.json'), JSON.stringify({ schemaVersion: 1, jobId: id, kind: 'gate', state: 'running', phase: 'review', worker: { pid: process.pid } }));
@@ -88,7 +92,7 @@ const deps = (gate, overrides = {}) => {
         calls.lease += 1;
         return { status: 'taken', release: () => (calls.released += 1) };
       },
-      disclosureVersion: () => 'v1',
+      acceptedDisclosureVersions: () => ['v1'],
       grants: () => [],
       launchGate: () => ({ ok: true, placement: { kind: 'hook' } }),
       activeJobs: () => [],
@@ -110,6 +114,97 @@ const stop = (gate, overrides = {}, input = {}) =>
   runGatedStop({ session_id: SESSION, cwd: gate.repo, stop_hook_active: false, last_assistant_message: 'Done. password=hunter22', ...input }, gate.data, () => 1000, overrides);
 
 const json = (output) => (output.stdout === '' ? null : JSON.parse(output.stdout));
+
+const firstNotice = disclosureText('first-run').trim();
+const noticesPath = (gate) => join(gate.stateRoot, 'notices');
+
+const withRealNotice = (gate, overrides = {}) => deps(gate, { firstRunNotice: takeFirstRunNotice, ...overrides }).deps;
+
+const checkNextNotice = async (gate) => {
+  assert.equal(existsSync(noticesPath(gate)), false);
+  const overrides = withRealNotice(gate, { activeJobs: () => ['task-abc'] });
+  const output = json(await stop(gate, overrides));
+  assert.equal(output.systemMessage.split(firstNotice).length, 2);
+  const next = json(await stop(gate, overrides));
+  assert.ok(!next.systemMessage.includes(firstNotice));
+};
+
+test('the hook starts a review for either accepted consent and skips unsupported or partial versions', async (t) => {
+  const accepted = acceptedVersions('gate');
+  for (const stored of [...accepted, 'unsupported', accepted[1].slice(0, -1)]) {
+    const gate = await makeGate(t, { disclosureVersion: stored });
+    gate.edit('src/calc.js', 'export const one = 2;\n');
+    const launcher = fakeLauncher(gate, () => completed({ decision: 'ALLOW', reason: 'fine', paths: [] }));
+    const { acceptedDisclosureVersions: _stub, ...overrides } = deps(gate, { launch: launcher.launch }).deps;
+    const output = json(await stop(gate, overrides));
+    if (accepted.includes(stored)) {
+      assert.equal(launcher.launches.length, 1);
+      assert.match(output.systemMessage, /ALLOW for 1 changed paths/);
+    } else {
+      assert.equal(launcher.launches.length, 0);
+      assert.match(output.systemMessage, /gate disclosure changed in this plugin version/);
+      assert.deepEqual(readNewestState(gate.stateRoot, gate.workspace.key, SESSION).read.value.noticesShown, ['disclosure_changed']);
+    }
+  }
+});
+
+test('silent allows and Stops without the lease leave the first-run notice available', async (t) => {
+  const gate = await makeGate(t);
+  assert.equal((await stop(gate, withRealNotice(gate), { stop_hook_active: true })).stdout, '');
+  assert.equal((await stop(gate, withRealNotice(gate))).stdout, '');
+  const held = withRealNotice(gate, { lease: async () => ({ status: 'held', release: () => {} }) });
+  assert.match(json(await stop(gate, held)).systemMessage, /runs in another process/);
+  await checkNextNotice(gate);
+});
+
+test('an input timeout leaves the first-run notice available', async (t) => {
+  const gate = await makeGate(t);
+  const options = { env: hookEnv({ env: { ...process.env, HOME: gate.base }, data: gate.data }), cwd: gate.repo };
+  const output = await runWithOpenStdin(options, 10_000);
+  assert.equal(output.code, 0);
+  assert.match(json(output).systemMessage, /hook input did not end/);
+  await checkNextNotice(gate);
+});
+
+test('an error releasing the lease after writing a gate decision leaves the first-run notice available', async (t) => {
+  const gate = await makeGate(t);
+  gate.edit('src/calc.js', 'export const one = 2;\n');
+  const launcher = fakeLauncher(gate, () => completed({ decision: 'ALLOW', reason: 'fine', paths: [] }));
+  const overrides = withRealNotice(gate, {
+    launch: launcher.launch,
+    lease: async () => ({
+      status: 'taken',
+      release: () => { throw new TypeError('lease release failed'); },
+    }),
+  });
+  const result = await stop(gate, overrides);
+  assert.match(json(result).systemMessage, /internal error \(TypeError\)/);
+  assert.match(result.stderr, /lease release failed/);
+  const stored = JSON.parse(readFileSync(join(launcher.launches[0].jobDir, 'gate-decision.json'), 'utf8'));
+  assert.equal(stored.decision, 'allow');
+  assert.ok(!stored.systemMessage.includes(firstNotice));
+  await checkNextNotice(gate);
+});
+
+test('an unwritable marker preserves a gate block, and a later Stop shows the notice only in its output', async (t) => {
+  const gate = await makeGate(t);
+  gate.edit('src/calc.js', 'export const one = 2;\n');
+  writeFileSync(noticesPath(gate), 'file in place of the notices folder');
+  const launcher = fakeLauncher(gate, () => completed({ decision: 'BLOCK', reason: 'fix it', paths: ['src/calc.js'] }));
+  const blocked = json(await stop(gate, withRealNotice(gate, { launch: launcher.launch })));
+  assert.equal(blocked.decision, 'block');
+  assert.ok(!blocked.systemMessage?.includes(firstNotice));
+  const stored = JSON.parse(readFileSync(join(launcher.launches[0].jobDir, 'gate-decision.json'), 'utf8'));
+  assert.equal(stored.decision, 'block');
+  assert.ok(!stored.systemMessage?.includes(firstNotice));
+  unlinkSync(noticesPath(gate));
+  const retried = json(await stop(gate, withRealNotice(gate, { launch: launcher.launch })));
+  assert.equal(retried.systemMessage.split(firstNotice).length, 2);
+  const latest = JSON.parse(readFileSync(join(launcher.launches.at(-1).jobDir, 'gate-decision.json'), 'utf8'));
+  assert.ok(!latest.systemMessage?.includes(firstNotice));
+  const next = json(await stop(gate, withRealNotice(gate, { launch: launcher.launch })));
+  assert.ok(!next?.systemMessage?.includes(firstNotice));
+});
 
 test('IT6 Gate run: the hook launches one gate job with the window, the waiter and the masked message, and an ALLOW moves the mark', async (t) => {
   const gate = await makeGate(t);
@@ -139,6 +234,32 @@ test('IT6 Gate run: the hook launches one gate job with the window, the waiter a
   const record = JSON.parse(readFileSync(join(launcher.launches[0].jobDir, 'gate-decision.json'), 'utf8'));
   assert.equal(record.decision, 'allow');
   assert.equal(calls.released, 1);
+});
+
+test('the gate Stop and result show the version notice once, except on an abandoned Stop', async (t) => {
+  const sentence = 'Commands stay off in this read-only job, because agy 1.5.25 is older than 1.5.32.';
+  for (const abandoned of [false, true]) {
+    const gate = await makeGate(t);
+    gate.edit('src/calc.js', 'export const one = 2;\n');
+    const notices = [
+      null, { id: 'stopped_mode', params: 'bad shape' }, { id: 'commands_off_version', params: { version: '1.5.25' } },
+      { id: 'schema_rule_files', params: { count: 1 } },
+    ];
+    const ended = abandoned ? failed('gate_abandoned') : completed({ decision: 'ALLOW', reason: 'fine', paths: [] });
+    const launcher = fakeLauncher(gate, () => ({ ...ended, notices }));
+    const output = json(await stop(gate, deps(gate, { launch: launcher.launch }).deps));
+    if (abandoned) {
+      assert.equal(output, null);
+      continue;
+    }
+    assert.deepEqual(output.systemMessage.split('\n'), ['agy review gate: ALLOW for 1 changed paths after 0 s.', sentence]);
+    const [{ jobDir }] = launcher.launches;
+    const result = JSON.parse(readFileSync(join(jobDir, 'result.json'), 'utf8'));
+    const gateDecision = JSON.parse(readFileSync(join(jobDir, 'gate-decision.json'), 'utf8'));
+    const view = renderGateResult({ ...result, gateDecision }, null, 'abc123abc123abc1', { head: [], block: [], notices: [] });
+    for (const line of output.systemMessage.split('\n')) assert.equal(view.split(line).length, 2);
+    assert.match(view, /Rule files can have changed the output format/);
+  }
 });
 
 test('gate outcome grounded BLOCK: the hook blocks with the reason, keeps the mark and counts the block', async (t) => {
@@ -292,7 +413,7 @@ test('failure policy: an internal error of the Stop entry allows with a notice; 
   const gate = await makeGate(t);
   assert.deepEqual(json(await stop(gate, deps(gate).deps, { session_id: '../x' })), { systemMessage: 'agy review gate: internal error (session_id). Claude stops without a review.' });
   const throwing = deps(gate, {
-    disclosureVersion: () => {
+    acceptedDisclosureVersions: () => {
       throw new TypeError('boom');
     },
   }).deps;
@@ -379,6 +500,14 @@ test('the first gated Stop of a new state root: the gate job sends the patch of 
   assert.equal(jobs.length, 1);
   const dir = join(gate.stateRoot, 'workspaces', gate.workspace.key, 'jobs', jobs[0]);
   const result = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
+  const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+  assert.equal(state.preflight.installation.version, '1.5.25');
+  assert.equal(state.commandMode, 'denied');
+  assert.equal(state.commandModeReason, process.platform === 'darwin' ? 'version' : 'platform');
+  const commandsOff = process.platform === 'darwin'
+    ? 'Commands stay off in this read-only job, because agy 1.5.25 is older than 1.5.32.'
+    : "Commands stay off in this read-only job, because the plugin uses agy's sandbox for read-only jobs on macOS only.";
+  assert.equal(output.systemMessage.split(commandsOff).length, 2);
   assert.notEqual(result.slot, '1', 'the preparation collected the patch of the tracked path');
   const sent = readFileSync(join(record, 'calls.ndjson'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).find((call) => call.kind === 'stream');
   assert.match(sent.stdin, /export const one = 3;/, 'the patch of src/calc.js reached the gate prompt');
@@ -387,5 +516,7 @@ test('the first gated Stop of a new state root: the gate job sends the patch of 
   assert.ok(!sent.stdin.includes(email), 'the e-mail address stays out of the gate prompt');
   assert.equal(existsSync(join(dir, 'message.txt')), false);
   assert.equal(output.decision, undefined);
-  assert.equal(JSON.parse(readFileSync(join(dir, 'gate-decision.json'), 'utf8')).decision, 'allow');
+  const decision = JSON.parse(readFileSync(join(dir, 'gate-decision.json'), 'utf8'));
+  assert.equal(decision.decision, 'allow');
+  assert.ok(!decision.systemMessage.includes(firstNotice));
 });

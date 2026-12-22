@@ -464,7 +464,7 @@ export const confirm = async (call, transferId) => {
     companionPath: COMPANION_ENTRY,
     moves: [{ from: paths.handoff, name: 'handoff.txt' }],
   });
-  return { form: 'launched', jobId: launched.jobId, jobDir: launched.jobDir, firstRunNotice: launched.firstRunNotice ?? null };
+  return { form: 'launched', jobId: launched.jobId, jobDir: launched.jobDir };
 };
 
 /**

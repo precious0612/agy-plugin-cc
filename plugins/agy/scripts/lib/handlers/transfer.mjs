@@ -5,13 +5,14 @@ import process from 'node:process';
 import { parseRawArguments } from '../args.mjs';
 import { text as disclosureText } from '../disclosure.mjs';
 import { waitLaunched } from '../job-wait.mjs';
+import { takeFirstRunNotice } from '../launch.mjs';
 import { renderWaitNotice } from '../render-status.mjs';
 import { renderStored, resultPayload } from '../render-result.mjs';
 import { renderTransferPreview, renderTransferResult } from '../render-transfer.mjs';
 import { confirm, discard, preview, pruneWorkspace } from '../transfer.mjs';
 import { workspaceKey } from '../workspace.mjs';
 import { gateLaunch } from '../launch-gate.mjs';
-import { COMMON_VALUES, fail, nonce, rawArgumentsOf, report, sessionOf, usageError } from './cli-contract.mjs';
+import { COMMON_VALUES, fail, nonce, rawArgumentsOf, report, reportLaunch, sessionOf, usageError } from './cli-contract.mjs';
 
 /**
  * The parsed raw `/agy:transfer` arguments. At most one of `confirm` and `discard` is present, and neither combines with `source` or `fresh`.
@@ -60,16 +61,16 @@ const runConfirm = async (call, transferId, wait, env, json) => {
   if (outcome.form === 'error') return fail(json, outcome.error);
   if (outcome.form === 'reuse') return report(json, { ok: true, transfer: { form: 'reuse' }, untrusted: { reuse: outcome.reuse } }, reuseText(outcome.reuse));
   const { jobId, jobDir } = outcome;
-  const notice = outcome.firstRunNotice ? `${outcome.firstRunNotice}\n\n` : '';
+  const takeNotice = call.ports.takeFirstRunNotice ?? takeFirstRunNotice;
   if (!wait) {
-    return report(json, { ok: true, job: { id: jobId, state: 'queued' } }, `${notice}Agy transfer seed job ${jobId} started in the background.\nCheck it with: status --args '${jobId}'\n`);
+    return reportLaunch(json, { ok: true, job: { id: jobId, state: 'queued' } }, `Agy transfer seed job ${jobId} started in the background.\nCheck it with: status --args '${jobId}'\n`, call.stateRoot, takeNotice);
   }
   const waited = await waitLaunched(jobDir, jobId, env);
   const { view, records } = waited.observation;
   if (!view.terminal) {
-    return report(json, { ok: true, job: view }, `${notice}Agy transfer seed job ${jobId} started.\n${renderWaitNotice(view, waited.slice, waited.pollMs)}`);
+    return reportLaunch(json, { ok: true, job: view }, `Agy transfer seed job ${jobId} started.\n${renderWaitNotice(view, waited.slice, waited.pollMs)}`, call.stateRoot, takeNotice);
   }
-  return report(json, resultPayload(view, records), `${notice}${renderStored(records, view, false, nonce())}`);
+  return reportLaunch(json, resultPayload(view, records), renderStored(records, view, false, nonce()), call.stateRoot, takeNotice);
 };
 
 const runDiscard = (call, transferId, json) => {
@@ -86,7 +87,7 @@ const runDiscard = (call, transferId, json) => {
  *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call.
- * @param {Partial<import('../transfer.mjs').TransferPorts>} [ports] - Replacements of the default ports of the transfer steps.
+ * @param {Partial<import('../transfer.mjs').TransferPorts> & {takeFirstRunNotice?: typeof takeFirstRunNotice}} [ports] - Replacements of the default ports of the transfer steps and notice marker.
  * @returns {Promise<number>} The exit status.
  */
 export const run = async (options, env, ports = {}) => {

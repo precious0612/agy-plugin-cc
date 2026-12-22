@@ -73,12 +73,12 @@ export const ACTIVE = true;
  * @property {(ms: number) => Promise<void>} sleep - Waits a number of milliseconds.
  * @property {(pid: number) => Promise<import('./process.mjs').ProcessIdentity | null>} identity - Reads the identity of a process.
  * @property {(stateRoot: string, workspaceKey: string, sessionId: string, holder: import('./process.mjs').ProcessIdentity) => Promise<{status: 'taken' | 'held', release: () => void}>} lease - Takes the gate lease of the session.
- * @property {() => string} disclosureVersion - The version of the gate disclosure that this plugin version ships.
+ * @property {() => readonly string[]} acceptedDisclosureVersions - The gate disclosure versions that still authorize a review.
  * @property {(text: string) => string} redact - Masks Claude's message.
  * @property {(context: {stateRoot: string, dataFolder: string, workspace: {root: string, key: string}, workingFolder: string}) => import('./readiness-gate.mjs').CoveringGrant[]} grants - Evaluates readiness check R21.
  * @property {(context: {stateRoot: string, dataFolder: string, workspace: {root: string, key: string}}) => Promise<import('./readiness.mjs').LaunchVerdict> | import('./readiness.mjs').LaunchVerdict} launchGate - Decides the hook launch.
  * @property {(stateRoot: string, workspaceKey: string, sessionId: string) => string[]} activeJobs - Lists the active jobs of the session lineage.
- * @property {(stateRoot: string) => string | null} firstRunNotice - Takes the first-run marker and returns the first-run notice, or null when another call took it.
+ * @property {(stateRoot: string) => string | null} firstRunNotice - Returns the notice when it takes the first-run marker, or null when the marker exists or cannot be written.
  * @property {(stateRoot: string, sessionId: string) => string | null} predecessorOf - Names the session that /clear replaced, from the link record.
  * @property {(stateRoot: string, workspaceKey: string, root: string, mark: import('./state-gate.mjs').TurnMark | null) => import('./gate-window.mjs').AttributionRecord[]} jobRecords - Reads the job records for the attribution.
  * @property {(failureClass: string) => string | null} fixFor - The fix text of a failure class.
@@ -98,6 +98,7 @@ const WRITES_READ_BYTES = 2 * WRITES_CAP_BYTES;
 // WHY: the probe record holds up to 1 MiB of probe output, which JSON escaping can grow several times.
 const PROBE_READ_BYTES = 16 * 1024 * 1024;
 const PROBE_FILE = 'probe.json';
+const DENIED_PROBE_FILE = 'probe-denied.json';
 // WHY: a drift record lists up to 100,000 entries, each with its path, type, size and time.
 const DRIFT_READ_BYTES = 32 * 1024 * 1024;
 
@@ -287,7 +288,7 @@ export const defaultDeps = (env, cwd) => ({
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   identity: (pid) => processes.identity(pid),
   lease: takeGateLease,
-  disclosureVersion: () => disclosure.version('gate'),
+  acceptedDisclosureVersions: () => disclosure.acceptedVersions('gate'),
   redact: (text) => redaction.redact(text, env.HOME ?? env.USERPROFILE ?? null).text,
   grants: (context) => collectGrants({ ...context, env }),
   launchGate: (context) => hookLaunchVerdict({ ...context, env }),
@@ -337,7 +338,6 @@ const readStepThree = ({ deps, stateRoot, workspace, sessionId }) => {
       sessionState: newest.read.status === 'valid' ? newest.read.value : null,
       nowMs: deps.now(),
       activeJobIds,
-      firstRunNotice: deps.firstRunNotice(stateRoot),
     },
   };
 };
@@ -374,7 +374,7 @@ const GATHERERS = Object.freeze({
     const read = readSuspension(ctx.stateRoot, ctx.workspace.key, facts.gate.config.enabledAt);
     return { facts: { suspension: read.status === 'valid' ? read.value : null }, context: {} };
   },
-  5: async (ctx) => ({ facts: { disclosureVersion: ctx.deps.disclosureVersion() }, context: {} }),
+  5: async (ctx) => ({ facts: { acceptedDisclosureVersions: ctx.deps.acceptedDisclosureVersions() }, context: {} }),
   7: async (ctx) => ({
     facts: { grants: readinessGate.ACTIVE ? ctx.deps.grants({ stateRoot: ctx.stateRoot, dataFolder: ctx.dataFolder, workspace: ctx.workspace, workingFolder: ctx.workingFolder }) : [] },
     context: {},
@@ -387,7 +387,7 @@ const GATHERERS = Object.freeze({
 });
 
 /**
- * Tells whether the permissions probe of a gate job missed its startup bound, as `probe.json` records it.
+ * Tells whether the last recorded permissions probe of a gate job missed its startup bound.
  *
  * A probe stop with sign-in, network or sandbox evidence takes its startup class, so a
  * `profile_unconfirmed` with a missed probe bound has no startup evidence.
@@ -396,7 +396,10 @@ const GATHERERS = Object.freeze({
  * @returns {boolean} True when the probe record passes the reader checks and names a missed bound.
  */
 const probeMissedBound = (jobDir) => {
-  const read = readChecked(join(jobDir, PROBE_FILE), { maxBytes: PROBE_READ_BYTES });
+  const limits = { maxBytes: PROBE_READ_BYTES };
+  const denied = readChecked(join(jobDir, DENIED_PROBE_FILE), limits);
+  // WHY: the initial probe cannot explain a failed confirmation of the replacement overlay.
+  const read = denied.status === 'absent' ? readChecked(join(jobDir, PROBE_FILE), limits) : denied;
   return read.status === 'valid' && read.value?.facts?.missedBound === true;
 };
 
@@ -454,7 +457,7 @@ const runGate = async (ctx, facts) => {
     }
   })();
   if (!launched) {
-    return { jobId: null, jobDir: null, outcome: { state: 'failed', failureClass: 'launch_failed', schemaErrors: [] }, deadline: false, verdict: null, startupBoundMissed: false, durationMs: clock() - launchedAt };
+    return { jobId: null, jobDir: null, outcome: { state: 'failed', failureClass: 'launch_failed', schemaErrors: [] }, deadline: false, verdict: null, notices: [], startupBoundMissed: false, durationMs: clock() - launchedAt };
   }
   const { jobId, jobDir } = launched;
   const waitEnd = async () => {
@@ -470,7 +473,7 @@ const runGate = async (ctx, facts) => {
   const durationMs = clock() - launchedAt;
   if (!ended) {
     createExclusive(join(jobDir, 'cancel.json'), { schemaVersion: SCHEMA_VERSION, requestedAt: new Date(deps.now()).toISOString(), requestedBy: sessionId });
-    return { jobId, jobDir, outcome: null, deadline: true, verdict: null, startupBoundMissed: false, durationMs };
+    return { jobId, jobDir, outcome: null, deadline: true, verdict: null, notices: [], startupBoundMissed: false, durationMs };
   }
   const result = ended.records.result;
   const outcome = ended.view.source === 'reap' || !result ? { state: ended.view.state, failureClass: ended.view.failureClass, schemaErrors: [] } : result.outcome;
@@ -481,6 +484,7 @@ const runGate = async (ctx, facts) => {
     outcome,
     deadline: false,
     verdict: VERDICT_STATES.has(outcome.state) ? result?.verdict ?? null : null,
+    notices: result?.notices ?? [],
     startupBoundMissed,
     durationMs,
     fix: outcome.failureClass ? deps.fixFor(outcome.failureClass) : null,
@@ -566,28 +570,30 @@ export const runGatedStop = async (input, dataFolder, clock, overrides = {}) => 
       build: null,
       snapshotAt: null,
     });
-    try {
-      const decideFrom = async (facts, gathered) => {
-        const answer = guard(facts);
-        const context = { ...ctx, ...gathered };
-        if ('decided' in answer) return { decided: answer.decided, facts, run: null, context };
-        if (answer.pendingStep === 13) {
-          const run = await runGate(context, facts);
-          // WHY: the run can take a whole class cap, so the breaker, its retry time and the decision time read the clock at the end of the run.
-          return { decided: decide({ ...facts, nowMs: deps.now(), nonce: randomBytes(8).toString('hex') }, run), facts, run, context };
-        }
-        const gatherer = GATHERERS[answer.pendingStep];
-        if (!gatherer) throw new Error(`The gate hook has no facts for step ${answer.pendingStep}.`);
-        const step = await gatherer(context, facts);
-        return decideFrom({ ...facts, ...step.facts }, { ...gathered, ...step.context });
-      };
-      const { decided, facts, run, context } = await decideFrom({ stopHookActive: false, lease: lease.status }, {});
-      // WHY: a Stop that did not take the lease writes no gate file, so it cannot race the holder.
-      const final = lease.status === 'taken' ? applyDecision(decided, context, facts, run) : decided;
-      return outputOf(final);
-    } finally {
-      lease.release();
-    }
+    const decideFrom = async (facts, gathered) => {
+      const answer = guard(facts);
+      const context = { ...ctx, ...gathered };
+      if ('decided' in answer) return { decided: answer.decided, facts, run: null, context };
+      if (answer.pendingStep === 13) {
+        const run = await runGate(context, facts);
+        // WHY: the breaker and decision times must reflect the full time spent waiting for agy.
+        return { decided: decide({ ...facts, nowMs: deps.now(), nonce: randomBytes(8).toString('hex') }, run), facts, run, context };
+      }
+      const gatherer = GATHERERS[answer.pendingStep];
+      if (!gatherer) throw new Error(`The gate hook has no facts for step ${answer.pendingStep}.`);
+      const step = await gatherer(context, facts);
+      return decideFrom({ ...facts, ...step.facts }, { ...gathered, ...step.context });
+    };
+    const final = await decideFrom({ stopHookActive: false, lease: lease.status }, {})
+      .then(({ decided, facts, run, context }) => (
+        // WHY: a Stop that did not take the lease writes no gate file, so it cannot race the holder.
+        lease.status === 'taken' ? applyDecision(decided, context, facts, run) : decided
+      ))
+      .finally(() => lease.release());
+    const output = outputOf(final);
+    // WHY: the notice is for visible output, so a silent decision or a failed release leaves it available.
+    const notice = lease.status === 'taken' && output.stdout ? deps.firstRunNotice(stateRoot) : null;
+    return notice ? outputOf(addNotice(final, notice)) : output;
   } catch (error) {
     return outputOf(internalErrorDecision(errorLabel(error)), `agy stop hook: ${error?.message ?? String(error)}\n`);
   }

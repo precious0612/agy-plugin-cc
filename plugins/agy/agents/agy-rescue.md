@@ -33,11 +33,11 @@ Otherwise run this task line once, with the job id in place of `<job-id>`, and r
 node "${CLAUDE_PLUGIN_DATA}/launcher/agy-launcher.mjs" "${CLAUDE_PLUGIN_ROOT}" task --state-root '${CLAUDE_PLUGIN_DATA}/state' --ticket '<job-id>'
 ```
 
-Form B is every other prompt: a rescue request. Its leading flags are the options at its start, before the task text: `--wait`, `--background`, `--resume`, `--fresh`, `--terminal-sandbox`, `--read-only`, and `--model` or `--effort` with their values. Follow these steps.
+Form B is every other prompt: a rescue request. Its leading flags are the options at its start, before the task text: `--wait`, `--background`, `--resume`, `--fresh`, `--read-only`, and `--model` or `--effort` with their values. Follow these steps.
 
 Step 1. Decide the flags of the ticket line. Read-only intent wins over the write default, also for a follow-up.
 - When `--read-only` is one of the leading flags of the request, remove it from the request and add `--read-only` to the ticket line.
-- Add `--read-only` when the request asks only for investigation, diagnosis, review or research without edits.
+- Add `--read-only` when the request asks only for investigation, diagnosis, review or research without edits. Add it also when the request says that the work is read-only, such as the answer "yes, read-only".
 - Every other request runs as a write task.
 - When the request names an earlier job id, or clearly continues the latest finished agy work of this session, such as "continue", "keep going", "resume", "apply the top fix" or "dig deeper", add `--resume` to the ticket line. Do not add it when `--resume` or `--fresh` is one of the leading flags.
 - Leave every other leading flag in the request.

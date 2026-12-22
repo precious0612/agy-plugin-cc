@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Holds the `task-write` and `task-read-only` permission profiles: overlays, expected init facts and request tables, without effects. */
+/** @file Holds the `task-write` and `task-read-only` permission profiles: their overlays, init requirements and print-mode request tables. */
 
 import { reviewProfile } from './agy-profiles-review.mjs';
 
@@ -7,33 +7,29 @@ import { reviewProfile } from './agy-profiles-review.mjs';
  * The settings overlay that `--settings` applies to one session only, `profile.json` in the job folder.
  *
  * The overlay replaces each permission list that it names, so every profile carries the user's
- * lists of the read that yields the inheritance record. No overlay adds an allow or ask rule of its own.
+ * lists of the read that yields the inheritance record. The read-only profile allows web reads and converts asks to denies.
  *
  * @typedef {object} SettingsOverlay
  * @property {string} agentMode - The pinned agentMode: `accept-edits` for `task-write`, `""` (default mode) for the review and seed overlays.
- * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The pinned toolPermission; proceed-in-sandbox only for a write task with the terminal-sandbox option.
+ * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The pinned toolPermission; proceed-in-sandbox when sandboxed.
  * @property {false} allowNonWorkspaceAccess - The pinned outside access, always false.
- * @property {{allow?: string[], ask?: string[], deny: string[]}} permissions - `task-write` copies the user's three lists unchanged; the review and seed overlays hold their fixed deny rules with the user's deny rules appended.
+ * @property {{allow?: readonly string[], ask?: readonly string[], deny: readonly string[]}} permissions - `task-write` copies the user's three lists unchanged; the review and seed overlays hold their fixed deny rules with the user's deny rules appended.
  */
 
 /**
  * The facts that init must show before a task run gets its prompt, for one agy version.
  *
- * Task runs have no permissions probe. The adapter holds the prompt until init shows the expected
+ * The adapter holds the prompt until init shows the expected
  * cwd, permission mode, conversation and no agent. A reported value in `conflictModes` ends the run
  * at K4 with `inherited_config_conflict`; every other mismatch ends it with `profile_unconfirmed`.
- * Under the terminal-sandbox option the expected value is `terminalSandboxPermissionMode`: the
- * expectations of such a run name it as `permissionMode`, and it leaves `conflictModes`, so K4
- * does not apply to it.
  *
  * @typedef {object} TaskExpectations
  * @property {'task-write' | 'task-read-only'} profile - The profile name.
  * @property {string} version - The agy version of the run.
- * @property {string | null} entryVersion - The version of the per-version table entry in use; an older entry adds a notice; null when no entry exists.
- * @property {string | null} permissionMode - The expected `init.permission_mode` of the run: the table entry for `task-write`, proceed-in-sandbox under the terminal-sandbox option, `request-review` for `task-read-only`.
- * @property {'proceed-in-sandbox' | null} terminalSandboxPermissionMode - The expected value under the terminal-sandbox option; null for `task-read-only`, which refuses the option.
- * @property {string[]} conflictModes - The reported permission modes that end at K4: strict, always-proceed and proceed-in-sandbox, except the expected value.
- * @property {false} probe - Whether a permissions probe confirms the profile; task runs skip it.
+ * @property {'request-review' | 'proceed-in-sandbox'} permissionMode - The expected init mode, which is always proceed-in-sandbox for writes.
+ * @property {readonly string[]} conflictModes - The reported permission modes that end at K4 after excluding accepted values.
+ * @property {false | object} probe - The required permissions for sandboxed read-only tasks, otherwise false.
+ * @property {readonly string[]} [acceptedModes] - Accepted saved values.
  * @property {true} agentAbsent - Whether `init.agent` must be absent.
  * @property {true} cwdIsWorkspaceRoot - Whether `init.cwd` must equal the real path of the workspace root.
  * @property {true} conversationMatchesResume - Whether the `init.conversation_id` of a follow-up must equal the requested id.
@@ -63,21 +59,10 @@ import { reviewProfile } from './agy-profiles-review.mjs';
  * @property {RequestRow[]} rows - One row per request id.
  */
 
-/** The init permission modes that end a run at K4 when the profile does not expect them. */
-export const K4_PERMISSION_MODES = Object.freeze(['strict', 'always-proceed', 'proceed-in-sandbox']);
+/** The init permission modes that end a run at K4 when its profile does not accept them. */
+export const K4_PERMISSION_MODES = Object.freeze(['strict', 'always-proceed']);
 
 const TERMINAL_SANDBOX_MODE = 'proceed-in-sandbox';
-
-/**
- * The expected `init.permission_mode` of a `task-write` run per agy version.
- *
- * An entry holds the value that init of a recorded write run of that version reported: the
- * request-review value that the write overlay pins. A saved proceed-in-sandbox value that wins over
- * the overlay therefore leaves the expectation and ends the run at K4. A version without its own
- * entry uses the entry of the newest older version, and the expectations name that entry, so the
- * run adds a notice. The live contract suite adds entries.
- */
-export const TASK_WRITE_INIT_TABLE = Object.freeze({ '1.5.20': 'request-review' });
 
 const DOTTED_VERSION = /^\d+(?:\.\d+)*$/;
 
@@ -148,43 +133,37 @@ export const taskWriteProfile = Object.freeze({
    * Builds the overlay of a write task from the user's lists.
    *
    * The overlay copies the user's allow, ask and deny lists unchanged and adds no rule of its own,
-   * because it replaces each list that it names. The terminal-sandbox option pins
-   * proceed-in-sandbox on the user's request; every other run pins request-review.
+   * because it replaces each list that it names.
    *
    * @param {import('./agy-profiles.mjs').UserLists} userLists - The user's lists of the read that yields the inheritance record.
-   * @param {Partial<import('./backend.mjs').RunSpec>} [runSpec] - The RunSpec, for the terminal-sandbox option.
    * @returns {SettingsOverlay} The overlay.
    */
-  overlay: (userLists, runSpec = {}) => ({
+  overlay: (userLists) => Object.freeze({
     agentMode: 'accept-edits',
-    toolPermission: runSpec?.terminalSandbox ? TERMINAL_SANDBOX_MODE : 'request-review',
+    toolPermission: TERMINAL_SANDBOX_MODE,
     allowNonWorkspaceAccess: false,
-    permissions: { allow: [...(userLists.allow ?? [])], ask: [...(userLists.ask ?? [])], deny: [...(userLists.deny ?? [])] },
+    permissions: Object.freeze({
+      allow: Object.freeze([...(userLists.allow ?? [])]),
+      ask: Object.freeze([...(userLists.ask ?? [])]),
+      deny: Object.freeze([...(userLists.deny ?? [])]),
+    }),
   }),
   /**
    * Names the expected init facts of a write task for one agy version.
    *
    * @param {string} version - The agy version of the run.
-   * @param {{terminalSandbox?: boolean}} [options] - The terminal-sandbox option of the run.
    * @returns {TaskExpectations} The expectations.
    */
-  expectations: (version, { terminalSandbox = false } = {}) => {
-    const entryVersion = entryAtOrBelow(TASK_WRITE_INIT_TABLE, version);
-    const entry = entryVersion === null ? null : TASK_WRITE_INIT_TABLE[entryVersion];
-    const permissionMode = terminalSandbox ? TERMINAL_SANDBOX_MODE : entry;
-    return {
-      profile: 'task-write',
-      version,
-      entryVersion,
-      permissionMode,
-      terminalSandboxPermissionMode: TERMINAL_SANDBOX_MODE,
-      conflictModes: K4_PERMISSION_MODES.filter((mode) => mode !== permissionMode),
-      probe: false,
-      agentAbsent: true,
-      cwdIsWorkspaceRoot: true,
-      conversationMatchesResume: true,
-    };
-  },
+  expectations: (version) => Object.freeze({
+    profile: 'task-write',
+    version,
+    permissionMode: TERMINAL_SANDBOX_MODE,
+    conflictModes: K4_PERMISSION_MODES,
+    probe: false,
+    agentAbsent: true,
+    cwdIsWorkspaceRoot: true,
+    conversationMatchesResume: true,
+  }),
   /**
    * Returns the print-mode request table of a write task.
    *
@@ -192,42 +171,40 @@ export const taskWriteProfile = Object.freeze({
    */
   requestTable: () => printRequestTable('task-write', { allowsActions: true, askPermissionClass: null }),
   /**
-   * Returns the pinned flags of a write task: `--mode accept-edits`, `--sandbox` under the terminal-sandbox option and the requested `--effort`.
+   * Returns the pinned flags of a write task: `--mode accept-edits`, `--sandbox` and the requested `--effort`.
    *
    * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The flags.
    */
-  argv: (runSpec) => ['--mode', 'accept-edits', ...(runSpec?.terminalSandbox ? ['--sandbox'] : []), ...effortFlag(runSpec)],
+  argv: (runSpec) => ['--mode', 'accept-edits', '--sandbox', ...effortFlag(runSpec)],
 });
 
 /** The profile of a read-only task, which reuses the review overlay. */
 export const taskReadOnlyProfile = Object.freeze({
   name: 'task-read-only',
+  overlay: reviewProfile.overlay,
   /**
-   * Builds the overlay of a read-only task: the review overlay with the user's deny rules appended.
+   * Names the expected init facts for a read-only task and the global permissions checked in sandboxed mode.
    *
-   * @param {import('./agy-profiles.mjs').UserLists} userLists - The user's lists of the read that yields the inheritance record.
-   * @returns {SettingsOverlay} The overlay.
-   */
-  overlay: (userLists) => reviewProfile.overlay(userLists),
-  /**
-   * Names the expected init facts of a read-only task for one agy version.
-   *
-   * @param {string} version - The agy version of the run.
+   * @param {string} version - The installation version.
+   * @param {{commandMode?: string}} [options] - The selected mode.
    * @returns {TaskExpectations} The expectations.
    */
-  expectations: (version) => ({
-    profile: 'task-read-only',
-    version,
-    entryVersion: null,
-    permissionMode: 'request-review',
-    terminalSandboxPermissionMode: null,
-    conflictModes: [...K4_PERMISSION_MODES],
-    probe: false,
-    agentAbsent: true,
-    cwdIsWorkspaceRoot: true,
-    conversationMatchesResume: true,
-  }),
+  expectations: (version, options) => {
+    const { init, probe } = reviewProfile.expectations(version, options);
+    const permissionMode = init.permissionModes[0];
+    return Object.freeze({
+      profile: 'task-read-only',
+      version,
+      permissionMode,
+      acceptedModes: init.savedPermissionModes,
+      conflictModes: Object.freeze(K4_PERMISSION_MODES.filter((mode) => mode !== permissionMode && !init.savedPermissionModes.includes(mode))),
+      probe: options?.commandMode === 'sandboxed' ? probe : false,
+      agentAbsent: true,
+      cwdIsWorkspaceRoot: true,
+      conversationMatchesResume: true,
+    });
+  },
   /**
    * Returns the print-mode request table of a read-only task.
    *
@@ -235,10 +212,10 @@ export const taskReadOnlyProfile = Object.freeze({
    */
   requestTable: () => printRequestTable('task-read-only', { allowsActions: true, askPermissionClass: 'unclassified_tool' }),
   /**
-   * Returns the pinned flags of a read-only task: the requested `--effort` and no mode flag.
+   * Returns the pinned flags of a read-only task: the sandbox flag when selected and the requested effort.
    *
    * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The flags.
    */
-  argv: (runSpec) => effortFlag(runSpec),
+  argv: (runSpec) => [...reviewProfile.argv(runSpec), ...effortFlag(runSpec)],
 });

@@ -55,6 +55,7 @@
  * @property {string} requestLabel - The plugin label of the request: working tree, branch diff, gate window, write task, read-only task or transfer seed.
  * @property {string | null} requestText - The request text of the job, or null without one.
  * @property {string | null} target - The review target with its ref names, or null for other kinds.
+ * @property {'sandboxed' | 'denied' | null} commandMode - The recorded mode of a read-only job, or null.
  * @property {boolean} write - Whether the job may write the workspace.
  * @property {string | null} predecessor - The predecessor job of a follow-up, or null.
  * @property {{agyVersion: string | null, model: string | null, effort: string | null, mode: string | null, permissionMode: string | null, fallbackWarning: string | null}} run - The agy version, model, effort, mode, permission mode and fallback warning of the run; null marks an absence.
@@ -153,7 +154,7 @@ const TOOL_NAME = /^[a-z0-9_]{1,64}$/;
 const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLOCK_TIME = /T(\d{2}:\d{2}:\d{2})/;
 const LINEAGE_RELATIONS = new Set(['this session', 'linked session']);
-const ACTIVITIES = new Set(['reading', 'editing', 'command', 'subagents', 'other tool', 'none']);
+const ACTIVITIES = new Set(['reading', 'editing', 'reading the web', 'command', 'subagents', 'other tool', 'none']);
 const VIEW_FACT_KEYS = ['activity', 'phaseSince', 'lastEventAt', 'eventCount', 'lastStep', 'busy', 'quietSince', 'subagents', 'usageSoFar', 'runStartedAt', 'classCap', 'quietThreshold'];
 const COMMAND_BUSY = 'command-process';
 const BUSY_SOURCES = new Set(['open-step', COMMAND_BUSY]);
@@ -264,6 +265,8 @@ export const jobDetail = (kind, { request, state, result }) => {
     requestText: text(request?.taskText) ?? text(request?.focusText) ?? text(request?.rawArguments),
     target: targetOf(kind, request),
     write: Boolean(request?.write),
+    commandMode: ['review', 'gate', 'task'].includes(kind) && !request?.write && request?.profile !== 'task-write' &&
+      ['sandboxed', 'denied'].includes(state?.commandMode) ? state.commandMode : null,
     predecessor: text(request?.followUp?.predecessorId),
     run: {
       agyVersion: text(facts?.agyVersion) ?? text(state?.agy?.version),

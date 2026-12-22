@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { acceptedVersions } from '../plugins/agy/scripts/lib/disclosure.mjs';
 import {
   BLOCK_BUDGET,
   BREAKER_BASE_MS,
@@ -18,11 +19,16 @@ import {
   msToIso,
   renderOutput,
 } from '../plugins/agy/scripts/lib/gate-policy.mjs';
-import { forAll } from './generators.mjs';
+import { forAll, randomString } from './generators.mjs';
 
 const ENABLED_AT = '2026-12-01T00:00:00.000Z';
 const NOW = Date.parse('2026-12-10T10:00:00.000Z');
 const NONCE = 'f00dfeedcafe0001';
+const GATE_VERSIONS = acceptedVersions('gate');
+
+const gateWith = (disclosureVersion, enabledAt = ENABLED_AT) => ({
+  status: 'valid', config: { schemaVersion: 1, enabledAt, disclosureVersion },
+});
 
 const windowOf = (paths, hash = 'hash-1') => ({
   baseCommit: 'b'.repeat(40),
@@ -38,13 +44,12 @@ const stateWith = (fields) => ({ ...emptyState(ENABLED_AT), ...fields });
 const passing = (overrides = {}) => ({
   stopHookActive: false,
   lease: 'taken',
-  gate: { status: 'valid', config: { schemaVersion: 1, enabledAt: ENABLED_AT, disclosureVersion: 'v1' } },
+  gate: gateWith(GATE_VERSIONS[0]),
   sessionState: null,
   nowMs: NOW,
   activeJobIds: [],
-  firstRunNotice: null,
   suspension: null,
-  disclosureVersion: 'v1',
+  acceptedDisclosureVersions: GATE_VERSIONS,
   grants: [],
   window: { ok: true, window: windowOf(['src/a.js', 'src/b.js']), problem: null },
   failurePolicy: 'block',
@@ -82,7 +87,7 @@ test('gate guard steps ask for their facts in order and pass to the run at step 
     ['lease', 2],
     ['gate', 3],
     ['suspension', 4],
-    ['disclosureVersion', 5],
+    ['acceptedDisclosureVersions', 5],
     ['grants', 7],
     ['window', 8],
     ['launchVerdict', 12],
@@ -122,18 +127,38 @@ test('gate guard step 4: a suspension of the current enable time allows; notice 
 });
 
 test('gate guard step 5: another gate disclosure version allows; notice once per session', () => {
-  const first = decided(passing({ disclosureVersion: 'v2' }));
+  const gate = gateWith('unsupported');
+  const first = decided(passing({ gate }));
   assert.equal(first.source, 'step-5');
   assert.match(first.systemMessage, /gate disclosure changed in this plugin version/);
   assert.deepEqual(first.nextState.noticesShown, ['disclosure_changed']);
-  assert.equal(decided(passing({ disclosureVersion: 'v2', sessionState: first.nextState })).systemMessage, null);
+  assert.equal(decided(passing({ gate, sessionState: first.nextState })).systemMessage, null);
 });
 
 test('IT6 Consent version: a changed gate disclosure allows without a run, one notice per session, until a re-enable', () => {
-  const first = decided(passing({ disclosureVersion: 'v2' }));
-  const reenabled = passing({ disclosureVersion: 'v2', sessionState: first.nextState, gate: { status: 'valid', config: { schemaVersion: 1, enabledAt: '2026-12-09T00:00:00.000Z', disclosureVersion: 'v1' } } });
+  const first = decided(passing({ gate: gateWith('unsupported') }));
+  const reenabled = passing({ sessionState: first.nextState, gate: gateWith('unsupported', '2026-12-09T00:00:00.000Z') });
   assert.match(decided(reenabled).systemMessage, /gate disclosure changed/);
-  assert.deepEqual(guard(passing({ disclosureVersion: 'v2', gate: { status: 'valid', config: { schemaVersion: 1, enabledAt: ENABLED_AT, disclosureVersion: 'v2' } } })), { pendingStep: 13 });
+  assert.deepEqual(guard(passing({ sessionState: first.nextState, gate: gateWith(GATE_VERSIONS[0], '2026-12-09T00:00:00.000Z') })), { pendingStep: 13 });
+});
+
+test('gate guard step 5 accepts both consent versions and rejects a partial match', () => {
+  for (const stored of GATE_VERSIONS) {
+    assert.deepEqual(guard(passing({ gate: gateWith(stored) })), { pendingStep: 13 });
+    const partial = decided(passing({ gate: gateWith(stored.slice(0, -1)) }));
+    assert.equal(partial.source, 'step-5');
+    assert.deepEqual(partial.nextState.noticesShown, ['disclosure_changed']);
+  }
+});
+
+test('gate guard step 5 accepts a stored version exactly when the accepted list contains it', () => {
+  forAll(400, 1505, (random) => {
+    const stored = randomString(random, '0123456789abcdefghijklmnopqrstuvwxyz ABCDEF_-.é🧪', 64);
+    const answer = guard(passing({ gate: gateWith(stored) }));
+    const accepted = GATE_VERSIONS.includes(stored);
+    assert.equal(answer.pendingStep === 13, accepted, JSON.stringify(stored));
+    if (!accepted) assert.deepEqual(answer.decided.nextState.noticesShown, ['disclosure_changed']);
+  });
 });
 
 test('gate guard step 6: an open breaker allows with the retry time and starts no process', () => {
@@ -527,7 +552,7 @@ test('IT6 Output shape: no text or one JSON object, never exit 2, reason <= 1,00
   forAll(150, 6114, (random) => {
     const reason = 'x'.repeat(Math.floor(random() * 5000));
     const ends = [verdictRun('BLOCK', ['src/a.js'], reason || 'r'), failedRun('timeout'), verdictRun('ALLOW'), failedRun('gate_abandoned')];
-    const facts = passing({ activeJobIds: random() < 0.5 ? ['task-1'] : [], firstRunNotice: random() < 0.3 ? 'First run notice.' : null });
+    const facts = passing({ activeJobIds: random() < 0.5 ? ['task-1'] : [] });
     for (const end of ends) {
       const output = renderOutput(decide(facts, end));
       if (output === '') continue;
@@ -545,11 +570,10 @@ test('IT6 Output shape: no text or one JSON object, never exit 2, reason <= 1,00
   });
 });
 
-test('the running-task note and the first-run notice join the systemMessage', () => {
-  const decision = decide(passing({ activeJobIds: ['task-abc'], firstRunNotice: 'agy first run.' }), verdictRun('ALLOW'));
+test('the running-task note joins the systemMessage', () => {
+  const decision = decide(passing({ activeJobIds: ['task-abc'] }), verdictRun('ALLOW'));
   const lines = decision.systemMessage.split('\n');
   assert.equal(lines[1], 'agy job task-abc is still running. Check /agy:status and use /agy:cancel task-abc to stop it.');
-  assert.equal(lines[2], 'agy first run.');
 });
 
 test('the time conversions of the policy agree with the platform clock', () => {
@@ -562,3 +586,38 @@ test('the time conversions of the policy agree with the platform clock', () => {
   assert.equal(isoToMs('2026-12-10'), null);
   assert.equal(isoToMs(null), null);
 });
+
+test('a repeated gate decision still includes checked job notices', () => {
+  const begin = passing({ configInvalid: true });
+  const notices = [
+    undefined, { id: 'toString' }, { id: 'commands_off_version', params: { version: '1.5.31' } },
+    { id: 'commands_off_version', params: { version: '1.5.31' } }, { id: 'stopped_mode', params: 'bad shape' },
+  ];
+  const run = { jobId: 'gate-with-notices', outcome: { state: 'failed', failureClass: 'network_error' }, durationMs: 30, notices };
+  const first = decide(begin, run);
+  const repeated = decide({ ...begin, sessionState: first.nextState }, run);
+  const sentence = 'Commands stay off in this read-only job, because agy 1.5.31 is older than 1.5.32.';
+  assert.equal(first.systemMessage.split(sentence).length, 2);
+  assert.equal(repeated.systemMessage.split('\n').at(-1), sentence);
+  assert.match(first.systemMessage, /failure policy file of this workspace is invalid/);
+  assert.doesNotMatch(repeated.systemMessage, /failure policy file of this workspace is invalid/);
+  assert.equal(decide(passing(), { ...run, outcome: { state: 'failed', failureClass: 'gate_abandoned' } }).systemMessage, null);
+});
+
+for (const [group, end] of [
+  ['verdict', verdictRun('ALLOW')],
+  ['unavailable', failedRun('network_error')],
+  ['infrastructure', failedRun('agent_error')],
+  ['breach', failedRun('read_only_violation')],
+  ['integrity', failedRun('soft_denied')],
+  ['local', failedRun('preparation_failed')],
+]) {
+  test(`the ${group} gate decision appends permission notices to the Stop message`, () => {
+    const facts = passing();
+    assert.equal(failureGroup(end).group, group);
+    const decisionMessage = decide(facts, end).systemMessage;
+    const notices = [{ id: 'commands_off_version', params: { version: '1.5.25' } }];
+    assert.equal(decide(facts, { ...end, notices }).systemMessage,
+      `${decisionMessage}\nCommands stay off in this read-only job, because agy 1.5.25 is older than 1.5.32.`);
+  });
+}

@@ -2,16 +2,18 @@
 /** @file Checks the prompt-free permissions probe against the fake agy: its argv, its folder, its records and each failed check. */
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { STARTUP_BOUND_MS, confirmProfile } from '../plugins/agy/scripts/lib/backend-print-probe.mjs';
 import { bounds } from '../plugins/agy/scripts/lib/supervision.mjs';
-import { FAKE_AGY, makeTempDir, parseNdjson } from './helpers.mjs';
+import { FAKE_AGY, fakeAgyEnv, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
 import { jobDirs, makeRuntime, readJson, runCompanion } from './runtime-fixture.mjs';
 
 const USER_RULE = 'read_file(/secret/*)';
-const FIXED = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'];
+const USER_ASK = 'unsandboxed(fixture-ask)';
+const UNSANDBOXED = 'unsandboxed(*)';
+const FIXED = Object.freeze(['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', UNSANDBOXED]);
 const SESSION = '11111111-1111-4111-8111-111111111111';
 
 /**
@@ -35,7 +37,7 @@ const probeWith = async (t, mode, extra = {}, supervision = undefined) => {
       jobId: 'review-x-00000000',
       permissionProfile: 'review-read-only',
       settingsPath: join(dir, 'profile.json'),
-      userLists: { deny: [USER_RULE] },
+      userLists: { deny: [USER_RULE], ask: [USER_ASK] },
       ...(supervision ? { supervision } : {}),
     };
     const facts = await confirmProfile(runSpec);
@@ -53,6 +55,8 @@ test('a matching probe runs after agy --version in the empty probe folder with t
   assert.equal(outcome.error, undefined, outcome.error?.message);
   assert.equal(outcome.facts.readable, true);
   assert.ok(outcome.facts.globalDeny.includes(USER_RULE), 'the user deny rule reaches the global list');
+  assert.ok(!outcome.facts.globalDeny.includes(UNSANDBOXED));
+  assert.ok(!outcome.facts.globalDeny.includes(USER_ASK));
   assert.equal(outcome.facts.confirmation.ok, true);
   assert.ok(Number.isInteger(outcome.facts.durationMs));
   const calls = parseNdjson(readFileSync(join(record, 'calls.ndjson'), 'utf8'));
@@ -65,9 +69,39 @@ test('a matching probe runs after agy --version in the empty probe folder with t
   const profile = JSON.parse(readFileSync(join(dir, 'profile-probe.json'), 'utf8'));
   assert.equal(profile.disableSlashCommands, false);
   assert.ok(profile.permissions.deny.includes(USER_RULE));
+  assert.ok(profile.permissions.deny.includes(UNSANDBOXED));
+  assert.ok(profile.permissions.deny.includes(USER_ASK), 'the overlay converts the ask to a deny');
   const stored = JSON.parse(readFileSync(join(dir, 'probe.json'), 'utf8'));
   assert.equal(stored.facts.readable, true);
   assert.match(stored.envelope, /"permissions"/);
+});
+
+test('both fake permissions answers omit unsupported rules from every list and report them for business accounts', (t) => {
+  const settings = join(makeTempDir(t), 'profile.json');
+  const personal = Object.freeze({
+    allow: Object.freeze(['read_url(*)']),
+    ask: Object.freeze(['read_file(fixture-ask)']),
+    deny: Object.freeze(['write_file(*)']),
+  });
+  const business = Object.freeze(Object.fromEntries(
+    Object.entries(personal).map(([kind, rules]) => [kind, Object.freeze([...rules, `unsandboxed(fixture-${kind})`])]),
+  ));
+  writeFileSync(settings, JSON.stringify({ permissions: business }));
+  for (const mode of ['', 'R-probe']) {
+    for (const [account, lists] of [['', personal], ['1', business]]) {
+      const out = runNode(FAKE_AGY, ['-p', '/permissions', '--output-format', 'json', '--settings', settings], {
+        env: fakeAgyEnv({
+          fixture: '1.5.25/permissions-sp06b',
+          extra: { FAKE_AGY_MODE: mode, FAKE_AGY_BUSINESS_ACCOUNT: account, FAKE_AGY_PROBE: 'answer', FAKE_AGY_PROBE_ENVELOPE: '' },
+        }),
+      });
+      assert.equal(out.status, 0, out.stderr);
+      const envelope = JSON.parse(out.stdout);
+      assert.deepEqual(envelope.command.data.permissions.at(-1), { scope: 'global', ...lists });
+      assert.match(envelope.response, /global\tdeny\twrite_file\(\*\)/);
+      assert.equal(envelope.response.includes('unsandboxed(fixture-deny)'), account === '1');
+    }
+  }
 });
 
 test('E6: a probe mismatch, an unreadable output and a model turn each fail closed with profile_unconfirmed', async (t) => {
@@ -78,16 +112,22 @@ test('E6: a probe mismatch, an unreadable output and a model turn each fail clos
   ]) {
     const { dir, outcome } = await probeWith(t, mode);
     assert.equal(outcome.error?.failureClass, 'profile_unconfirmed', mode);
-    assert.ok(outcome.error.probeFacts.confirmation.problems.some((entry) => entry.fact === fact), `${mode}: ${outcome.error.message}`);
+    const problem = outcome.error.probeFacts.confirmation.problems.find((entry) => entry.fact === fact);
+    assert.ok(problem, `${mode}: ${outcome.error.message}`);
+    if (mode === 'R-probe-mismatch') assert.deepEqual(problem.expected, [USER_RULE]);
     assert.ok(existsSync(join(dir, 'probe.json')), 'the probe facts stay on record');
   }
   const { outcome } = await probeWith(t, 'R-probe-unreadable');
   assert.match(outcome.error.message, /unreadable probe output/);
 });
 
-test('E6: a probe whose global deny list lacks any one of the five fixed review rules fails closed with profile_unconfirmed', async (t) => {
-  for (const rule of FIXED) {
-    const { outcome } = await probeWith(t, 'R-probe', { FAKE_AGY_PROBE: 'drop', FAKE_AGY_DROP_RULE: rule });
+test('E6: a probe missing a supported fixed rule or a supported user ask fails closed with profile_unconfirmed', async (t) => {
+  for (const rule of [...FIXED, USER_ASK]) {
+    const { outcome } = await probeWith(t, 'R-probe', {
+      FAKE_AGY_PROBE: 'drop',
+      FAKE_AGY_DROP_RULE: rule,
+      ...(rule === UNSANDBOXED || rule === USER_ASK ? { FAKE_AGY_BUSINESS_ACCOUNT: '1' } : {}),
+    });
     assert.equal(outcome.error?.failureClass, 'profile_unconfirmed', `${rule}: ${outcome.error?.message}`);
     const missing = outcome.error.probeFacts.confirmation.problems.find((entry) => entry.fact === 'probe.global_deny');
     assert.deepEqual(missing?.expected, [rule], `the problem names ${rule}`);
@@ -132,4 +172,27 @@ test('review rule 2 for the probe: a probe that exits non-zero on its own fails 
   assert.equal(outcome.error?.failureClass, 'usage_error');
   assert.equal(outcome.error.probeFacts.exit.code, 2);
   assert.equal(outcome.error.reason, 'permissions_probe');
+});
+
+test('the global lists reject malformed entries, repeated scopes and inexact grants or asks while shared entries stay separate', async (t) => {
+  const global = { scope: 'global', allow: ['read_url(*)'], deny: [...FIXED, USER_RULE, USER_ASK, 'another'] };
+  const shared = { scope: 'shared', allow: ['command(*)'], ask: ['read_file(*)'] };
+  const check = async (permissions) => {
+    const envelope = { status: 'SUCCESS', num_turns: 0, command: { data: { permissions } } };
+    return (await probeWith(t, 'R-probe', { FAKE_AGY_PROBE_ENVELOPE: JSON.stringify(envelope) })).outcome;
+  };
+  const pass = await check([shared, global]);
+  assert.equal(pass.error, undefined, pass.error?.message);
+  assert.equal(pass.facts.confirmation.ok, true);
+  assert.deepEqual(pass.facts.globalAsk, []);
+  assert.deepEqual(pass.facts.globalAllow, global.allow);
+  assert.equal(pass.facts.rules.filter((rule) => rule.scope === 'shared').length, 2);
+  for (const entries of [
+    [global, global], [global, null], [global, {}], [global, { scope: 1 }], [global, { ...shared, allow: [null] }],
+    ...[{ allow: undefined }, { allow: null }, { allow: 'read_url(*)' }, { ask: {} }, { deny: 3 }, { ask: [1] },
+      { deny: [...global.deny, null] }, { allow: [...global.allow, ...global.allow] },
+      { allow: [...global.allow, 'extra'] }, { ask: ['extra'] }].map((change) => [{ ...global, ...change }]),
+  ]) {
+    assert.equal((await check(entries)).error?.failureClass, 'profile_unconfirmed', JSON.stringify(entries));
+  }
 });

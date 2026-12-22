@@ -2,9 +2,9 @@
 /** @file Runs review and task jobs through the worker against the fake agy for the policy checks: one read across a slot wait, the follow-up digest, the job fields, task refusals, runtime conflicts, print-mode requests, the rendering and hermetic runs. */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -134,7 +134,7 @@ test('IT4 check Fields of QA-13: every job holds each field or an explicit absen
   const text = resultText(runtime, jobId);
   const run = text.match(/^Run: agy (\S+); model (.+); effort (.+); mode (.+); permission mode (.+); fallback warning: (.+)$/m);
   assert.ok(run, text);
-  assert.deepEqual([run[1], run[2], run[5]], ['1.5.25', 'gemini-3-pro', 'request-review']);
+  assert.deepEqual([run[1], run[2], run[5]], ['1.5.25', 'gemini-3-pro', 'proceed-in-sandbox']);
   assert.equal(run[3], 'agy default, not reported', 'an effort that the request left out names its absence');
   assert.equal(run[4], 'accept-edits', 'the write task records the mode that its profile pins');
   assert.equal(run[6], 'none recorded');
@@ -224,11 +224,16 @@ test('IT4 check Print-mode requests: the WAITING replay ends incomplete_run with
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-test('IT4 check Print-mode requests: the SP-05 and SP-09 replays list every denial with its kind and source', { skip: !POSIX, todo: '[blocked: the worker computes the denial sources but no result record or view shows them]' }, async (t) => {
+test('IT4 check Print-mode requests: the SP-05 replay stores and renders the source of each denial', { skip: !POSIX }, async (t) => {
   const runtime = policyRuntime(t, { fixture: '1.5.20/review-denied-sp05', settings: { toolPermission: 'request-review', permissions: { deny: ['read_file(*.env)'] } } });
   const dir = await review(runtime);
-  const text = resultText(runtime, dir.split(/[\\/]/).at(-1));
-  assert.match(text, /user deny rule|plugin overlay|approval needed/, 'the result names the source of each denial');
+  const { facts, renderInput } = result(dir);
+  assert.equal(facts.denials.length, 6);
+  assert.ok(facts.denials.every(({ kind }) => kind === 'deny_rule'));
+  assert.equal(renderInput.denials.length, 6);
+  assert.ok(renderInput.denials.every(({ label }) => label === 'profile'));
+  const text = resultText(runtime, basename(dir));
+  assert.equal(text.match(/^-.+ \(profile\)$/gm)?.length, renderInput.denials.length);
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
@@ -244,7 +249,26 @@ test('IT4 check Rendering: conflict names stay inside one block; the notice hold
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-const repositoryStatus = () => spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: REPO_ROOT, encoding: 'utf8' }).stdout;
+const repositoryStatus = () => {
+  const options = { cwd: REPO_ROOT, encoding: 'utf8' };
+  const tracked = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], options);
+  // WHY: parallel test files can create or remove these temporary directories between snapshots.
+  const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--',
+    ':(exclude,glob)tests/.command-workspace-*/**',
+    ':(exclude,glob)tests/.preflight-home-*/**',
+  ], options);
+  return tracked + untracked.replace(/^(.+)$/gm, '?? $1');
+};
+
+test('repositoryStatus ignores temporary folders from parallel test files', (t) => {
+  const before = repositoryStatus();
+  for (const prefix of ['.command-workspace-', '.preflight-home-']) {
+    const dir = mkdtempSync(join(REPO_ROOT, 'tests', prefix));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, 'example.txt'), 'example');
+  }
+  assert.equal(repositoryStatus(), before);
+});
 
 const treeOf = (dir) =>
   readdirSync(dir, { recursive: true })
