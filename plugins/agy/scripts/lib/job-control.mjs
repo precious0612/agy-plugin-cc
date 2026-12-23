@@ -118,6 +118,7 @@ const ISO_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\
  * @property {string} rendered - The text that the worker rendered.
  * @property {string} completedAt - The write time, ISO 8601.
  * @property {number} [folderBytes] - The size of the job folder at the terminal state, for the size bound of the prune.
+ * @property {{maxChars: number, droppedFields?: string[], renderedWhole?: boolean}} [truncated] - The text cap, any omitted fields and whether the rendered answer stayed whole. A missing `renderedWhole` counts as not whole.
  */
 
 /**

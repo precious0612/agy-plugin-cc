@@ -130,12 +130,15 @@ export const renderLaunch = ({ jobId, recorded }) => {
   return `Agy rescue job ${jobId} did not start: its job folder records ${recorded.state}${failure}.\n`;
 };
 
-const bounded = (items, render) => [
-  ...items.slice(0, LIST_LIMIT).map(render),
-  ...(items.length > LIST_LIMIT ? [`- [${items.length - LIST_LIMIT} more ${items.length - LIST_LIMIT === 1 ? 'entry' : 'entries'} not shown]`] : []),
-];
-
-const section = (title, items, render) => (items.length > 0 ? [title, ...bounded(items, render)] : []);
+const section = (title, items, render, count = items.length) => {
+  if (items.length === 0) return [];
+  const further = count - LIST_LIMIT;
+  return [
+    title,
+    ...items.slice(0, LIST_LIMIT).map(render),
+    ...(further > 0 ? [`- [${further} more ${further === 1 ? 'entry' : 'entries'} not shown]`] : []),
+  ];
+};
 
 const pathLine = (path) => `- ${oneLine(path, LIMITS.path)}`;
 
@@ -152,7 +155,7 @@ const resultLines = (result, resume, inherited = []) => [
   result.response && result.response.trim() !== '' ? clean(result.response) : '(no response)',
   ...section('Files written by agy:', result.written, (entry) => `${pathLine(entry.path)}${entry.outside ? ' (outside the workspace root)' : ''}`),
   ...section('Files changed again after agy wrote them:', result.overlaps, pathLine),
-  ...section('Other changes during the job:', result.otherChanges, pathLine),
+  ...section('Other changes during the job:', result.otherChanges, pathLine, result.otherChangesCount),
   ...section(
     'Denied actions:',
     result.denials,
@@ -196,7 +199,8 @@ const headLines = ({ jobId, profile, outcome }) => {
  * preparation failure, because it can name a folder. A root with a control
  * character or a line break gets no resume line and a notice instead. Notices, the rescue notice,
  * `/agy:rescue --resume` and the review suggestion after a completed write task sit outside.
- * An empty or whitespace-only response renders as `(no response)`.
+ * The other changes section shows up to 200 paths and uses the full count when the result carries
+ * it. An empty or whitespace-only response renders as `(no response)`.
  *
  * @param {TaskRenderInput} outcome - The classified task outcome with its TaskResult.
  * @param {string} nonce - The rendering nonce that the shell drew.

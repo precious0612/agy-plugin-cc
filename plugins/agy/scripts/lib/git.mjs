@@ -42,7 +42,8 @@ import { needsBranch } from './review-target.mjs';
 /**
  * The drift record of the live repository, before the git facts or after the drain.
  *
- * The record is `fingerprint.json` of the job folder for the first record; `result.json` holds both.
+ * The first record is saved as `fingerprint.json` for attribution while a job runs. Result writers
+ * store drift summaries or notes to leave room for the job's answer.
  *
  * @typedef {object} DriftRecord
  * @property {string | null} head - The HEAD commit id, or null on an unborn branch.

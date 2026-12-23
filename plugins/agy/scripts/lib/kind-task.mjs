@@ -12,7 +12,7 @@ import { renderTask } from './render-task.mjs';
 import { readLedger } from './state-containment.mjs';
 import { appendLine, createExclusive, findJobDir, readRecord } from './state.mjs';
 import { bounds } from './supervision.mjs';
-import { NO_WRITES, buildTaskResult } from './task-result.mjs';
+import { buildTaskResult, changedPaths, driftNote } from './task-result.mjs';
 
 /**
  * The functions of other modules that the task kind calls, so a test can replace them.
@@ -248,6 +248,8 @@ export const makeTaskKind = (ports) =>
      * profile's class. They hold the init expectations: the working folder, the follow-up's
      * conversation id and no agent. The worker selects the permissions check once it knows the
      * read-only command mode.
+     * The running review gate reads the full first drift record from the job folder. The settings
+     * carry its note.
      *
      * @param {import('./kinds.mjs').JobContext} job - The job folder and its `TaskRequest`.
      * @returns {Promise<import('./kinds.mjs').KindSettings>} The run settings.
@@ -270,7 +272,7 @@ export const makeTaskKind = (ports) =>
         expectation: { schema: null },
         initCheck: { profile: request.profile, cwd, conversationId: request.resume ?? null },
         mode: request.profile === 'task-write' ? 'accept-edits' : null,
-        jobFacts: { drift: { before, after: null }, predecessorDigest: predecessorDigestOf(job.stateRoot, request.followUp) },
+        jobFacts: { drift: { before: driftNote(before), after: null }, predecessorDigest: predecessorDigestOf(job.stateRoot, request.followUp) },
       });
     },
     /**
@@ -311,9 +313,10 @@ export const makeTaskKind = (ports) =>
       appendLine(join(job.dir, WRITES_FILE), JSON.stringify({ path: placed.path, digest, stepIndex: event.index, at: ports.now() }), WRITES_CAP_BYTES);
     },
     /**
-     * Takes the facts after containment: the census, the second digests, the second drift record and the ledger.
+     * Takes the facts after containment, including drift notes and the changed paths.
      *
      * A missing second drift record never fails the task, because drift never decides a task state.
+     * The classification and the result use the same comparison of the two full records.
      *
      * @param {import('./kinds.mjs').JobContext} job - The job folder and request.
      * @param {import('./agy-events.mjs').RunFacts} facts - The facts of the drained run.
@@ -327,10 +330,12 @@ export const makeTaskKind = (ports) =>
       const insidePaths = unique(records.map((record) => record.path).filter((path) => !isAbsolute(path)));
       const final = Object.fromEntries(insidePaths.map((path) => [path, digestNoFollow(join(root, path))]));
       const after = await ports.driftRecord(root).catch(() => null);
+      const before = readRecord(join(job.dir, DRIFT_BEFORE_FILE)) ?? null;
       return {
         census,
         writes: { records, final },
-        drift: { before: readRecord(join(job.dir, DRIFT_BEFORE_FILE)) ?? null, after },
+        drift: { before: driftNote(before), after: driftNote(after) },
+        changedPaths: changedPaths({ before, after }),
         ledger: ports.readLedger(job.dir),
       };
     },
@@ -353,7 +358,7 @@ export const makeTaskKind = (ports) =>
         ...denial, allowRule: denial.allowRule ?? sources.get(index)?.allowRule ?? null, label: sources.get(index)?.label,
       }));
       const marked = facts ? { ...facts, denials, ...(census ? { toolSteps: census.steps, subagents: census.subagents } : {}) } : null;
-      const task = marked ? buildTaskResult(marked, jobFacts.ledger ?? [], jobFacts.writes ?? NO_WRITES, jobFacts.drift ?? { before: null, after: null }) : null;
+      const task = marked ? buildTaskResult(marked, jobFacts.ledger ?? [], jobFacts.writes, jobFacts.drift ?? undefined, jobFacts.changedPaths) : null;
       const message = outcome.message ?? jobFacts.preparation?.message;
       const renderInput = {
         jobId,

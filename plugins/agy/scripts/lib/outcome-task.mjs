@@ -41,7 +41,8 @@ import { byCodeUnits, changedPaths, isWriteStep, overlapPaths, reachedOrOpen } f
  * @property {{failureClass: string, message: string}} [preparation] - The failure before any agy process.
  * @property {Census | null} [census] - The tool census of the run; null when the codec delivered no tool steps.
  * @property {import('./task-result.mjs').WriteDigests} [writes] - The post-write digests of a write task and the digests after containment.
- * @property {{before: import('./git.mjs').DriftRecord | null, after: import('./git.mjs').DriftRecord | null}} [drift] - The drift records of the job.
+ * @property {import('./task-result.mjs').TaskDrift} [drift] - The drift notes of the job.
+ * @property {string[]} [changedPaths] - The sorted paths from the comparison in verification.
  * @property {import('./state-containment.mjs').LedgerEntry[]} [ledger] - The descendant ledger of the run.
  */
 
@@ -182,7 +183,7 @@ const attributionNotices = (input) => {
   const overlaps = jobFacts.writes ? overlapPaths(jobFacts.writes) : [];
   const drift = jobFacts.drift ?? null;
   const written = new Set((stepsOf(input) ?? []).filter((step) => isWriteStep(step) && step.lastState === 'done').map((step) => step.path));
-  const others = changedPaths(drift).filter((path) => !written.has(path));
+  const others = (jobFacts.changedPaths ?? changedPaths(drift)).filter((path) => !written.has(path));
   return [
     ...(overlaps.length > 0 ? [notice('overlaps', { count: overlaps.length })] : []),
     ...(others.length > 0 ? [notice('other_changes', { count: others.length })] : []),

@@ -6,9 +6,10 @@
  * `FIX_G1_SCENARIO` names a scenario file in the fake-agy fixture form: a `stream` of events, a
  * `stderr` text and an `exit` code. The init events go out first, then the fake reads stdin to its
  * end, then the other events and the stderr text follow.
+ * `FIX_G1_APPEND_PATH`, when set, names a workspace file to append one comment line to after stdin ends.
  */
 
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 
 const CONVERSATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -41,6 +42,8 @@ const main = async () => {
   const split = leading === -1 ? lines.length : leading;
   await written(process.stdout, lines.slice(0, split).join(''));
   await readAll();
+  const appendPath = process.env.FIX_G1_APPEND_PATH;
+  if (appendPath) appendFileSync(appendPath, '// Changed during the rescue.\n');
   await written(process.stdout, lines.slice(split).join(''));
   await written(process.stderr, scenario.stderr ?? '');
   return scenario.exit ?? 0;

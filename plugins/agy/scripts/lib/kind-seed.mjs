@@ -5,10 +5,13 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import * as backend from './backend.mjs';
+import { compare } from './fingerprint.mjs';
 import * as git from './git.mjs';
+import { driftSummary } from './kind-review.mjs';
 import { renderTransferResult } from './render-transfer.mjs';
 import { SCHEMA_VERSION, createExclusive, readChecked, readRecord } from './state.mjs';
 import { createLedgerRecord, newestLedgerRecord } from './state-transfers.mjs';
+import { driftNote } from './task-result.mjs';
 
 /**
  * The request of a seed job, `workspaces/<key>/jobs/<job id>/request.json`. It holds no transcript text.
@@ -47,7 +50,7 @@ import { createLedgerRecord, newestLedgerRecord } from './state-transfers.mjs';
  * @property {{bytes: number, digest: string}} handoff - The size and digest of the removed `handoff.txt`.
  * @property {{bytes: number, digest: string} | null} prompt - The size and digest of the removed `prompt.ndjson`, or null when the worker wrote none.
  * @property {{number: number, created: boolean} | null} ledger - The ledger number that a completed or degraded seed tried and whether its create won; null for any other seed.
- * @property {import('./git.mjs').DriftRecord[]} drift - The drift records before agy started and after containment.
+ * @property {NonNullable<ReturnType<typeof driftSummary>> | import('./task-result.mjs').DriftNote[]} drift - The bounded drift summary when both listings are available, or an array of notes for the available records.
  */
 
 /** The file names of the seed job folder that this kind reads, writes or removes. */
@@ -264,19 +267,25 @@ export const seedKindWith = (reader) => Object.freeze({
    * prints the conversation id when init gave one and the clean command as text. A superseded
    * seed prints the reuse output of the newer ledger record.
    *
+   * Bounded drift lists let the gate attribute named paths while leaving room for the agy response.
+   *
    * @param {import('./kinds.mjs').ResultInput} input - The job id, request, facts, outcome and nonce.
    * @returns {import('./kinds.mjs').KindResult} The stored result, whose payload is a SeedResult.
    */
   buildResult: (input) => {
     const { request, facts, jobFacts } = input;
     const renderInput = resultInputOf(input);
+    const { before, after } = jobFacts?.drift ?? {};
+    const drift = before?.fingerprint && after?.fingerprint
+      ? driftSummary({ before, after, change: compare(before.fingerprint, after.fingerprint) })
+      : [before, after].map(driftNote).filter(Boolean);
     /** @type {SeedResult} */
     const payload = {
       conversationId: facts?.conversationId ?? null,
       handoff: { bytes: request.handoffBytes, digest: request.payloadDigest },
       prompt: jobFacts?.prompt ?? null,
       ledger: renderInput.ledger,
-      drift: [jobFacts?.drift?.before, jobFacts?.drift?.after].filter(Boolean),
+      drift,
     };
     return { payload, renderInput, rendered: renderTransferResult(renderInput, input.nonce) };
   },
