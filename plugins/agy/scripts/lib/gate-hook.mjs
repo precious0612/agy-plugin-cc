@@ -214,8 +214,10 @@ const readFirstDrift = (dir) => {
 /**
  * Lists the workspace paths that the stored drift of a finished job names.
  *
- * A review or gate result keeps a summary whose lists name the added, removed and modified entries.
- * A seed result keeps both drift records, whose difference names the changed paths.
+ * Review, gate and seed results can store a drift summary with lists of added, removed and modified
+ * entries. A seed result without both listings stores an array of notes that name no paths.
+ * An older seed result stores both full drift records in an array. Their difference names the
+ * changed paths for attribution.
  *
  * @param {object | undefined} result - The content of `result.json`.
  * @returns {string[]} The changed paths, relative to the workspace root.
@@ -231,8 +233,8 @@ const storedDriftPaths = (result) => {
  * Reads the attribution records of the jobs of a workspace whose run overlaps the time since the mark.
  *
  * The writes come from `writes.ndjson`, the newest digest of each path last. The changed paths come
- * from the other changes of a finished task and from the stored drift of a finished review, gate or
- * seed. A running job supplies its first drift record.
+ * from the other changes of a finished task and the paths named by the drift summaries of finished
+ * review, gate and seed jobs. A running job supplies its first drift record.
  *
  * @param {string} stateRoot - The opened state root.
  * @param {string} workspaceKey - The workspace key.

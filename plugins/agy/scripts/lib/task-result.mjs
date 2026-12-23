@@ -25,6 +25,24 @@ import { mergeDenials } from './agy-events.mjs';
  */
 
 /**
+ * The drift record metadata without either workspace listing.
+ *
+ * @typedef {Partial<Omit<import('./git.mjs').DriftRecord, 'fingerprint' | 'status'>> & Partial<Pick<import('./fingerprint.mjs').Fingerprint, 'count' | 'partial'>>} DriftNote
+ */
+
+/**
+ * A drift note or a record with listings available for comparison.
+ *
+ * @typedef {DriftNote & Partial<import('./git.mjs').DriftRecord>} TaskDriftRecord
+ */
+
+/**
+ * The drift evidence before agy starts and after containment.
+ *
+ * @typedef {{before: TaskDriftRecord | null, after: TaskDriftRecord | null}} TaskDrift
+ */
+
+/**
  * The result of a rescue job, under the key `task` of `result.json`.
  *
  * @typedef {object} TaskResult
@@ -33,16 +51,20 @@ import { mergeDenials } from './agy-events.mjs';
  * @property {string} agyVersion - The agy version of the run, or unknown.
  * @property {{path: string, outside: boolean}[]} written - The files written by agy: the paths of DONE write steps; `outside` marks a path outside the workspace root.
  * @property {string[]} overlaps - The written paths whose digest after containment differs from the post-write digest.
- * @property {string[]} otherChanges - The workspace paths that changed between the drift records and that no DONE write step names.
+ * @property {string[]} otherChanges - The first sorted changed paths that no DONE write step names, capped at OTHER_CHANGES_LIMIT.
+ * @property {number} [otherChangesCount] - The total changed paths that no DONE write step names; older results omit this field.
  * @property {Omit<import('./agy-events.mjs').DenialEntry, 'kind'>[]} denials - Each denied action with its display text, source label and any quoted allow rule.
  * @property {{type: string | null, role: string | null, workspaces: {uri: string, outside: boolean}[]}[]} subagents - Each agy subagent with its workspace URIs.
  * @property {WriteRecord[]} digests - The post-write digests.
- * @property {{before: import('./git.mjs').DriftRecord | null, after: import('./git.mjs').DriftRecord | null}} drift - The drift records before agy starts and after containment.
+ * @property {TaskDrift} drift - The drift notes before agy starts and after containment.
  * @property {import('./state-containment.mjs').LedgerEntry[]} ledger - The descendant ledger of the run.
  */
 
 /** The digests of a run without write steps. */
 export const NO_WRITES = Object.freeze({ records: Object.freeze([]), final: Object.freeze({}) });
+
+/** The maximum number of other changed paths stored in a rescue result. */
+export const OTHER_CHANGES_LIMIT = 1000;
 
 const NO_DRIFT = Object.freeze({ before: null, after: null });
 
@@ -100,10 +122,21 @@ export const overlapPaths = (writes) =>
     return newest.digest !== writes.final[path];
   });
 
-const entryMap = (fingerprint) =>
-  new Map((fingerprint?.entries ?? []).map((entry) => [entry.path, `${entry.type}:${entry.size}:${entry.mtimeMs}`]));
+/**
+ * Summarizes a drift record without keeping its fingerprint entries or status listing.
+ *
+ * @param {Partial<import('./git.mjs').DriftRecord> | null | undefined} record - The drift record, if available.
+ * @returns {DriftNote | null} The metadata and any fingerprint count and partial mark, or null for a missing record.
+ */
+export const driftNote = (record) => {
+  if (!record) return null;
+  const { fingerprint, status, ...note } = record;
+  return fingerprint ? { ...note, count: fingerprint.count, partial: fingerprint.partial } : note;
+};
 
-const entryType = (fingerprint, path) => fingerprint?.entries?.find((entry) => entry.path === path)?.type;
+// PERF: store the type with the comparison value so folder checks also use constant-time lookups.
+const entryMap = (fingerprint) =>
+  new Map((fingerprint?.entries ?? []).map(({ path, type, size, mtimeMs }) => [path, { type, value: `${type}:${size}:${mtimeMs}` }]));
 
 /**
  * Lists the paths whose fingerprint entry differs between two drift records.
@@ -112,18 +145,19 @@ const entryType = (fingerprint, path) => fingerprint?.entries?.find((entry) => e
  * holds. When a budget cut either listing, only paths listed on both sides count, because a path
  * beyond the budget is no evidence of an addition or a removal.
  *
- * @param {import('./git.mjs').DriftRecord} before - The drift record before agy starts.
- * @param {import('./git.mjs').DriftRecord} after - The drift record after containment.
+ * @param {TaskDriftRecord} before - The drift record before agy starts.
+ * @param {TaskDriftRecord} after - The drift record after containment.
  * @returns {string[]} The changed paths.
  */
 const fingerprintChanges = (before, after) => {
   const left = entryMap(before.fingerprint);
   const right = entryMap(after.fingerprint);
   const partial = Boolean(before.fingerprint?.partial || after.fingerprint?.partial);
-  const bothFolders = (path) => entryType(before.fingerprint, path) === 'dir' && entryType(after.fingerprint, path) === 'dir';
   return unique([...left.keys(), ...right.keys()]).filter((path) => {
-    if (partial && !(left.has(path) && right.has(path))) return false;
-    return left.get(path) !== right.get(path) && !bothFolders(path);
+    const earlier = left.get(path);
+    const later = right.get(path);
+    if (partial && !(earlier && later)) return false;
+    return earlier?.value !== later?.value && !(earlier?.type === 'dir' && later?.type === 'dir');
   });
 };
 
@@ -132,7 +166,7 @@ const statusMap = (record) => new Map((record.status ?? []).map((entry) => [entr
 /**
  * Lists the workspace paths that changed between two drift records: fingerprint changes and status changes.
  *
- * @param {{before: import('./git.mjs').DriftRecord | null, after: import('./git.mjs').DriftRecord | null}} drift - The drift records of the job.
+ * @param {TaskDrift | null} drift - The full drift records of the job.
  * @returns {string[]} The changed paths, sorted; empty when either record is missing.
  */
 export const changedPaths = (drift) => {
@@ -156,25 +190,29 @@ const subagentEntries = (subagents) =>
  *
  * The run facts carry the census marks: each tool step names its resolved path and its outside
  * mark, and each subagent workspace its outside mark. A read-only task has no write step, so its
- * drift shows only as other changes. Drift never fails a task.
+ * drift shows only as other changes. The result keeps a bounded list of those paths and their full
+ * count. Drift never fails a task.
  *
  * @param {import('./agy-events.mjs').RunFacts} runFacts - The facts of the run, tool steps with their census marks included.
  * @param {import('./state-containment.mjs').LedgerEntry[]} ledger - The descendant ledger of the run.
- * @param {WriteDigests} writes - The post-write digests and the digests after containment; empty for a read-only task.
- * @param {{before: import('./git.mjs').DriftRecord | null, after: import('./git.mjs').DriftRecord | null}} drift - The drift records of the job.
+ * @param {WriteDigests} [writes] - The post-write digests and the digests after containment; empty for a read-only task.
+ * @param {TaskDrift} [drift] - The drift notes of the job, or the full records when a comparison is needed.
+ * @param {string[]} [paths] - The sorted paths from verification; defaults to comparing the drift records.
  * @returns {TaskResult} The task result.
  */
-export const buildTaskResult = (runFacts, ledger, writes = NO_WRITES, drift = NO_DRIFT) => {
+export const buildTaskResult = (runFacts, ledger, writes = NO_WRITES, drift = NO_DRIFT, paths = changedPaths(drift)) => {
   const steps = runFacts.toolSteps ?? [];
   const written = writtenPaths(steps);
   const named = new Set(written.map((entry) => entry.path));
+  const otherChanges = paths.filter((path) => !named.has(path));
   return Object.freeze({
     response: runFacts.responseText ?? runFacts.response ?? null,
     conversationId: runFacts.conversationId ?? null,
     agyVersion: runFacts.agyVersion ?? 'unknown',
     written,
     overlaps: overlapPaths(writes),
-    otherChanges: changedPaths(drift).filter((path) => !named.has(path)),
+    otherChanges: otherChanges.slice(0, OTHER_CHANGES_LIMIT),
+    otherChangesCount: otherChanges.length,
     denials: mergeDenials(runFacts.denials ?? [], steps).map(({ kind, ...denial }) => denial),
     subagents: subagentEntries(runFacts.subagents ?? []),
     digests: writes.records,

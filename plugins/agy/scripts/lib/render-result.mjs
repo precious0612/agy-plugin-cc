@@ -23,6 +23,27 @@ const LOG_NAMES = ['agy-log.txt', 'reap-agy-log.txt', 'stderr.log', 'events.ndjs
 const PROBE_LOG_NAMES = ['probe-log.txt', 'probe-denied-log.txt', 'reap-probe-log.txt', 'reap-probe-denied-log.txt'];
 const PROBE_KINDS = new Set(['review', 'gate', 'seed', 'task']);
 
+const jobOutcomeLines = (view) => [
+  '# Agy Result',
+  '',
+  `Job: ${view.id}`,
+  `Kind: ${view.kind}`,
+  `Status: ${view.failureClass ? `${view.state} (${view.failureClass})` : view.state}`,
+  '',
+];
+
+const showsStoredText = (record, view) =>
+  view.source !== 'reap' && view.kind !== 'gate' &&
+  Boolean(record?.truncated) && typeof record.rendered === 'string' && record.rendered !== '' &&
+  (!record.renderInput || record.truncated.renderedWhole === true);
+
+const storedTextRendering = (record, view, nonce) =>
+  `${[
+    ...jobOutcomeLines(view),
+    'The result was too large to store in full, so this view shows the stored text.',
+    ...delegateBlock([clean(record.rendered)], nonce, VIEW_NOTE),
+  ].join('\n')}\n`;
+
 /**
  * Renders the outcome of a terminal job when its kind rendering is unavailable.
  *
@@ -30,32 +51,30 @@ const PROBE_KINDS = new Set(['review', 'gate', 'seed', 'task']);
  * @returns {string} The rendered text, ending with a line break.
  */
 export const renderJobOutcome = (view) =>
-  `${[
-    '# Agy Result',
-    '',
-    `Job: ${view.id}`,
-    `Kind: ${view.kind}`,
-    `Status: ${view.failureClass ? `${view.state} (${view.failureClass})` : view.state}`,
-    '',
-    FAILURE_TEXT[view.failureClass] ?? 'The job has no stored result.',
-  ].join('\n')}\n`;
+  `${[...jobOutcomeLines(view), FAILURE_TEXT[view.failureClass] ?? 'The job has no stored result.'].join('\n')}\n`;
 
 /**
  * Renders the stored result of a terminal job.
  *
- * A reaped job, a job without `result.json` or a rescue or seed without render input renders from
- * its view. A seed with render input always renders again with the call's nonce. A review with
- * render input does so when `fresh` is true. All other calls return the stored text.
+ * A reaped job or a job without `result.json` shows the job outcome from its view.
+ * A size-limited rescue, seed or review shows its nonempty stored text in a fresh delegate block
+ * when the text is marked whole or render input is absent. Otherwise it renders from its input or
+ * shows the job outcome. A gate returns its stored text even when size-limited.
+ *
+ * For a result without `truncated`, a rescue or seed without render input shows the job outcome,
+ * a seed with render input renders again, and a review with render input renders again when
+ * `fresh` is true. Other results without `truncated` return the stored text.
  *
  * @param {import('./job-control.mjs').JobRecords} records - The records of the job folder.
  * @param {import('./job-control.mjs').JobView} view - The job view.
  * @param {boolean} fresh - Whether to render a review again from its render input.
- * @param {string} nonce - The call's nonce for a re-rendered seed or review.
+ * @param {string} nonce - The call's nonce for a delegate block.
  * @returns {string} The rendered text.
  */
 export const renderStored = (records, view, fresh, nonce) => {
   const result = records.result;
   if (!result || view.source === 'reap') return renderJobOutcome(view);
+  if (result.truncated && view.kind !== 'gate') return kindRendering(result, view, nonce);
   if (result.kind === 'seed') return result.renderInput ? renderTransferResult(result.renderInput, nonce) : renderJobOutcome(view);
   if (result.kind === 'task' && !result.renderInput) return renderJobOutcome(view);
   if (fresh && result.kind === 'review' && result.renderInput) return renderReviewResult(result.renderInput, nonce);
@@ -124,8 +143,9 @@ const diagnosticBlock = (detail) => [
  * the workspace path, which belong inside the delegate block: the run line, finished_reason, the
  * masked AGY_ERROR payload, the soft-deny notices, the masked stderr tail, the survivors and the
  * resume lines. `notices` holds the plugin notices of the kind, such as the overlay notice of review
- * and gate jobs. The task, seed and gate renderings print their own resume lines, so the additions
- * leave those lines out for these kinds. The caller masks AGY_ERROR and the stderr tail before the call.
+ * and gate jobs. Kind renderings from render input can supply resume lines and diagnostics. The
+ * additions supply those lines when the stored text is shown, since the text is delegate data.
+ * The caller masks AGY_ERROR and the stderr tail before the call.
  *
  * @param {object} record - The content of `result.json` or `reap.json`.
  * @param {import('./job-control-status.mjs').DetailedView} view - The job view with its per-call context and its job detail.
@@ -133,7 +153,7 @@ const diagnosticBlock = (detail) => [
  */
 export const resultAdditions = (record, view) => {
   const detail = view.detail;
-  const rendered = view.source !== 'reap' && Boolean(record?.renderInput);
+  const rendered = view.source !== 'reap' && Boolean(record?.renderInput) && !showsStoredText(record, view);
   const diagnosed = DIAGNOSED_STATES.has(view.state) && !(KINDS_WITH_DIAGNOSTICS.has(view.kind) && rendered);
   const rendersResume = KINDS_WITH_RESUME.has(view.kind) && rendered;
   const conversation = rendersResume ? { block: [], notices: [] } : conversationLines(view);
@@ -164,7 +184,7 @@ const reapedRendering = (view) =>
   ].join('\n');
 
 /**
- * Renders the job kind or the job outcome when a rescue or seed has no render input.
+ * Renders a job kind, a size-limited stored text view, or the outcome when the rendering is unavailable.
  *
  * @param {object | null | undefined} record - The content of `result.json` or `reap.json`, when present.
  * @param {import('./job-control-status.mjs').DetailedView} view - The job view with its per-call context.
@@ -173,20 +193,23 @@ const reapedRendering = (view) =>
  */
 const kindRendering = (record, view, nonce) => {
   if (view.source === 'reap' || !record || record.outcome === undefined) return reapedRendering(view);
+  if (showsStoredText(record, view)) return storedTextRendering(record, view, nonce);
   if (view.kind === 'review' && record.renderInput) return renderReviewResult(record.renderInput, nonce);
   if (view.kind === 'task') return record.renderInput ? renderTask(record.renderInput, nonce) : renderJobOutcome(view);
   if (view.kind === 'seed') return record.renderInput ? renderTransferResult(record.renderInput, nonce) : renderJobOutcome(view);
+  if (record.truncated) return renderJobOutcome(view);
   return record.rendered ?? reapedRendering(view);
 };
 
 /**
  * Renders the result view of one job from its record, its view and a fresh nonce, with its diagnostics.
  *
- * The rendering of the job kind comes first, unchanged. The additions follow: the head lines, a
- * delegate block of their own and the notices. A gate job renders through the gate view alone,
- * because that view places the additions inside its one block. The additions block takes its own
- * nonce when the caller passes one, so each block has an end marker that no other block shares.
- * A rescue or seed without render input shows the job outcome in its place.
+ * The job rendering or the block for size-limited stored text comes first. The head lines, a
+ * separate delegate block and the notices follow. A gate job renders through the gate view,
+ * which places the additions inside its block. A rescue or seed without render input or eligible
+ * stored text shows the job outcome.
+ * The additions block takes its own nonce when the caller passes one, so each block has an end
+ * marker that no other block shares.
  *
  * @param {object} record - The content of `result.json` or `reap.json`.
  * @param {import('./job-control-status.mjs').DetailedView} view - The job view with its per-call context.

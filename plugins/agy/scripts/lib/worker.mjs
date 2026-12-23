@@ -301,14 +301,24 @@ const leasable = (resource) => {
   }
 };
 
-// WHY: a cut below this length leaves too little of a text to read, so a record that needs a smaller cap keeps only its core fields.
+// WHY: a cut below this length leaves too little of a text to read.
 const MIN_TEXT_CAP = 1024;
 const CORE_RESULT_FIELDS = Object.freeze(['schemaVersion', 'jobId', 'kind', 'outcome', 'notices', 'slot', 'rendered', 'completedAt']);
 
 const serializedBytes = (value) => Buffer.byteLength(`${JSON.stringify(value, null, 2)}\n`);
 
+const capText = (text, cap) => {
+  if (text.length <= cap) return text;
+  // INVARIANT: a split surrogate pair would cost six JSON bytes at one cap and four at the next.
+  const end = text.codePointAt(cap - 1) > 0xffff ? cap - 1 : cap;
+  const removed = text.length - end;
+  const note = `\n[${removed} characters cut to fit the result record]`;
+  // INVARIANT: the removed text pays for the note and the extra byte for its escaped line feed.
+  return note.length < removed ? `${text.slice(0, end)}${note}` : text;
+};
+
 const capTexts = (value, cap) => {
-  if (typeof value === 'string') return value.length > cap ? `${value.slice(0, cap)}\n[${value.length - cap} characters cut to fit the result record]` : value;
+  if (typeof value === 'string') return capText(value, cap);
   if (Array.isArray(value)) return value.map((item) => capTexts(item, cap));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, capTexts(item, cap)]));
   return value;
@@ -326,27 +336,47 @@ const largestFit = (low, high, fits) => {
   return fits(middle) ? largestFit(middle, high, fits) : largestFit(low, middle - 1, fits);
 };
 
+const fitCapped = (record, maxBytes, truncation) => {
+  const entries = Object.entries(record);
+  const canCap = (name) => !truncation.renderedWhole || name !== 'rendered';
+  const capped = (cap) => ({
+    ...Object.fromEntries(entries.map(([name, value]) => [name, canCap(name) ? capTexts(value, cap) : value])),
+    truncated: { maxChars: cap, ...truncation },
+  });
+  const minimum = capped(MIN_TEXT_CAP);
+  if (serializedBytes(minimum) > maxBytes) return truncation.renderedWhole ? null : minimum;
+  const longest = entries.reduce((length, [name, value]) => canCap(name) ? Math.max(length, longestText(value)) : length, MIN_TEXT_CAP);
+  const cap = largestFit(MIN_TEXT_CAP, longest, (candidate) => serializedBytes(capped(candidate)) <= maxBytes);
+  return cap === MIN_TEXT_CAP ? minimum : capped(cap);
+};
+
 /**
- * Fits a result record within the size bound of its readers by cutting its longest texts.
+ * Fits a result record to the reader's size bound while preserving the rendered answer when it fits.
  *
- * A record within the bound stays unchanged. Otherwise every text longer than one common cap ends
- * at the cap with a note of the cut characters, and `truncated.maxChars` names the cap. The cap is
- * the largest one that fits. When even a cap of 1,024 characters does not fit, the record keeps
- * only its core fields, and `truncated.droppedFields` names the others. A record within the bound
- * costs one serialization, O(n) in its size n; a cut costs O(n log m) for a longest text m.
+ * A record within the bound is returned as-is. Otherwise the largest common cap that fits is
+ * recorded in `truncated.maxChars`, with a floor of 1,024 characters. The cap applies first to
+ * texts outside the top-level `rendered`, then to those same texts among the core fields when
+ * the record needs to drop fields. Only the last pass can cut `rendered`. A cut must shorten the
+ * text even with its note. The `truncated` field names any dropped fields and records whether
+ * the rendered answer stayed whole.
+ *
+ * The result may exceed the bound if the core fields still exceed it at the minimum cap.
+ *
+ * A record within the bound takes one serialization, O(n) in the record size n. A cut takes
+ * O(n log m) per pass for a longest text of m characters, with at most three passes.
  *
  * @param {Record<string, unknown>} record - The result record.
  * @param {number} maxBytes - The size bound of the serialized record.
- * @returns {Record<string, unknown>} The record that fits the bound.
+ * @returns {Record<string, unknown>} The fitted record.
  */
-const fitRecord = (record, maxBytes) => {
+export const fitRecord = (record, maxBytes) => {
   if (serializedBytes(record) <= maxBytes) return record;
-  const capped = (cap) => ({ ...capTexts(record, cap), truncated: { maxChars: cap } });
-  const fits = (cap) => serializedBytes(capped(cap)) <= maxBytes;
-  if (fits(MIN_TEXT_CAP)) return capped(largestFit(MIN_TEXT_CAP, longestText(record), fits));
+  const allFields = fitCapped(record, maxBytes, { renderedWhole: true });
+  if (allFields) return allFields;
   const core = Object.fromEntries(Object.entries(record).filter(([name]) => CORE_RESULT_FIELDS.includes(name)));
-  const droppedFields = Object.keys(record).filter((name) => !CORE_RESULT_FIELDS.includes(name));
-  return { ...capTexts(core, MIN_TEXT_CAP), truncated: { maxChars: MIN_TEXT_CAP, droppedFields } };
+  const droppedFields = Object.keys(record).filter((name) => !Object.hasOwn(core, name));
+  const dropped = droppedFields.length > 0 ? { droppedFields } : {};
+  return fitCapped(core, maxBytes, { ...dropped, renderedWhole: true }) ?? fitCapped(core, maxBytes, { ...dropped, renderedWhole: false });
 };
 
 const candidatesOf = (want, workspaceKey, budget) =>
