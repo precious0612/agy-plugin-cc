@@ -149,6 +149,48 @@ test('generated denial lists keep one entry per step pair and preserve the targe
   });
 });
 
+test('generated custom denial lists keep each tool’s name and target across shuffled reports', () => {
+  const kind = 'approval_unavailable';
+  const pool = [
+    ['search_web', 'WebSearch'],
+    ['manage_task', 'ManageTask'],
+    ['update_steps', 'UpdateSteps'],
+    ['finish', 'Finish'],
+  ];
+  forAll(400, 8917, (random) => {
+    const drawInt = (limit) => Math.floor(random() * limit);
+    const tools = pool.map(([tool, displayName], stepIndex) => ({
+      tool, displayName, stepIndex, target: `tool:${tool}`,
+      hasStep: random() < 0.5, recordCount: drawInt(4),
+    }));
+    const steps = tools.filter(({ hasStep }) => hasStep).map(({ tool, stepIndex, target }) => ({
+      source: 'step', kind, stepIndex, tool, action: 'custom', target, text: '',
+    }));
+    const reports = tools.flatMap(({ displayName, recordCount }) =>
+      Array.from({ length: recordCount }, () => ({ source: 'denied_actions', kind, action: 'custom', displayName, text: '' })));
+    for (let index = reports.length - 1; index > 0; index -= 1) {
+      const other = drawInt(index + 1);
+      [reports[index], reports[other]] = [reports[other], reports[index]];
+    }
+    const noticeCount = drawInt(4);
+    for (let index = 0; index < noticeCount; index += 1) {
+      reports.splice(drawInt(reports.length + 1), 0, { source: 'notice', kind, action: 'custom', text: '' });
+    }
+
+    const expected = tools.filter(({ hasStep, recordCount }) => hasStep || recordCount > 0)
+      .map(({ hasStep, recordCount, target, displayName, tool }) => [
+        recordCount > 0 ? displayName : tool,
+        hasStep ? target : null,
+        'custom',
+      ]);
+    if (noticeCount > 0 && expected.length === 0) expected.push(['custom', null, 'custom']);
+
+    const { denials } = buildTaskResult(facts({ denials: [...steps, ...reports] }), []);
+    const actual = denials.map(({ displayName, tool, action, target }) => [displayName ?? tool ?? action, target, action]);
+    assert.deepEqual(actual.sort(), expected.sort());
+  });
+});
+
 test('the task result keeps the response, the conversation, the version, the subagents, the digests, the drift and the ledger', () => {
   const ledger = [{ identity: { pid: 7, startTime: 's', command: 'zsh' }, parentPid: 1, pgid: 7, origin: 'tool', firstSeenAt: 't', openStep: null }];
   const writes = { records: [{ path: 'a.txt', digest: 'd', stepIndex: 2, at: 't' }], final: { 'a.txt': 'd' } };
