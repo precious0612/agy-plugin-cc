@@ -357,11 +357,13 @@ const stepDenials = (events, steps) => {
     const tool = event.toolName ?? steps.find((step) => step.stepIndex !== null && step.stepIndex === event.index)?.name ?? null;
     const message = event.error?.message ?? '';
     const quotedTarget = PERMISSION_ERROR_PREFIX.exec(message)?.[1];
+    // WHY: agy refuses more tools as custom than the plugin knows, and only the message identifies that action.
+    const explicitCustom = message.startsWith('permission check failed for custom "') ? 'custom' : null;
     return {
       source: 'step',
       kind: event.deniedKind,
       stepIndex: event.index,
-      action: permissionAction(tool, message),
+      action: permissionAction(tool, message) ?? explicitCustom,
       displayName: null,
       tool,
       target: quotedTarget === undefined ? null : text(parseJson(quotedTarget)?.value),
@@ -407,10 +409,34 @@ const actionDenials = (result) =>
 
 const denialKey = (action, target, kind) => JSON.stringify([action, target, kind]);
 
-const targetlessMatch = (entries, action, kind, displayName) => {
+// WHY: agy can show a tool's words in a different order in its display name, so compare sorted lower-case words.
+const denialWords = (name) => name
+  .replace(/(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\p{Ll})(?=\p{Lu})/gu, ' ')
+  .replace(/(?<=\p{L})(?=\p{Nd})|(?<=\p{Nd})(?=\p{L})/gu, ' ')
+  .toLowerCase().split(/[ _-]+/).filter(Boolean).sort().join(' ');
+
+const denialName = (denial) => denial.displayName ?? denial.tool ?? null;
+
+const sameDenialTool = (entry, report) => {
+  // WHY: agy gives each tool one display name, so different display names identify different tools.
+  if (entry.displayName != null && report.displayName != null) return entry.displayName === report.displayName;
+  const entryName = denialName(entry);
+  return entryName !== null && denialWords(entryName) === denialWords(denialName(report));
+};
+
+const isPermissionOnlyCustom = (entry) =>
+  entry.action === 'custom' && denialName(entry) === null && entry.target === null && entry.allowRule === null;
+
+const targetlessMatch = (entries, action, denial) => {
+  const { kind, displayName } = denial;
   const compatibleName = ([, entry]) => entry.displayName == null || displayName == null || entry.displayName === displayName;
   const sameKind = [...entries].filter(([, entry]) => entry.kind === kind);
   const sameAction = sameKind.filter(([, entry]) => entry.action === action);
+  if (action === 'custom' && denialName(denial) !== null) {
+    const candidates = sameAction.filter(([, entry]) => sameDenialTool(entry, denial));
+    return candidates.find(([, entry]) => entry.target === null)?.[0]
+      ?? (candidates.length === 1 ? candidates[0][0] : undefined);
+  }
   const match = sameAction.find((candidate) => candidate[1].target === null && compatibleName(candidate))
     ?? (sameAction.length === 1 ? sameAction[0] : undefined)
     ?? (action === null && sameKind.length === 1 ? sameKind[0] : undefined);
@@ -423,7 +449,11 @@ const inferredDenialAction = (denial, tool, isStep) => {
 };
 
 /**
- * Groups denied steps by evidence kind, action and target, then attaches targetless evidence in its supplied order.
+ * Merges step denials and other reports into a list of denied actions.
+ *
+ * Steps group by kind, action and target. Other reports attach in their supplied order.
+ * A named custom report attaches only to an entry whose name holds the same words.
+ * A nameless custom entry without a target or rule is left out beside a named one of the same kind.
  * A step label takes precedence because the step identifies the denied target.
  *
  * @param {DenialEvidence[]} denials - The normalized evidence of the run.
@@ -443,7 +473,7 @@ export const mergeDenials = (denials, steps) => {
     const action = denial.action ?? inferredDenialAction(denial, tool, isStep);
     const target = isStep ? step?.path ?? denial.target ?? null : null;
     const key = isStep ? denialKey(action, target, denial.kind)
-      : targetlessMatch(entries, action, denial.kind, denial.displayName) ?? Symbol();
+      : targetlessMatch(entries, action, denial) ?? Symbol();
     const prior = entries.get(key);
     const label = prior?.label ?? denial.label;
     const entry = {
@@ -457,7 +487,10 @@ export const mergeDenials = (denials, steps) => {
     };
     entries.set(key, entry);
   }
-  return [...entries.values()];
+  const merged = [...entries.values()];
+  // WHY: such an entry comes from a notice naming only the permission, so it adds nothing beside a named refusal of the same kind.
+  return merged.filter((entry) => !isPermissionOnlyCustom(entry) || !merged.some((other) =>
+    other.kind === entry.kind && other.action === 'custom' && denialName(other) !== null));
 };
 
 /**

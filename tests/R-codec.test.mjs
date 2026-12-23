@@ -81,6 +81,171 @@ test('a targeted search_web denial keeps WebSearch and leaves Finish separate', 
   }
 });
 
+const permutations = (items) => {
+  if (items.length === 0) return [[]];
+  return items.flatMap((item, index) =>
+    permutations(items.filter((_, at) => at !== index)).map((rest) => [item, ...rest]));
+};
+
+const permissionStep = (tool, action = 'custom', target = `tool:${tool}`) =>
+  deniedStep(tool, `permission check failed for ${action} "${target}": user denied permission for ${action}(${target})`);
+
+const permissionNotice = (action, suffix = '') =>
+  noticeOf(`jetski: a tool required the "${action}" permission that headless mode cannot prompt for, so it was auto-denied.${suffix}`);
+
+const customRecords = (names) => names.map((display_name) => ({ action: 'custom', display_name }));
+
+const denialLines = (rendered) => {
+  const lines = rendered.split('\n');
+  const heading = lines.indexOf('Denied actions:');
+  assert.notEqual(heading, -1);
+  const end = lines.findIndex((line, at) => at > heading && !line.startsWith('- '));
+  return lines.slice(heading + 1, end === -1 ? lines.length : end)
+    .map((line) => line.replace(/: \(no target\)$/, ': no target'));
+};
+
+test('every result record order renders the same custom denial names and targets in review and rescue', () => {
+  const search = 'search_web';
+  const manage = 'manage_task';
+  const update = 'update_steps';
+  const web = 'WebSearch';
+  const finish = 'Finish';
+  const webTarget = '- WebSearch: tool:search_web';
+  const searchTarget = '- search_web: tool:search_web';
+  const webWithoutTarget = '- WebSearch: no target';
+  const finishWithoutTarget = '- Finish: no target';
+  const notice = permissionNotice('custom');
+  const cases = [
+    { tools: [search], records: [finish, web, web], expected: [webTarget, finishWithoutTarget] },
+    { tools: [search, manage], notice, records: [web, 'ManageTask', finish],
+      expected: [webTarget, '- ManageTask: tool:manage_task', finishWithoutTarget] },
+    { tools: [update], notice, records: ['UpdateSteps', web], expected: ['- UpdateSteps: tool:update_steps', webWithoutTarget] },
+    { tools: [search], records: [finish], expected: [searchTarget, finishWithoutTarget] },
+    { tools: [], notice, records: [finish, web], expected: [finishWithoutTarget, webWithoutTarget] },
+    { tools: [], notice, records: [], expected: ['- custom: no target'] },
+    { tools: [update], notice, records: [], expected: ['- update_steps: tool:update_steps'] },
+    { tools: [search, manage], notice, records: [], expected: [searchTarget, '- manage_task: tool:manage_task'] },
+    { tools: [search], records: ['Search', 'WebSearchTool'],
+      expected: [searchTarget, '- Search: no target', '- WebSearchTool: no target'] },
+    { tools: [], records: [web, 'Web Search'], expected: [webWithoutTarget, '- Web Search: no target'] },
+  ];
+  for (const example of cases) {
+    const steps = example.tools.map((tool) => permissionStep(tool));
+    const events = example.notice ? [...steps, example.notice] : steps;
+    for (const order of permutations(example.records)) {
+      const run = order.length === 0 ? events : [...events, resultEvent(customRecords(order))];
+      const facts = factsOf(run, { agyVersion: '1.5.32' });
+      for (const [index, rendered] of renderResults(facts).entries()) {
+        assert.deepEqual(denialLines(rendered).sort(), [...example.expected].sort(),
+          `tools: ${example.tools.join(', ')}; records: ${order.join(', ')}; result: ${index}`);
+      }
+    }
+  }
+});
+
+test('a custom notice stays separate from a Bash command record', () => {
+  const facts = factsOf([permissionNotice('custom'), resultEvent([{ action: 'command', display_name: 'Bash' }])]);
+  for (const rendered of renderResults(facts)) {
+    assert.deepEqual(denialLines(rendered), ['- custom: no target', '- Bash: no target']);
+  }
+});
+
+test('a custom approval notice keeps its own line beside a custom deny-rule refusal', () => {
+  const step = deniedStep('search_web', 'permission check failed for custom "tool:search_web": Permission denied for custom(tool:search_web). Matches user-configured deny rule.');
+  const events = [step, permissionNotice('custom')];
+  const cases = [
+    [events, '- custom: no target'],
+    [[...events, resultEvent(customRecords(['WebSearch']))], '- WebSearch: no target'],
+  ];
+  for (const [run, approvalLine] of cases) {
+    for (const rendered of renderResults(factsOf(run))) {
+      assert.deepEqual(denialLines(rendered), ['- search_web: tool:search_web', approvalLine]);
+    }
+  }
+});
+
+test('custom denial word matching handles acronym and digit boundaries, word order and punctuation', () => {
+  const common = { kind: 'approval_unavailable', text: '' };
+  const tool = 'CallMCPTool2Go';
+  const target = `tool:${tool}`;
+  const displayName = '2-go-tool_mcp call';
+  const nearMiss = `${displayName}!`;
+  const record = { ...common, source: 'denied_actions', action: 'custom' };
+  const merged = mergeDenials([
+    { ...common, source: 'step', action: 'custom', tool, target },
+    { ...record, displayName: nearMiss },
+    { ...record, displayName },
+  ], []);
+  assert.deepEqual(merged.map((entry) => [entry.action, entry.displayName, entry.target]), [
+    ['custom', displayName, target],
+    ['custom', nearMiss, null],
+  ]);
+});
+
+test('repeated WebSearch records share one line when two refused steps have different targets', () => {
+  const tool = 'search_web';
+  const targets = ['first query', 'second query'];
+  const records = resultEvent(customRecords(['WebSearch', 'WebSearch']));
+  for (const order of permutations(targets)) {
+    const steps = order.map((target) => permissionStep(tool, 'custom', target));
+    const expected = [...order.map((target) => `- ${tool}: ${target}`), '- WebSearch: no target'];
+    for (const rendered of renderResults(factsOf([...steps, records]))) {
+      assert.deepEqual(denialLines(rendered), expected);
+    }
+  }
+});
+
+test('an unknown permission notice preserves its rule beside a custom refusal with or without a command', () => {
+  const command = 'printf example';
+  const rule = 'command(printf other)';
+  const notices = [
+    permissionNotice('custom'),
+    permissionNotice('download_url', ` Add an allow rule (e.g. ${rule}).`),
+  ];
+  const finish = customRecords(['Finish']);
+  const cases = [
+    {
+      steps: [permissionStep('run_command', 'command', command)],
+      records: [...finish, { action: 'command', display_name: 'Bash' }],
+      commandLines: [`- Bash: ${command}`], noticeLine: '- unknown tool: no target',
+    },
+    { steps: [], records: finish, commandLines: [], noticeLine: '- custom: no target' },
+  ];
+  for (const { steps, records, commandLines, noticeLine } of cases) {
+    for (const order of permutations(records)) {
+      const facts = factsOf([...steps, ...notices, resultEvent(order)], { agyVersion: '1.5.32' });
+      const sources = denialSources(facts.denials, {}, 'task-write');
+      const denials = facts.denials.map((denial, index) => ({ ...denial, allowRule: sources[index].allowRule }));
+      const [review, rescue] = renderResults({ ...facts, denials });
+      assert.deepEqual(denialLines(rescue), [...commandLines, `${noticeLine} (allow rule: ${rule})`, '- Finish: no target']);
+      assert.deepEqual(denialLines(review), [...commandLines, noticeLine, '- Finish: no target']);
+    }
+  }
+});
+
+test('a nameless custom step keeps its target beside a named custom refusal', () => {
+  const step = permissionStep(undefined, 'custom', 'tool:update_steps');
+  const facts = factsOf([step, resultEvent(customRecords(['Finish']))]);
+  for (const rendered of renderResults(facts)) {
+    assert.deepEqual(denialLines(rendered), ['- custom: tool:update_steps', '- Finish: no target']);
+  }
+});
+
+test('a named custom record stays separate from a step refused under a different permission', () => {
+  const cases = [
+    ['run_command', 'command', 'RunCommand', 'command', 'tool:run_command'],
+    ['send_mail', 'mcp', 'SendMail', null, 'custom/server'],
+  ];
+  for (const [tool, permission, name, action, target] of cases) {
+    const facts = factsOf([permissionStep(tool, permission, target), resultEvent(customRecords([name]))]);
+    const merged = mergeDenials(facts.denials, facts.toolSteps);
+    assert.deepEqual(merged.map((entry) => [entry.action, entry.displayName, entry.tool, entry.target]), [
+      [action, null, tool, target],
+      ['custom', name, null, null],
+    ]);
+  }
+});
+
 test('a fixed stderr notice and a targetless result record render one Bash denial with the suggested rule', () => {
   const rule = 'command(printf example)';
   const notice = noticeOf(`jetski: a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow rule (e.g. ${rule}).`);
