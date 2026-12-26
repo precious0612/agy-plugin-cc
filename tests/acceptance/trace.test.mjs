@@ -24,9 +24,14 @@ const BEHAVIOUR_LINES = [
 const abilityOf = ({ id }) => id.split('-')[0];
 const repeated = (values) => values.filter((value, index) => values.indexOf(value) !== index);
 
+// WHY: only a test at the start of a line counts, so a comment that names a case cannot hide that its test is missing.
+const REGISTRATION = /^test\(nameOf\((['"])([^'"]+)\1\)/gm;
+const withoutBlockComments = (text) => text.split('/*').map((part, index) => (index === 0 ? part : part.slice(part.indexOf('*/') + 2))).join('');
+const testedIdsIn = (text) => Array.from(withoutBlockComments(text).matchAll(REGISTRATION), (match) => match[2]);
+
 const testedIds = readdirSync(FOLDER)
   .filter((name) => name.endsWith('.test.mjs'))
-  .flatMap((name) => [...readFileSync(join(FOLDER, name), 'utf8').matchAll(/\bnameOf\('([^']+)'\)/g)].map((match) => match[1]));
+  .flatMap((name) => testedIdsIn(readFileSync(join(FOLDER, name), 'utf8')));
 
 test('Acceptance list: every case has an id, a step and a title of its own', () => {
   assert.deepEqual(repeated(REQUIREMENTS.map(({ id }) => id)), []);
@@ -65,6 +70,11 @@ test('Acceptance list: no case has two tests, and an unknown id is an error', ()
   assert.ok(testedIds.length > 0, 'the search finds the tests of this folder');
   assert.deepEqual(repeated(testedIds), []);
   assert.throws(() => nameOf('A0-00'), RangeError);
+});
+
+test('Acceptance list: a case that only a comment names still counts as open', () => {
+  assert.deepEqual(testedIdsIn("// test(nameOf('A1-01'))\n/*\ntest(nameOf('A1-02'));\n*/\nconst name = nameOf('A1-03');\n"), []);
+  assert.deepEqual(testedIdsIn('test(nameOf("A1-01"), () => {});\ntest(nameOf(\'A1-02\'), { todo: true }, () => {});\n'), ['A1-01', 'A1-02']);
 });
 
 for (const { id } of REQUIREMENTS.filter((row) => !testedIds.includes(row.id))) test.todo(nameOf(id));

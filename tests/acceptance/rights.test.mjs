@@ -40,8 +40,12 @@ test(nameOf('A3-01'), { todo: true }, () => {
 });
 
 test(nameOf('A4-03'), { todo: true }, () => {
-  const secrets = ['GITHUB_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'NPM_TOKEN', 'SSH_AUTH_SOCK', 'EXAMPLE_DEPLOY_PASSWORD'];
-  const env = agyEnv({ PATH: '/usr/bin', HOME: '/home/caller', ...Object.fromEntries(secrets.map((name) => [name, 'synthetic'])) }, 'linux', 'review');
-  assert.deepEqual([env.PATH, env.HOME], ['/usr/bin', '/home/caller']);
-  assert.deepEqual(secrets.filter((name) => name in env), []);
+  // WHY: the last names match no usual pattern for a secret, so only a list of allowed names passes.
+  const secrets = ['GITHUB_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'SSH_AUTH_SOCK', 'EXAMPLE_DEPLOY_PASSWORD', 'DATABASE_URL', 'EXAMPLE_UNLISTED_VALUE'];
+  const shell = { PATH: '/usr/bin', HOME: '/home/caller', ...Object.fromEntries(secrets.map((name) => [name, 'synthetic'])) };
+  for (const jobClass of ['probe', 'review', 'task-write', 'task-read-only', 'seed', 'gate', 'cleanup']) {
+    const env = agyEnv(shell, 'linux', jobClass);
+    assert.deepEqual([env.PATH, env.HOME], ['/usr/bin', '/home/caller'], jobClass);
+    assert.deepEqual(secrets.filter((name) => name in env), [], jobClass);
+  }
 });

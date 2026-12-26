@@ -15,7 +15,8 @@ const textsIn = (value) => {
 };
 
 test(nameOf('S1-08'), { todo: true }, () => {
-  const answer = 'First line\n\n  "zweite Zeile" 变更\nlast line\n';
+  // WHY: the length shows a cut, and stays below the size at which a result may arrive in parts.
+  const answer = `First line\n\n  "zweite Zeile" 变更\n${'x'.repeat(20_000)}\nlast line\n`;
   const outcome = { state: 'completed', failureClass: null };
   const facts = { response: answer, toolSteps: [], subagents: [], conversationId: 'conversation-1' };
   const jobId = 'task-a-000001';

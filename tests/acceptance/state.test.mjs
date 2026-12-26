@@ -27,7 +27,9 @@ const finishedJob = (stateRoot, project, id, completedMs, folderBytes) => {
 test(nameOf('A8-01'), { todo: true }, () => {
   const pluginRoot = '/home/caller/.claude/plugins/cache/agy-plugins/agy/1.0.0';
   assert.equal(checkStateRootArgument('/home/caller/.claude/plugins/data/agy-agy-plugins/state', pluginRoot).ok, true, 'the folder of this instance');
-  assert.equal(checkStateRootArgument('/work/repo/agy-agy-plugins/state', pluginRoot).ok, false, 'a folder of the same name in a project');
+  for (const foreign of ['/work/repo/agy-agy-plugins/state', '/work/repo/plugins/data/agy-agy-plugins/state', '/home/other/.claude/plugins/data/agy-agy-plugins/state']) {
+    assert.equal(checkStateRootArgument(foreign, pluginRoot).ok, false, foreign);
+  }
 });
 
 test(nameOf('A9-03'), { todo: true }, (t) => {
