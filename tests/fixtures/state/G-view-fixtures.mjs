@@ -7,7 +7,8 @@ import process from 'node:process';
 import { jobDetail } from '../../../plugins/agy/scripts/lib/job-control-status.mjs';
 import { openRoot } from '../../../plugins/agy/scripts/lib/state.mjs';
 import { workspaceKey } from '../../../plugins/agy/scripts/lib/workspace.mjs';
-import { PLUGIN_ROOT, makeTempDir, runNode } from '../../helpers.mjs';
+import { neutralEnv } from '../../env.mjs';
+import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, runNode } from '../../helpers.mjs';
 
 /** The companion entry script. */
 export const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
@@ -254,8 +255,6 @@ export const captureRun = async (entry, cwd) => {
   }
 };
 
-// WHY: a view test must not inherit a plugin host, a session or a shell timeout from the shell that runs it.
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'AGYCC_DELEGATED', 'BASH_DEFAULT_TIMEOUT_MS'];
 
 /**
  * Runs the companion in the fixture repository with a clean host environment.
@@ -265,10 +264,8 @@ const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE
  * @param {Record<string, string>} [extra] - Further environment variables.
  * @returns {{status: number | null, stdout: string, stderr: string}} The run result.
  */
-export const runView = (root, args, extra = {}) => {
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  return runNode(COMPANION, args, { cwd: root.repo, env: { ...inherited, HOME: root.home, USERPROFILE: root.home, ...extra } });
-};
+export const runView = (root, args, extra = {}) =>
+  runNode(COMPANION, args, { cwd: root.repo, env: neutralEnv({ HOME: root.home, USERPROFILE: root.home, AGYCC_AGY_PATH: FAKE_AGY, ...extra }) });
 
 /**
  * Reads a JSON record, or returns undefined when it is missing.

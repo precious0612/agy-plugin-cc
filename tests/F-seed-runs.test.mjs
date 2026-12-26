@@ -15,6 +15,7 @@ import { openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { confirm as confirmTransfer, preview as previewTransfer } from '../plugins/agy/scripts/lib/transfer.mjs';
 import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
 import { assistantLine, commandLine, fakeConfigDir, userLine, writeTranscript } from './fixtures/state/F-fixtures.mjs';
+import { neutralEnv } from './env.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, parseNdjson, runNode, startNode } from './helpers.mjs';
 import { alive, jobDirs, readJson, settleJobs, waitFor } from './runtime-fixture.mjs';
 
@@ -22,7 +23,6 @@ const POSIX = process.platform !== 'win32';
 const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const MARKER = 'quartz-lantern-meadow';
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'AGYCC_DELEGATED', 'BASH_DEFAULT_TIMEOUT_MS'];
 // WHY: the transfer-seed overlay denies these seven actions on every seed, before the user's own deny rules.
 const SEED_DENY = ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'];
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -48,8 +48,7 @@ const seedWorld = (t, { fixture = '1.5.25/seed-sp11s', extra = {}, userSettings 
     writeFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), userSettings);
   }
   const transcript = writeTranscript(config.projectsDir, repo, `${SESSION}.jsonl`, [userLine(1, `Fix the parser. ${MARKER}`), assistantLine(2, 'Fixed.'), commandLine(3, '/agy:transfer')]);
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: fixture, FAKE_AGY_RECORD: record, ...extra };
+  const env = neutralEnv({ HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: fixture, FAKE_AGY_RECORD: record, ...extra });
   return { base, config, stateRoot: config.stateRoot, repo, home, record, transcript, env };
 };
 

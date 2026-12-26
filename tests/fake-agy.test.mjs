@@ -2,7 +2,8 @@
 /** @file Checks the fake agy and its fixtures, which every runtime test relies on. */
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { FAKE_AGY, FIXTURES, fakeAgyEnv, makeTempDir, parseNdjson, runNode, startNode } from './helpers.mjs';
@@ -10,6 +11,30 @@ import { FAKE_AGY, FIXTURES, fakeAgyEnv, makeTempDir, parseNdjson, runNode, star
 const USER_EVENT = `${JSON.stringify({ event: 'user', message: { content: 'Review the change.' } })}\n`;
 // WHY: fixtures come from design-phase runs; none may carry a local path, an account name, an e-mail or a token form.
 const LEAK = /\/private\/|\/Users\/|\/home\/|@[A-Za-z0-9-]+\.[A-Za-z]{2,}|ya29\.|1\/\/0|AIza|-----BEGIN/;
+
+const linesOf = (record, name) => {
+  const path = join(record, `${name}.ndjson`);
+  return existsSync(path) ? parseNdjson(readFileSync(path, 'utf8')) : [];
+};
+
+const until = async (condition) => {
+  while (!condition()) await new Promise((done) => setTimeout(done, 10));
+};
+
+/**
+ * Starts the fake on the scenario that waits for a stop signal, and resolves once it wrote its first line.
+ *
+ * @param {import('node:test').TestContext} t - The test context, which ends a child that is still alive.
+ * @returns {Promise<{child: import('node:child_process').ChildProcess, record: string, exited: Promise<void>}>} The child, its record folder and its end.
+ */
+const startWaiting = async (t) => {
+  const record = makeTempDir(t);
+  const child = startNode(FAKE_AGY, ['--output-format', 'stream-json'], { cwd: makeTempDir(t), env: fakeAgyEnv({ fixture: '1.5.20/cancel-sp09a', record }) });
+  t.after(() => child.kill('SIGKILL'));
+  const exited = new Promise((done) => child.once('exit', () => done()));
+  await new Promise((done) => child.stdout.once('data', () => done()));
+  return { child, record, exited };
+};
 
 const fixtureFiles = () =>
   readdirSync(FIXTURES).flatMap((version) =>
@@ -119,4 +144,44 @@ test('every fixture names its provenance and carries no local or personal data',
       assert.ok(['init', 'step_update', 'result'].includes(line.event), `${version}/${name}`);
     }
   }
+});
+
+test('the record counts a complete prompt with its exact bytes, apart from the call', (t) => {
+  const record = makeTempDir(t);
+  const body = `${JSON.stringify({ event: 'user', message: { content: 'Prüfe "das"\\r\\n 变更 ' } })}\r\n  \n`;
+  const out = runNode(FAKE_AGY, ['--output-format', 'stream-json'], { cwd: makeTempDir(t), input: body, env: fakeAgyEnv({ fixture: '1.5.20/review-schema-sp07', record }) });
+  assert.equal(out.status, 0, out.stderr);
+  const [start, ...moreStarts] = linesOf(record, 'starts');
+  assert.deepEqual(moreStarts, []);
+  assert.deepEqual(start.argv, ['--output-format', 'stream-json']);
+  assert.deepEqual(linesOf(record, 'bodies'), [
+    { pid: start.pid, state: 'started' },
+    { pid: start.pid, state: 'complete', bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') },
+  ]);
+  assert.deepEqual(linesOf(record, 'calls').map((call) => [call.kind, call.stdin]), [['stream', body]]);
+});
+
+test('a call without a prompt and a call that fails at once count as starts and as no prompt', (t) => {
+  const record = makeTempDir(t);
+  assert.equal(runNode(FAKE_AGY, ['--version'], { env: fakeAgyEnv({ record }) }).status, 0);
+  assert.equal(runNode(FAKE_AGY, ['--output-format', 'stream-json'], { input: USER_EVENT, env: fakeAgyEnv({ record, extra: { FAKE_AGY_MODE: '../escape' } }) }).status, 2);
+  assert.deepEqual(linesOf(record, 'starts').map((start) => start.argv), [['--version'], ['--output-format', 'stream-json']]);
+  assert.deepEqual(linesOf(record, 'bodies'), []);
+});
+
+test('a launch that is refused before the prompt leaves one start and no prompt', { skip: process.platform === 'win32' }, async (t) => {
+  const { child, record, exited } = await startWaiting(t);
+  child.kill('SIGINT');
+  await exited;
+  assert.deepEqual(linesOf(record, 'starts').map((start) => start.pid), [child.pid]);
+  assert.deepEqual(linesOf(record, 'bodies'), []);
+});
+
+test('a run that is killed in the middle of its prompt still shows that text reached it', { skip: process.platform === 'win32' }, async (t) => {
+  const { child, record, exited } = await startWaiting(t);
+  child.stdin.write('{"event":"user"');
+  await until(() => linesOf(record, 'bodies').length > 0);
+  child.kill('SIGKILL');
+  await exited;
+  assert.deepEqual(linesOf(record, 'bodies'), [{ pid: child.pid, state: 'started' }]);
 });

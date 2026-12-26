@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Checks which test files the unit tier takes and that a file which starts a program never slips in. */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { test } from 'node:test';
+import { REPO_ROOT } from './helpers.mjs';
+import { starterOf, unitFiles } from './unit-tier.mjs';
+
+const TESTS = join(REPO_ROOT, 'tests');
+
+/**
+ * Classifies the first of some synthetic modules.
+ *
+ * @param {Record<string, string>} modules - The module texts by their path below the tests folder; the first one is the test file.
+ * @returns {string | null} The disqualifying import, or null.
+ */
+const classify = (modules) => {
+  const byPath = new Map(Object.entries(modules).map(([name, text]) => [join(TESTS, name), text]));
+  return starterOf([...byPath.keys()][0], (path) => byPath.get(path) ?? assert.fail(`unexpected read of ${path}`));
+};
+
+test('Unit tier: a file that starts nothing belongs to it, also with harmless helpers, plugin modules and an import cycle', () => {
+  assert.equal(classify({ 'a.test.mjs': "import { test } from 'node:test';\nimport { makeTempDir, parseNdjson as lines } from './helpers.mjs';\nimport { prune } from '../plugins/agy/scripts/lib/state-prune.mjs';\n" }), null);
+  assert.equal(classify({ 'a.test.mjs': "import { b } from './fixtures/b.mjs';\n", 'fixtures/b.mjs': "import { a } from '../a.test.mjs';\n" }), null);
+});
+
+test('Unit tier: every way to import a starter keeps a file out', () => {
+  const cases = [
+    ["import { spawn } from 'node:child_process';", 'node:child_process'],
+    ["import { spawn } from 'child_process';", 'child_process'],
+    ["import {\n  createServer,\n} from \"node:net\";", 'node:net'],
+    ["import 'node:http';", 'node:http'],
+    ["const { Worker } = await import('node:worker_threads');", 'node:worker_threads'],
+    ["export { spawn } from 'node:child_process';", 'node:child_process'],
+    ["import {\n  makeTempDir,\n  runNode as run,\n} from './helpers.mjs';", 'runNode'],
+    ["import { FAKE_AGY } from './helpers.mjs';", 'FAKE_AGY'],
+    ["import * as helpers from './helpers.mjs';", '*'],
+    ["import { addedLater } from './helpers.mjs';", 'addedLater'],
+  ];
+  for (const [text, starter] of cases) assert.equal(classify({ 'a.test.mjs': `// a comment\n${text}\n` }), starter, text);
+  assert.equal(classify({ 'a.test.mjs': "import './b.mjs';\n", 'b.mjs': "import './deep/c.mjs';\n", 'deep/c.mjs': "import { fork } from 'node:child_process';\n" }), 'node:child_process');
+});
+
+test('Unit tier: npm run test:unit runs it, and the list holds pure tests and no runtime test', () => {
+  const { scripts } = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(scripts['test:unit'], 'node tests/unit-tier.mjs');
+  const names = unitFiles().map((file) => basename(file));
+  for (const name of ['env.test.mjs', 'D-task-request.test.mjs', 'R-fingerprint.test.mjs', 'A-retention.test.mjs']) assert.ok(names.includes(name), name);
+  for (const name of ['C-runs.test.mjs', 'B-reaper.test.mjs', 'hooks.test.mjs', 'fix-G5-transfer-privacy-quota.test.mjs']) assert.ok(!names.includes(name), name);
+});

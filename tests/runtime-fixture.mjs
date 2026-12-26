@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PLUGIN_ROOT, fakeAgyEnv, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
+import { neutralEnv } from './env.mjs';
+import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
 
 /** The companion entry script. */
 export const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
@@ -24,8 +25,6 @@ export const CALC_SOURCE = [
   '',
 ].join('\n');
 
-// WHY: the runtime tests must not inherit a plugin host, a delegation marker or a real session from the shell that runs them.
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'AGYCC_DELEGATED', 'BASH_DEFAULT_TIMEOUT_MS'];
 
 /**
  * Creates a fresh git repository with `src/calc.js`, a temporary HOME and an `agy-inline` data folder, and ends the test with the process census.
@@ -53,10 +52,14 @@ export const makeRuntime = (t, { fixture, extra = {} } = {}) => {
   mkdirSync(data, { recursive: true });
   spawnSync('git', ['init', '-q', repo], { env: { ...process.env, HOME: home } });
   writeFileSync(join(repo, 'src', 'calc.js'), CALC_SOURCE);
-  const inherited = Object.fromEntries(
-    Object.entries(fakeAgyEnv({ fixture, record })).filter(([name]) => !HOST_VARIABLES.includes(name)),
-  );
-  const env = { ...inherited, HOME: home, USERPROFILE: home, ...extra };
+  const env = neutralEnv({
+    HOME: home,
+    USERPROFILE: home,
+    AGYCC_AGY_PATH: FAKE_AGY,
+    ...(fixture ? { FAKE_AGY_FIXTURE: fixture } : {}),
+    FAKE_AGY_RECORD: record,
+    ...extra,
+  });
   holder.runtime = { base, repo, home, data, stateRoot: join(data, 'state'), record, env, extraPids: [] };
   return holder.runtime;
 };

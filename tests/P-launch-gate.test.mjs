@@ -8,11 +8,11 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { launcherKey } from '../plugins/agy/scripts/lib/launcher-registry.mjs';
+import { neutralEnv } from './env.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, runNode } from './helpers.mjs';
 
 const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
 const SESSION = '11111111-1111-4111-8111-111111111111';
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'AGYCC_DELEGATED', 'SANDBOX_RUNTIME', 'SRT_SSH_PROXY_COMMAND'];
 
 /**
  * Writes the registry entry of a plugin root, as the SessionStart hook writes it, and returns the real root path.
@@ -39,9 +39,8 @@ test('M5-transfer-setup-env#4: a sandboxed setup or review reads the launcher re
   spawnSync('git', ['init', '-q', repo], { env: { ...process.env, HOME: join(base, 'home') } });
   // WHY: a review resolves its target before the gate, and an untracked file gives it a working-tree target.
   writeFileSync(join(repo, 'notes.txt'), 'one change\n');
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
   // WHY: TMPDIR names a folder of its own, so only the working folder makes the first root sandbox-writable.
-  const env = { ...inherited, HOME: join(base, 'home'), TMPDIR: join(base, 'tmp'), AGYCC_AGY_PATH: FAKE_AGY, SANDBOX_RUNTIME: '1' };
+  const env = neutralEnv({ HOME: join(base, 'home'), TMPDIR: join(base, 'tmp'), AGYCC_AGY_PATH: FAKE_AGY, SANDBOX_RUNTIME: '1' });
   const call = (subcommand) => runNode(COMPANION, [subcommand, '--state-root', stateRoot, '--session', SESSION, '--args', ''], { cwd: repo, env });
   const risky = register(dataFolder, join(repo, 'plugins', 'agy'));
   for (const subcommand of ['setup', 'review']) {
