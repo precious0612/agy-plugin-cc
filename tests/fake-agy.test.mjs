@@ -18,7 +18,11 @@ const linesOf = (record, name) => {
 };
 
 const until = async (condition) => {
-  while (!condition()) await new Promise((done) => setTimeout(done, 10));
+  const deadline = Date.now() + 10_000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, 'the condition holds within 10 seconds');
+    await new Promise((done) => setTimeout(done, 10));
+  }
 };
 
 /**
@@ -167,6 +171,28 @@ test('a call without a prompt and a call that fails at once count as starts and 
   assert.equal(runNode(FAKE_AGY, ['--output-format', 'stream-json'], { input: USER_EVENT, env: fakeAgyEnv({ record, extra: { FAKE_AGY_MODE: '../escape' } }) }).status, 2);
   assert.deepEqual(linesOf(record, 'starts').map((start) => start.argv), [['--version'], ['--output-format', 'stream-json']]);
   assert.deepEqual(linesOf(record, 'bodies'), []);
+});
+
+test('an input that closes without a byte is no prompt', (t) => {
+  const record = makeTempDir(t);
+  const out = runNode(FAKE_AGY, ['--output-format', 'stream-json'], { cwd: makeTempDir(t), input: '', env: fakeAgyEnv({ fixture: '1.5.20/review-schema-sp07', record }) });
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(linesOf(record, 'bodies'), []);
+});
+
+test('a prompt that is sent before the first line is recorded, also when the run stops right after init or never gets there', { skip: process.platform === 'win32' }, async (t) => {
+  for (const extra of [{ FAKE_AGY_DELAY_MS: '100' }, { FAKE_AGY_MODE: 'R-init-hang' }]) {
+    const record = makeTempDir(t);
+    const child = startNode(FAKE_AGY, ['--output-format', 'stream-json'], { cwd: makeTempDir(t), env: fakeAgyEnv({ fixture: '1.5.20/cancel-sp09a', record, extra }) });
+    t.after(() => child.kill('SIGKILL'));
+    const exited = new Promise((done) => child.once('exit', () => done()));
+    child.stdin.end(USER_EVENT);
+    if (extra.FAKE_AGY_DELAY_MS) await new Promise((done) => child.stdout.once('data', () => done()));
+    else await until(() => linesOf(record, 'bodies').length === 2);
+    child.kill('SIGINT');
+    await exited;
+    assert.deepEqual(linesOf(record, 'bodies').map(({ state }) => state), ['started', 'complete'], JSON.stringify(extra));
+  }
 });
 
 test('a launch that is refused before the prompt leaves one start and no prompt', { skip: process.platform === 'win32' }, async (t) => {

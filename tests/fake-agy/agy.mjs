@@ -84,7 +84,8 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  *
  * The first bytes write a `started` line, the end writes a `complete` line with the byte count and
  * the SHA-256 digest. An input that closes without a byte writes no line, and an input that breaks
- * writes no `complete` line.
+ * writes no `complete` line. The record shows what the fake read: a fake that ends by SIGKILL, or a
+ * mode that never calls this function, can leave a sent prompt without a line.
  *
  * @returns {Promise<string>} The prompt text.
  */
@@ -197,6 +198,8 @@ const replay = async (argv, scenario) => {
   const interrupt = scenario.interrupt ?? (env.FAKE_AGY_HANG ? { result: null, exit: 1, stderr: 'error: interrupted\n' } : null);
   // WHY: the handlers exist before the first line, so a signal that follows any line never meets the default handler.
   const signalled = interrupt ? waitForStopSignal() : null;
+  // WHY: the fake listens before its first line, so a prompt that comes too early is recorded even when a signal ends the run right after init.
+  const prompt = readStdin();
   const emit = async (index, event) => {
     if (env.FAKE_AGY_GARBAGE && index === 1) process.stdout.write('not json\n');
     writeLine(event);
@@ -207,7 +210,7 @@ const replay = async (argv, scenario) => {
   const initCount = leading === -1 ? events.length : leading;
   for (const [index, event] of events.slice(0, initCount).entries()) await emit(index, event);
   // WHY: an adapter that refuses the init holds stdin open and signals instead, so a stop signal also ends the wait for the user event.
-  const first = await Promise.race([readStdin().then((text) => ({ text })), ...(signalled ? [signalled.then((signal) => ({ signal }))] : [])]);
+  const first = await Promise.race([prompt.then((text) => ({ text })), ...(signalled ? [signalled.then((signal) => ({ signal }))] : [])]);
   if (first.signal) {
     record({ kind: 'signal', signal: first.signal });
     process.stderr.write(interrupt.stderr ?? '');
