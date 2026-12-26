@@ -8,11 +8,11 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { entries } from '../plugins/agy/scripts/lib/disclosure.mjs';
 import { runSetup } from '../plugins/agy/scripts/lib/handlers/setup.mjs';
+import { neutralEnv } from './env.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
 
 const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
 const SESSION = '11111111-1111-4111-8111-111111111111';
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'AGYCC_DELEGATED', 'SANDBOX_RUNTIME', 'SRT_SSH_PROXY_COMMAND'];
 
 const makeHost = (t, extra = {}) => {
   const base = makeTempDir(t);
@@ -23,8 +23,7 @@ const makeHost = (t, extra = {}) => {
   mkdirSync(join(repo, '.git'), { recursive: true });
   mkdirSync(home);
   mkdirSync(join(stateRoot, '..'), { recursive: true });
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-probes', FAKE_AGY_RECORD: record, ...extra };
+  const env = neutralEnv({ HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-probes', FAKE_AGY_RECORD: record, ...extra });
   return { base, repo, home, record, stateRoot, dataFolder: join(stateRoot, '..'), env };
 };
 

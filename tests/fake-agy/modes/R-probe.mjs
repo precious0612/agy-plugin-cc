@@ -102,7 +102,9 @@ const startupExit = (scenario, values, helpers) => {
 };
 
 /**
- * Emits the leading init events and waits; a signal before any prompt ends the run as agy ends an idle run.
+ * Emits the leading init events and waits; a signal ends the run as agy ends an idle run.
+ *
+ * It answers no prompt, but records one that arrives.
  *
  * @param {object} scenario - The scenario with its `interrupt` block.
  * @param {object} values - The run values for the placeholders.
@@ -111,6 +113,7 @@ const startupExit = (scenario, values, helpers) => {
  * @returns {Promise<number>} The exit code.
  */
 const idle = async (scenario, values, argv, helpers) => {
+  helpers.readStdin();
   const init = scenario.stream.filter((event) => event.event === 'init');
   for (const event of init) helpers.writeLine(helpers.fill(event, values));
   const signal = await waitForSignal();
@@ -144,6 +147,7 @@ export const behave = async ({ argv, env, helpers }, variants = {}) => {
   if (streamVariant === 'startup') return startupExit(scenario, values, helpers);
   if (streamVariant === 'idle') return idle(scenario, values, argv, helpers);
   if (streamVariant === 'init-hang') {
+    helpers.readStdin();
     await waitForSignal();
     return 1;
   }

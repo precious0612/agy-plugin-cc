@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { assistantLine, commandLine, fakeConfigDir, userLine, writeTranscript } from './fixtures/state/F-fixtures.mjs';
+import { neutralEnv } from './env.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
 import { jobDirs, readJson, settleJobs } from './runtime-fixture.mjs';
 
@@ -15,7 +16,6 @@ const POSIX = process.platform !== 'win32';
 const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const OTHER_SOURCE = '33333333-3333-4333-8333-333333333333';
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'AGYCC_DELEGATED', 'BASH_DEFAULT_TIMEOUT_MS'];
 // WHY: a slow `git status` widens the drift steps of each seed, the window in which a released lease used to let a second seed of the key run.
 const STATUS_DELAY_S = '1.5';
 
@@ -41,8 +41,7 @@ const seedWorld = (t) => {
   const transcripts = [SESSION, OTHER_SOURCE].map((id, n) =>
     writeTranscript(config.projectsDir, repo, `${id}.jsonl`, [userLine(1, `Fix the parser ${n}.`), assistantLine(2, 'Fixed.'), commandLine(3, '/agy:transfer')]),
   );
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: '1.5.25/seed-sp11s', FAKE_AGY_RECORD: record, PATH: `${slowGitBin(base)}:${inherited.PATH}` };
+  const env = neutralEnv({ HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: '1.5.25/seed-sp11s', FAKE_AGY_RECORD: record, PATH: `${slowGitBin(base)}:${process.env.PATH}` });
   return { stateRoot: config.stateRoot, repo, record, transcripts, env };
 };
 

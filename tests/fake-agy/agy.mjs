@@ -3,6 +3,7 @@
 /** @file Stands in for the agy CLI in tests by replaying recorded or synthetic print-mode scenarios. */
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,15 +26,21 @@ const flagValue = (argv, flag) => {
 };
 
 /**
- * Appends one call record to the record folder when FAKE_AGY_RECORD names one.
+ * Appends one line to a file of the record folder when FAKE_AGY_RECORD names one.
  *
+ * The folder holds three files. `starts.ndjson` counts the processes that started, `bodies.ndjson`
+ * the prompts that arrived, and `calls.ndjson` the calls that the fake understood and answered.
+ *
+ * @param {'starts' | 'bodies' | 'calls'} file - The file name without its suffix.
  * @param {object} entry - The record to append.
  */
-const record = (entry) => {
+const append = (file, entry) => {
   if (!env.FAKE_AGY_RECORD) return;
   mkdirSync(env.FAKE_AGY_RECORD, { recursive: true });
-  appendFileSync(join(env.FAKE_AGY_RECORD, 'calls.ndjson'), `${JSON.stringify(entry)}\n`);
+  appendFileSync(join(env.FAKE_AGY_RECORD, `${file}.ndjson`), `${JSON.stringify(entry)}\n`);
 };
+
+const record = (entry) => append('calls', entry);
 
 /**
  * Loads the scenario that FAKE_AGY_SCENARIO (a path) or FAKE_AGY_FIXTURE (`<version>/<name>`) selects.
@@ -72,12 +79,31 @@ const fill = (value, run) => {
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
+/**
+ * Reads the prompt from standard input and records its arrival in `bodies.ndjson`.
+ *
+ * The first bytes write a `started` line, the end writes a `complete` line with the byte count and
+ * the SHA-256 digest. An input that closes without a byte writes no line, and an input that breaks
+ * writes no `complete` line. The record shows what the fake read: a fake that ends by SIGKILL, or a
+ * mode that never calls this function, can leave a sent prompt without a line.
+ *
+ * @returns {Promise<string>} The prompt text.
+ */
 const readStdin = () =>
   new Promise((done) => {
     const chunks = [];
-    process.stdin.on('data', (chunk) => chunks.push(chunk));
-    process.stdin.on('end', () => done(Buffer.concat(chunks).toString('utf8')));
-    process.stdin.on('error', () => done(Buffer.concat(chunks).toString('utf8')));
+    const finish = () => done(Buffer.concat(chunks).toString('utf8'));
+    process.stdin.on('data', (chunk) => {
+      // WHY: a run that is killed in the middle of its prompt must still show that text reached it.
+      if (chunks.length === 0) append('bodies', { pid: process.pid, state: 'started' });
+      chunks.push(chunk);
+    });
+    process.stdin.once('end', () => {
+      const body = Buffer.concat(chunks);
+      if (body.length > 0) append('bodies', { pid: process.pid, state: 'complete', bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') });
+      finish();
+    });
+    process.stdin.once('error', finish);
   });
 
 /**
@@ -172,6 +198,8 @@ const replay = async (argv, scenario) => {
   const interrupt = scenario.interrupt ?? (env.FAKE_AGY_HANG ? { result: null, exit: 1, stderr: 'error: interrupted\n' } : null);
   // WHY: the handlers exist before the first line, so a signal that follows any line never meets the default handler.
   const signalled = interrupt ? waitForStopSignal() : null;
+  // WHY: the fake listens before its first line, so a prompt that comes too early is recorded even when a signal ends the run right after init.
+  const prompt = readStdin();
   const emit = async (index, event) => {
     if (env.FAKE_AGY_GARBAGE && index === 1) process.stdout.write('not json\n');
     writeLine(event);
@@ -181,8 +209,8 @@ const replay = async (argv, scenario) => {
   const leading = events.findIndex((event) => event.event !== 'init');
   const initCount = leading === -1 ? events.length : leading;
   for (const [index, event] of events.slice(0, initCount).entries()) await emit(index, event);
-  // WHY: an adapter that refuses the init holds stdin open and signals instead, so a stop signal also ends the wait for the user event.
-  const first = await Promise.race([readStdin().then((text) => ({ text })), ...(signalled ? [signalled.then((signal) => ({ signal }))] : [])]);
+  // WHY: an adapter that refuses the init holds stdin open and signals instead, so a stop signal also ends the wait for the user event, and it wins over a prompt that arrived as well.
+  const first = await Promise.race([...(interrupt ? [signalled.then((signal) => ({ signal }))] : []), prompt.then((text) => ({ text }))]);
   if (first.signal) {
     record({ kind: 'signal', signal: first.signal });
     process.stderr.write(interrupt.stderr ?? '');
@@ -227,6 +255,8 @@ const HELPERS = Object.freeze({ answerPermissions, echoSchema, fill, flagValue, 
 
 const main = async () => {
   const argv = process.argv.slice(2);
+  // INVARIANT: this line comes before anything that can wait, answer or fail, so the count of starts depends on no later step.
+  append('starts', { pid: process.pid, argv });
   const mode = await loadMode();
   const answered = mode ? await mode.run({ argv, env, helpers: HELPERS }) : undefined;
   if (answered !== undefined) return answered;

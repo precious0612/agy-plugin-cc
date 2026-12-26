@@ -10,6 +10,7 @@
   },
   "scripts": {
     "test": "node --test --import ./tests/agy-guard.mjs \"tests/**/*.test.mjs\" && node --test --import ./tests/agy-guard.mjs --test-concurrency=1 \"tests/**/*.budget.mjs\" \"tests/**/*.serial.mjs\"",
+    "test:unit": "node tests/unit-tier.mjs",
     "validate": "claude plugin validate --strict plugins/agy && claude plugin validate --strict ."
   }
 }

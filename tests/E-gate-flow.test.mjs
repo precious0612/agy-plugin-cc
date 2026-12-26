@@ -20,6 +20,7 @@ import { createStartRecord } from '../plugins/agy/scripts/lib/state-sessions.mjs
 import { SCHEMA_VERSION, ensureWorkspace, openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { inputWorkspace } from '../plugins/agy/scripts/lib/stop-hook.mjs';
 import { keyOf, workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
+import { neutralEnv } from './env.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
 import { alive, jobDirs, readJson, settleJobs, waitFor } from './runtime-fixture.mjs';
 
@@ -27,7 +28,6 @@ const POSIX = process.platform !== 'win32';
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const ENABLED_AT = '2026-12-01T00:00:00.000Z';
 const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'AGYCC_DELEGATED', 'SANDBOX_RUNTIME', 'SRT_SSH_PROXY_COMMAND', 'BASH_DEFAULT_TIMEOUT_MS'];
 const FAST = Object.freeze({ heartbeatMs: 300, interruptGraceMs: 1000, terminateGraceMs: 800, descendantGraceMs: 800, containmentWaitMs: 1500, pipeDrainMs: 1000 });
 const FORBIDDEN = ['--dangerously-skip-permissions', '--mode', '--sandbox', '--conversation', '--continue', '--agent'];
 
@@ -60,7 +60,6 @@ const makeGate = async (t, { fixture, mode = null, shorter = {} }) => {
   ensureWorkspace(stateRoot, workspace);
   writeGate(stateRoot, workspace.key, { schemaVersion: SCHEMA_VERSION, enabledAt: ENABLED_AT, disclosureVersion: version('gate') });
   createMark(stateRoot, workspace.key, SESSION, markOf((await takeMark(repo, 30_000)).snapshot, ENABLED_AT, 'setup'));
-  for (const name of HOST_VARIABLES) delete process.env[name];
   Object.assign(process.env, { HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: fixture, FAKE_AGY_RECORD: record, FAKE_AGY_MODE: mode ?? '', AGYCC_SHORT_BOUNDS: JSON.stringify(shorter) });
   return { base, repo, home, data, stateRoot, workspace, record, env: { ...process.env, TMPDIR: tmp } };
 };
@@ -344,8 +343,7 @@ test('IT6 Disclosure (gate) and Permutations (setup side): setup from a subfolde
   const stateRoot = join(base, 'config', 'plugins', 'data', 'agy-inline', 'state');
   assert.ok(openRoot(stateRoot, { create: true }).ok);
   createStartRecord(stateRoot, SESSION, { schemaVersion: 1, sessionId: SESSION, source: 'startup', transcriptPath: null, scratchpadDir: null, cwd: repo, workspaceKey: null, hostPid: process.pid, at: new Date().toISOString() });
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  const env = { ...inherited, HOME: home, TMPDIR: tmp, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-probes', FAKE_AGY_RECORD: join(base, 'record') };
+  const env = neutralEnv({ HOME: home, TMPDIR: tmp, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-probes', FAKE_AGY_RECORD: join(base, 'record') });
   const run = runNode(COMPANION, ['setup', '--state-root', stateRoot, '--session', SESSION, '--args', '--enable-review-gate'], { cwd: join(repo, 'src', 'deep'), env });
   assert.equal(run.status, 0, run.stderr);
   const root = realpathSync(repo);

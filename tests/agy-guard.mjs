@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Points every test process at the fake agy and at a fresh temporary HOME before any test runs, so no test can resolve the real agy or read the agy configuration of the person who runs the suite. */
+/** @file Removes the variables of the surrounding shell and points every test process at the fake agy and at a fresh temporary HOME before any test runs, so no test sees the host, resolves the real agy or reads the agy configuration of the person who runs the suite. */
 
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
+import { isNeutral } from './env.mjs';
 import { FAKE_AGY } from './helpers.mjs';
+
+// WHY: a plugin host, a sandbox mark, a proxy or a credential of the shell would change what the plugin does in a test.
+for (const name of Object.keys(process.env)) if (!isNeutral(name)) delete process.env[name];
 
 // WHY: the resolver also looks in the default install folder under HOME, so a PATH without agy does not keep a worker of a test from the real binary.
 process.env.AGYCC_AGY_PATH = FAKE_AGY;

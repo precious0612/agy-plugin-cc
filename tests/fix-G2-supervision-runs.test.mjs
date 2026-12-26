@@ -59,7 +59,6 @@ test('L3-process-supervision#6: a worker whose first read of its own identity fa
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'AGYCC_DELEGATED', 'SANDBOX_RUNTIME', 'SRT_SSH_PROXY_COMMAND', 'BASH_DEFAULT_TIMEOUT_MS'];
 const ENABLED_AT = '2026-12-01T00:00:00.000Z';
 
 const gitIn = (repo, home, ...args) => spawnSync('git', ['-c', 'user.email=gate@example.invalid', '-c', 'user.name=gate', ...args], { cwd: repo, env: { ...process.env, HOME: home }, encoding: 'utf8' });
@@ -111,7 +110,6 @@ const makeGate = async (t, extra) => {
   writeGate(stateRoot, workspace.key, { schemaVersion: SCHEMA_VERSION, enabledAt: ENABLED_AT, disclosureVersion: version('gate') });
   createMark(stateRoot, workspace.key, SESSION, markOf((await takeMark(repo, 30_000)).snapshot, ENABLED_AT, 'setup'));
   withEnv(t, {
-    ...Object.fromEntries(HOST_VARIABLES.map((name) => [name, undefined])),
     HOME: home,
     AGYCC_AGY_PATH: FAKE_AGY,
     FAKE_AGY_FIXTURE: '1.5.25/E-gate-allow',

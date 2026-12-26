@@ -15,6 +15,7 @@ import { createStartRecord } from '../plugins/agy/scripts/lib/state-sessions.mjs
 import { openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
 import { BASE_MS, SESSIONS, jobIdOf, makeViewRoot, runView, snapshot, writeJob } from './fixtures/state/G-view-fixtures.mjs';
+import { neutralEnv } from './env.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
 import { readJson, settleJobs } from './runtime-fixture.mjs';
 
@@ -22,7 +23,6 @@ const POSIX = process.platform !== 'win32';
 const ROOT_USER = POSIX && process.getuid() === 0;
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'AGYCC_DELEGATED', 'SANDBOX_RUNTIME', 'SRT_SSH_PROXY_COMMAND', 'BASH_DEFAULT_TIMEOUT_MS', 'AGY_ADC_AUTH'];
 const REVIEW = { verdict: 'approve', summary: 'No problems.', findings: [], next_steps: [] };
 
 test('S11: no first step within the bound while a matched stdio MCP process lives: K6 refines the startup stop after the prompt', () => {
@@ -73,8 +73,7 @@ const makeHost = (t, extra = {}) => {
   mkdirSync(join(repo, '.git'), { recursive: true });
   mkdirSync(home);
   mkdirSync(join(stateRoot, '..'), { recursive: true });
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-probes', FAKE_AGY_RECORD: record, ...extra };
+  const env = neutralEnv({ HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-probes', FAKE_AGY_RECORD: record, ...extra });
   return { base, repo, home, record, stateRoot, env };
 };
 
@@ -165,8 +164,7 @@ test('IT5 Write sandbox: a write task runs with --sandbox, the proceed-in-sandbo
   assert.ok(openRoot(stateRoot, { create: true }).ok);
   createStartRecord(stateRoot, SESSION, { schemaVersion: 1, sessionId: SESSION, source: 'startup', transcriptPath: null, scratchpadDir: scratch, cwd: repo, workspaceKey: null, hostPid: process.pid, at: new Date().toISOString() });
   writeFileSync(join(scratch, 'agy-args-p1.txt'), '--background run the tests');
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: '1.5.25/task-write-sandbox-sp13', FAKE_AGY_MODE: 'P-env-path', FAKE_AGY_RECORD: record };
+  const env = neutralEnv({ HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: '1.5.25/task-write-sandbox-sp13', FAKE_AGY_MODE: 'P-env-path', FAKE_AGY_RECORD: record });
   const minted = runNode(COMPANION, ['task-ticket', '--state-root', stateRoot, '--session', SESSION, '--args-file', join(scratch, 'agy-args-p1.txt'), '--json'], { cwd: repo, env });
   assert.equal(minted.status, 0, minted.stderr || minted.stdout);
   const { jobId } = JSON.parse(minted.stdout).ticket;

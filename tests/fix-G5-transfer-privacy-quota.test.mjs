@@ -8,6 +8,7 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { runSetup } from '../plugins/agy/scripts/lib/handlers/setup.mjs';
 import { redact } from '../plugins/agy/scripts/lib/redact.mjs';
+import { neutralEnv } from './env.mjs';
 import { FAKE_AGY, makeTempDir } from './helpers.mjs';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -15,7 +16,6 @@ const VIEW_CHARS = 4096;
 // WHY: synthetic token and address forms; their letters never occur in the padding of the view.
 const TOKEN = `ghp_${'Q'.repeat(36)}`;
 const ADDRESS = 'quota.owner@example.com';
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'AGYCC_DELEGATED', 'SANDBOX_RUNTIME', 'SRT_SSH_PROXY_COMMAND'];
 const GOOGLE = { record: { settings: { modelProvider: null, useG1Credits: true, gcpPresent: false, trustsCwd: true }, parts: [] } };
 const DEPENDENCIES = {
   inventory: () => GOOGLE,
@@ -35,8 +35,7 @@ const makeHost = (t, usageText) => {
   mkdirSync(join(repo, '.git'), { recursive: true });
   mkdirSync(home);
   mkdirSync(join(stateRoot, '..'), { recursive: true });
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-quota-text', FAKE_AGY_USAGE_TEXT: usageText, FAKE_AGY_RECORD: join(base, 'record') };
+  const env = neutralEnv({ HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'P-quota-text', FAKE_AGY_USAGE_TEXT: usageText, FAKE_AGY_RECORD: join(base, 'record') });
   return { repo, stateRoot, env };
 };
 
