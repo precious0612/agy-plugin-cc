@@ -192,6 +192,7 @@ test('a prompt that is sent before the first line is recorded, also when the run
     child.kill('SIGINT');
     await exited;
     assert.deepEqual(linesOf(record, 'bodies').map(({ state }) => state), ['started', 'complete'], JSON.stringify(extra));
+    assert.deepEqual(linesOf(record, 'calls').filter(({ kind }) => kind !== 'signal'), [], 'the stopped run answers no prompt');
   }
 });
 

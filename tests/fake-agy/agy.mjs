@@ -209,8 +209,8 @@ const replay = async (argv, scenario) => {
   const leading = events.findIndex((event) => event.event !== 'init');
   const initCount = leading === -1 ? events.length : leading;
   for (const [index, event] of events.slice(0, initCount).entries()) await emit(index, event);
-  // WHY: an adapter that refuses the init holds stdin open and signals instead, so a stop signal also ends the wait for the user event.
-  const first = await Promise.race([prompt.then((text) => ({ text })), ...(signalled ? [signalled.then((signal) => ({ signal }))] : [])]);
+  // WHY: an adapter that refuses the init holds stdin open and signals instead, so a stop signal also ends the wait for the user event, and it wins over a prompt that arrived as well.
+  const first = await Promise.race([...(interrupt ? [signalled.then((signal) => ({ signal }))] : []), prompt.then((text) => ({ text }))]);
   if (first.signal) {
     record({ kind: 'signal', signal: first.signal });
     process.stderr.write(interrupt.stderr ?? '');

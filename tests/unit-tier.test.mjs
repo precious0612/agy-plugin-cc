@@ -41,6 +41,8 @@ test('Unit tier: every way to import a starter keeps a file out', () => {
     ["createRequire(import.meta.url)('x'); require('node:https');", 'node:https'],
     ["import {\n  makeTempDir, // the caller's folder\n  runNode as run,\n} from './helpers.mjs';", 'runNode'],
     ["import * as helpers from './helpers.mjs';\nhelpers.startNode('x');", 'startNode'],
+    ["const word = 'import';\nimport { spawn } from 'node:child_process';", 'node:child_process'],
+    ["// the rows come from '\nimport { connect } from 'node:net';", 'node:net'],
   ];
   for (const [text, starter] of cases) assert.equal(classify({ 'a.test.mjs': `// a comment\n${text}\n` }), starter, text);
   assert.equal(classify({ 'a.test.mjs': "import './b.mjs';\n", 'b.mjs': "import './deep/c.mjs';\n", 'deep/c.mjs': "import { fork } from 'node:child_process';\n" }), 'node:child_process');

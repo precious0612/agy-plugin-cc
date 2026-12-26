@@ -14,8 +14,8 @@ const HELPERS = join(TESTS, 'helpers.mjs');
 const HARMLESS_HELPERS = new Set(['REPO_ROOT', 'PLUGIN_ROOT', 'FIXTURES', 'makeTempDir', 'parseNdjson']);
 const STARTER_HELPERS = Object.keys(helpers).filter((name) => !HARMLESS_HELPERS.has(name));
 const STARTER_MODULES = /^(?:node:)?(?:child_process|cluster|dgram|http|http2|https|net|tls|worker_threads)$/;
-// WHY: the search needs no parser, because a specifier that only a comment or a string names can keep a file out of the tier but never let one in.
-const SPECIFIERS = /\b(?:from|import|require)[\s(]*(['"`])([^'"`]+)\1/g;
+// WHY: the search needs no parser, because a specifier that only a comment or a string names can keep a file out of the tier but never let one in. The lookahead consumes no quote, so such a match cannot hide the import after it.
+const SPECIFIERS = /\b(?:from|import|require)[\s(]*(?=(['"`])([^'"`]+)\1)/g;
 
 const specifiersOf = (text) => Array.from(text.matchAll(SPECIFIERS), (match) => match[2]);
 
