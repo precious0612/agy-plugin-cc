@@ -35,7 +35,7 @@ export const REQUIREMENTS = Object.freeze([
   positive('S1-14', '4.4', [17, 24], 'protocol messages, progress, diagnostics and result text arrive apart'),
   refusal('S1-15', '4.5', [17], 'no command, hook, resume, background or direct call reaches the agent except through the one core'),
   positive('S1-16', '11.1', [19], 'the versioned description and its example work as written, and a test holds the interface to that version'),
-  refusal('S1-17', '3.1', [26], 'a substitute runs only under a trusted policy, a write never becomes a simulation, and missing key evidence is never success'),
+  refusal('S1-17', '3.1', [26], 'only an equivalent or narrower substitute runs, and only under a trusted policy, a write never becomes a simulation, and missing key evidence is never success'),
   positive('S1-18', '4.4', [26], 'a missing optional extension leaves an ordinary task unaffected'),
   refusal('S1-19', '4.4', [17], 'a cancel or a broken connection leaves no orphan process'),
   refusal('S1-20', '4.6', [22], 'a probe with side effects runs only after its own notice and a permission of its own'),
@@ -58,10 +58,13 @@ export const REQUIREMENTS = Object.freeze([
   refusal('S2-15', '5.1', [30], 'a command that changes files never runs as read-only work'),
   refusal('S2-16', '2.1', [31], 'a separate folder, file modes, wrapper settings, a promise of the model or a later diff is no proof of isolation'),
   refusal('S2-17', '7.3', [31], 'a proven violation or an unclear ownership stops dependent actions and is reported, and nothing is rolled back'),
+  positive('S2-18', '11.1', [29], 'the documentation states who can control the process, the policy and the storage, and which tampering from above nobody can resist'),
+  refusal('S2-19', '3.1', [29], 'the effective rights never exceed the installation, the caller, the grant of host and user, the task limit, the parent and resume limits or the ability of the backend'),
+  positive('S2-20', '4.4', [30], 'a path that is refused for a missing limit leaves the other work that meets its limits running'),
 
   // Notice, receipt and approval of each action.
   positive('S3-01', '4.4', [34, 190], 'each action shows one notice before its release, in the foreground and in the background'),
-  positive('S3-02', '4.4', [35], 'a notice names executor, purpose, target, scope, effect and continuation, and marks unknown values'),
+  positive('S3-02', '4.4', [35], 'a notice names executor, purpose, target, scope, effect and continuation, and tells requested, observed and unknown values apart'),
   refusal('S3-03', '4.4', [36, 192], 'a missing, stale or mismatched notice and a lost channel release nothing'),
   positive('S3-04', '9.1', [37], 'a deployment that agreed on machine receipts before the task receives each event before its action'),
   refusal('S3-05', '9.1', [37, 183], 'a machine receipt replaces no display that the user, a parent task or the host asks for'),
@@ -74,6 +77,7 @@ export const REQUIREMENTS = Object.freeze([
   refusal('S3-12', '8.2', [37], 'without an approval channel an action that needs an approval reads as waiting or blocked'),
   refusal('S3-13', '4.4', [38], 'an action that ran without its notice is reported with its impact and gets no later receipt'),
   positive('S3-14', '9.1', [38], 'display, approval, release and completion are recorded apart and in causal order for one attempt'),
+  positive('S3-15', '4.4', [34], 'reads of one declared object in parts are announced once, and a notice or a confirmation causes no further notice'),
 
   // Text, context and evidence.
   positive('S4-01', '4.2', [40, 177, 186], 'a task text keeps its outer whitespace, its line endings and its quotes byte for byte'),
@@ -83,9 +87,9 @@ export const REQUIREMENTS = Object.freeze([
   refusal('S4-05', '4.4', [42], 'a conversation that saw material outside the current rights cannot resume'),
   positive('S4-06', '4.4', [43], 'a retry of a recoverable transport fault keeps the request and its text and gets a new attempt and notice'),
   refusal('S4-07', '4.2', [43], 'a refusal, a cancel, a pending approval or a failed safety check is never retried on its own'),
-  positive('S4-08', '4.4', [44], 'evidence state, raw job state, tool report and own observation stay apart'),
+  positive('S4-08', '4.4', [24, 44], 'evidence state, raw job state, native error, tool report and own observation stay apart and unchanged'),
   refusal('S4-09', '4.2', [40], 'a submission whose version, recipient or completeness is unproven is reported as such and stops where the proof is required'),
-  refusal('S4-10', '4.4', [43], 'no retry starts without the agreement of the caller and remaining budget, or before the outcome of the earlier attempt was queried'),
+  refusal('S4-10', '4.4', [43], 'no retry starts without the agreement of the caller and remaining budget, or while the earlier attempt is running, has had its effect or stays unknown after a query'),
   positive('S4-11', '8.1', [43], 'parallel tasks stay apart, a mutual exclusion of the caller holds, and two writers never share a target'),
   refusal('S4-12', '4.4', [42], 'work that needs independence gets neither the conversation nor an unapproved draft of the implementer'),
   refusal('S4-13', '4.2', [40], 'a text that is not valid UTF-8 is refused, and the check for an empty text changes no accepted one'),
@@ -188,13 +192,13 @@ export const REQUIREMENTS = Object.freeze([
   positive('A8-15', '3.3', [123, 128], 'a repeated request id returns the earlier answer'),
   refusal('A8-16', '3.3', [128], 'a repeated request id with another target is refused'),
   positive('A8-17', '3.2', [202, 203], 'two hosts and two plugins keep their own roots in any start order'),
-  refusal('A8-18', '2.1', [115], 'without proven isolation no agent starts, no text leaves, and every ability that depends on it reads as unverified'),
+  refusal('A8-18', '4.3', [115], 'without proven isolation no agent starts, no text leaves, and every ability that depends on it reads as unverified'),
   positive('A8-19', '4.1', [101, 153, 162], 'without a valid data root or state interface discovery still answers'),
   refusal('A8-20', '6.1', [118], 'no parallel or crashed attempt overwrites a file of another attempt'),
   refusal('A8-21', '6.1', [108], 'a run log stays bounded and holds no full task text and no full result'),
   refusal('A8-22', '4.4', [119, 127], 'no answer or receipt holds a private absolute path or an internal handle'),
   refusal('A8-23', '7.1', [109], 'a snapshot copy is never the only trusted baseline'),
-  refusal('A8-24', '3.2', [114], 'no check probes by writing the state root: a probe touches only a new object of its own, is announced, and its removal is checked'),
+  refusal('A8-24', '3.2', [114], 'no check makes the executor write the state root to pass: a probe touches only a new object of its own, is announced, and its removal is checked'),
   refusal('A8-25', '10.1', [120], 'a result text that asks to close or clean up a task has no effect'),
   positive('A8-26', '4.4', [102], 'a task without an outside id gets one from the plugin'),
   positive('A8-27', '3.1', [123], 'a submission carries caller, scope, task, attempt, ability, input version and limits as checked fields'),
@@ -220,6 +224,10 @@ export const REQUIREMENTS = Object.freeze([
   positive('A9-18', '10.2', [25, 127], 'a caller queries a release of its own task and gets results per object, reasons, counts, open items and replay state'),
   positive('A9-19', '3.3', [141], 'after a crash the counts are rebuilt from the real objects'),
   positive('A9-20', '10.1', [110, 197], 'an inventory reports the number of unregistered items and claims or removes none'),
+  refusal('A9-21', '10.2', [134], 'no earlier attempt can write to a task again once its release has begun'),
+  positive('A9-22', '10.2', [136], 'a release that waits for its display or approval holds no lock that stops other work'),
+  positive('A9-23', '10.1', [141], 'an inventory reports older usage and the free space apart from the counted usage'),
+  positive('A9-24', '10.2', [139], 'after an authorized end of recovery a release checks ownership, stop, dependencies and notice again before it removes anything'),
 
   // A10: state management apart from execution.
   positive('A10-01', '4.5', [145, 161], 'a read-only review starts although plain commands cannot write the plugin folder'),
@@ -228,11 +236,13 @@ export const REQUIREMENTS = Object.freeze([
   refusal('A10-04', '4.1', [149], 'no operation takes a path, a command or a free read or write'),
   refusal('A10-05', '4.4', [149, 165], 'a forged, repeated or foreign request changes no task, record or credential'),
   refusal('A10-06', '2.1', [147], 'the agent and its commands read no material of another task and inherit no management credential'),
+  refusal('A10-07', '4.5', [147], 'setup and other installation upkeep give no right over task records, and a task right changes no installation'),
 
   // A11: permitted calls inside a strict sandbox.
   positive('A11-01', '4.4', [151, 152], 'a permitted call runs inside a strict sandbox from its submission to its result'),
   refusal('A11-02', '4.2', [153, 162], 'a missing state interface, a wrong binding or a failed first record starts no backend and sends no text'),
   positive('A11-03', '4.4', [153, 162, 166], 'after a lost connection known jobs are found again, and nothing is sent twice'),
+  refusal('A11-04', '4.1', [151], 'a process name, the same user, a child process, a hook or an MCP identity alone gives no right, and no task names the state endpoint'),
 
   // A12: the runtime folders of the backend.
   positive('A12-01', '4.6', [155, 156], 'a backend report lists version, profile, session folder, loopback and network apart from the plugin state'),
@@ -255,6 +265,7 @@ export const REQUIREMENTS = Object.freeze([
   refusal('J1-02', '4.4', [191], 'a shown notice opens no action that waits for an approval, and a changed retry asks again'),
   positive('J1-03', '9.1', [], 'a result names the proof level of its display and never says that the user read it'),
   refusal('J1-04', '4.4', [184, 191], 'a refused, timed-out or expired approval, or one given before its notice, starts nothing'),
+  refusal('J1-05', '4.4', [191], 'an audit record of a refused or timed-out action is written only with its own permission and notice'),
 
   // J2: commands stay an ability with conditions.
   positive('J2-01', '5.1', [], 'a declared batch of commands runs once its conditions hold'),
