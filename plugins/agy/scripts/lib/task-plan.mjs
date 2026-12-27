@@ -85,6 +85,13 @@ const decisionOn = (request, { binding, confinement }, remembered, from) => {
   });
 };
 
+// What nobody could give at this place. Without this look, the user would see the notice of a start that is refused right after it.
+const withoutAnswer = ({ needsApproval }, channels) => {
+  if (Object.keys(channels).length === 0) return refuse('notice_missing', 'No verified channel can show a notice on this host.', 'Start it from a host on which such a channel was observed to work.');
+  if (needsApproval.length === 0) return null;
+  return refuse('approval_required', `A person must approve: ${needsApproval.join(', ')}. This version has no operation for that.`, 'Submit without it, or have the administrator allow it in the field standing of an instance file that only the administrator can change.');
+};
+
 /**
  * Works out what a request would get.
  *
@@ -130,6 +137,5 @@ export const planTask = (situation, { request: raw, verdict = null }, { env, now
   if (problem) return against(problem, form);
   const ready = readyFor(form, { situation, state, verdict, env, moment: now() });
   if (!ready.ok) return against(ready, form);
-  const isSilent = Object.keys(channels).length === 0;
-  return against(isSilent ? refuse('notice_missing', 'No verified channel can show a notice on this host.', 'Start it from a host on which such a channel was observed to work.') : null, form);
+  return against(withoutAnswer(form, channels), form);
 };

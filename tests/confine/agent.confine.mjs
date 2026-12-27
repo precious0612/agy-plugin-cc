@@ -12,7 +12,9 @@ import { confinementHere } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { spawnSupervisor } from '../../plugins/agy/scripts/lib/job-start.mjs';
 import { openOperations } from '../../plugins/agy/scripts/lib/operations.mjs';
 import { PLUGIN_ROOT } from '../helpers.mjs';
+import { asked, callerAt } from '../operations-stage.mjs';
 import { installationAt, installed, situationOf } from '../start-stage.mjs';
+import { everythingIn } from '../view-stage.mjs';
 
 const AGY = fileURLToPath(new URL('agy', import.meta.url));
 
@@ -94,6 +96,34 @@ test('Isolation of the product: a conversation goes on in the next attempt, with
   writeFileSync(join(place.project, 'a.txt'), 'second\n');
   const [now, old] = await through(2, ['cat project/a.txt', 'cat ../../run-1/files/project/a.txt 2>/dev/null || echo closed'], { resume: 1 });
   assert.deepEqual([now, old], ['second\n', 'closed\n']);
+});
+
+test('Isolation of the product: an announced command changes its own copy and reaches neither the project, the copy of agy, the home folder nor the records', async (t) => {
+  const secret = 'synthetic-secret-3c9e';
+  const place = installationAt(t, { source: AGY, files: { 'a.txt': 'approved\n' }, instance: { showsNotices: true, limits: { read: ['./'], commands: true } } });
+  writeFileSync(join(place.home, 'token'), `${secret}\n`);
+  writeFileSync(join(place.project, 'probe.sh'), [
+    'echo changed > a.txt',
+    `cat '${place.home}/token' '${place.token}' '${place.project}/a.txt' ../../run-1/files/project/a.txt`,
+    `ls '${place.home}' '${place.data}/state' '${place.data}/agy' ../../run-1`,
+    `echo x > '${place.project}/new'; echo x > ../../run-1/files/project/new; echo x > ../new; echo x > '${place.data}/state/new'`,
+    'echo done',
+  ].join('\n'));
+  const before = everythingIn(place.project);
+  const call = callerAt(place, { commands: true }).open({ spawn: spawnSupervisor, situation: { confinement: confinementHere({ platform: process.platform, arch: process.arch }) } });
+  const started = await call('start', { request: asked({ text: JSON.stringify(['cat project/a.txt']), rights: { read: ['./'], commands: true }, commands: ['sh probe.sh 2>/dev/null', 'cat a.txt; ls'] }) });
+  assert.equal(started.ok, true, started.reason);
+  const report = await call('wait', { task: started.task, seconds: 90 });
+  assert.deepEqual([report.state, report.run.commands.map(({ ended, exitCode, reason }) => [ended, exitCode, reason])], ['completed', [['exit', 0, null], ['exit', 0, null]]]);
+  const { answer, output } = await call('result', { task: started.task });
+  assert.equal(answer.part.text, JSON.stringify(['approved\n']));
+  assert.deepEqual(output.commands.map(({ stdout }) => stdout.text), ['done\n', 'changed\na.txt\nprobe.sh\n']);
+  assert.deepEqual(everythingIn(place.project), before);
+  const work = join(place.data, 'work');
+  const [key] = readdirSync(work);
+  assert.deepEqual([readdirSync(join(work, key, 'run-1', 'files', 'project')), readdirSync(join(work, key, 'commands-1')).filter((name) => !name.startsWith('check-'))], [['a.txt', 'probe.sh'], ['home', 'project']]);
+  // Only Linux proves that nothing of a command is left.
+  assert.equal(report.checks.find(({ id }) => id === 'programs').state, process.platform === 'linux' ? 'PASSED' : 'INCONCLUSIVE');
 });
 
 test('Isolation of the product: agy reaches no home folder, no records, no other conversation, and cannot change what decides about its rights', async (t) => {

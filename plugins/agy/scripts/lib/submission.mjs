@@ -2,12 +2,12 @@
 /** @file Seals an authorized request into the one form that every later step refers to by its digest. */
 
 import { digestOf, textDigest } from './canonical.mjs';
-import { PROTOCOL, SCOPES, TEMPLATES, isBase } from './request.mjs';
+import { PROTOCOL, SCOPES, TEMPLATES, commandsProblem, isBase } from './request.mjs';
 import { RIGHT_NAMES, rightsProblem } from './rights.mjs';
 import { parseTaskId, taskKey } from './task-identity.mjs';
 
 /**
- * A sealed request. It holds no text of the task, only its size and digest.
+ * A sealed request. It holds no text of the task, only its size and digest. The commands stand in it word for word, as the notice shows them.
  *
  * @typedef {object} SealedForm
  * @property {number} protocol - The version of the request form.
@@ -18,6 +18,7 @@ import { parseTaskId, taskKey } from './task-identity.mjs';
  * @property {{id: string, key: string, attempt: number}} task - The task, its local key and the attempt.
  * @property {import('./rights.mjs').Rights} effective - What the task may do.
  * @property {string[]} named - The files and folders that the request itself named for reading, without the whole workspace. Only these are read although git ignores them.
+ * @property {readonly string[]} commands - The lines for the shell that run after the answer; none without the right to them.
  * @property {string[]} omitted - The rights that the task gets less of than asked or inherited.
  * @property {string[]} needsApproval - The rights that a person must approve.
  * @property {string[]} require - The guarantees without which the task must not start.
@@ -63,6 +64,7 @@ export const seal = ({ instance, caller, workspace }, request, { effective, name
     task: { id: request.task.id, key: taskKey({ instance, caller, id: request.task.id }), attempt: request.task.attempt },
     effective,
     named,
+    commands: effective.commands ? request.commands : [],
     omitted,
     needsApproval,
     require: request.require,
@@ -85,6 +87,7 @@ export const seal = ({ instance, caller, workspace }, request, { effective, name
 export const isIntact = ({ digest, ...content }) => digestOf(content) === digest;
 
 const isText = (value) => typeof value === 'string';
+const isTexts = (value) => Array.isArray(value) && value.every(isText);
 const isNames = (value) => Array.isArray(value) && value.every((name) => RIGHT_NAMES.includes(name));
 const isPlain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isPart = (value) => isPlain(value) && Object.keys(value).length === 2 && isText(value.sha256) && /^[0-9a-f]{64}$/.test(value.sha256) && Number.isSafeInteger(value.bytes) && value.bytes >= 0;
@@ -100,9 +103,10 @@ const FORM_FIELDS = Object.freeze({
   task: isPlain,
   effective: (value) => rightsProblem(value) === null,
   named: (value) => rightsProblem({ read: value }, { asked: true }) === null && !value.includes('./'),
+  commands: (value) => isTexts(value) && commandsProblem(value) === null,
   omitted: isNames,
   needsApproval: isNames,
-  require: (value) => Array.isArray(value) && value.every(isText),
+  require: isTexts,
   options: (value) => isPlain(value) && Object.values(value).every(isText),
   limits: (value) => isPlain(value) && Object.entries(value).every(([name, seconds]) => name === 'seconds' && Number.isSafeInteger(seconds)),
   resume: (value) => value === null || (isPlain(value) && Object.keys(value).length === 2 && Number.isSafeInteger(value.attempt) && value.attempt >= 1 && isConversation(value.conversation)),
@@ -121,7 +125,7 @@ const FORM_FIELDS = Object.freeze({
  * @returns {boolean} False for a missing, additional or unfit field, a foreign key of the task or a wrong digest.
  */
 export const isSealedForm = (value) =>
-  isPlain(value) && Object.keys(value).length === Object.keys(FORM_FIELDS).length && Object.entries(FORM_FIELDS).every(([name, fits]) => fits(value[name])) && isTaskOf(value) && (value.resume === null || value.resume.attempt < value.task.attempt) && isIntact(value);
+  isPlain(value) && Object.keys(value).length === Object.keys(FORM_FIELDS).length && Object.entries(FORM_FIELDS).every(([name, fits]) => fits(value[name])) && isTaskOf(value) && (value.resume === null || value.resume.attempt < value.task.attempt) && (value.commands.length === 0 || value.effective.commands) && isIntact(value);
 
 /**
  * Tells whether texts are exactly the ones that were sealed.
@@ -140,11 +144,11 @@ export const areSealed = ({ input }, texts) =>
 /**
  * Names the version of the content and of the rights, to which an independent verdict is bound.
  *
- * The content is all that shapes the answer: the texts, the changes that are shown, the conversation
- * that goes on and the options. Task and attempt are no part of it, so a verdict also covers a
- * repeated attempt.
+ * The content is all that shapes the result: the texts, the changes that are shown, the conversation
+ * that goes on, the commands and the options. Task and attempt are no part of it, so a verdict also
+ * covers a repeated attempt.
  *
  * @param {SealedForm} form - The form.
  * @returns {{version: string, scope: string}} The two digests.
  */
-export const versionOf = ({ input, changes, resume, options, effective, named }) => ({ version: digestOf({ input, changes, resume, options }), scope: digestOf({ effective, named }) });
+export const versionOf = ({ input, changes, resume, commands, options, effective, named }) => ({ version: digestOf({ input, changes, resume, commands, options }), scope: digestOf({ effective, named }) });

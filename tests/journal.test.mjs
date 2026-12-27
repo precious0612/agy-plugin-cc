@@ -219,7 +219,8 @@ test('a sealed form that was read from a file is whole only with every field in 
   const state = stateOf(t);
   const form = formFor(state, { context: 'c', limits: { seconds: 5 }, options: { model: 'model-a' }, require: ['confined'] });
   assert.equal(isSealedForm(JSON.parse(JSON.stringify(form))), true);
-  for (const fields of [{}, { template: 'review', text: '' }, { changes: { base: 'feature/ä' } }]) assert.equal(isSealedForm(formFor(state, fields)), true);
+  const listing = formFor(state, { rights: { commands: true }, commands: ['npm test', 'npm test'] });
+  for (const one of [formFor(state), formFor(state, { template: 'review', text: '' }), formFor(state, { changes: { base: 'feature/ä' } }), listing]) assert.equal(isSealedForm(one), true);
   for (const value of [null, [], 'x', {}, { ...form, extra: 1 }, { ...form, digest: 'a'.repeat(64) }]) assert.equal(isSealedForm(value), false, JSON.stringify(value)?.slice(0, 80));
   // WHY: whoever can write a record can also compute the digest that fits it, so each field must be found by its own form.
   const digested = ({ digest, ...content }) => ({ ...content, digest: digestOf(content) });
@@ -228,6 +229,8 @@ test('a sealed form that was read from a file is whole only with every field in 
   const wrong = {
     protocol: [2, '1', null], operation: ['import', null], instance: [1, null], caller: [['user-1'], null], workspace: [null, 7],
     task: [null, 'task-1', { ...form.task, id: 'task-2' }, { ...form.task, id: '../x' }, { ...form.task, attempt: 0 }, { ...form.task, attempt: '1' }, { ...form.task, extra: 1 }, { ...form.task, key: 'a'.repeat(64) }],
+    // The last list has the right form, but the form of the task has no right to commands.
+    commands: [null, 'npm test', [1], [''], ['a\nb'], Array(6).fill('x'), ['npm test']],
     effective: [null, {}, { ...form.effective, commands: 'yes' }, { ...form.effective, read: ['/etc'] }], named: [null, 'dist/', ['./'], ['../x'], [1]], omitted: [null, ['all'], 'read'], needsApproval: [null, [1], {}],
     require: [null, [1], 'confined'], options: [null, [], { model: 1 }], limits: [null, [], { seconds: '5' }, { minutes: 5 }], resume: ['job', {}, 1, { attempt: 1 }, { attempt: 1, conversation: '--x' }, { attempt: 1, conversation: '../x' }, { attempt: 0, conversation: 'c' }, { attempt: 1, conversation: 'c', x: 1 }, { attempt: 1, conversation: 'c' }],
     template: ['task', 1, {}], changes: ['auto', {}, { scope: 'auto' }, { scope: 'all', base: null }, { scope: 'auto', base: '--output=x' }, { scope: 'auto', base: 1 }, { scope: 'auto', base: null, x: 1 }],

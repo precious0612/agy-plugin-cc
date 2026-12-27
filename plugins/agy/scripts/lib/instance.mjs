@@ -25,10 +25,13 @@ const APPROVAL_MS = 10 * 60 * 1000;
  * @property {string[] | null} workspaces - The workspaces it serves; null where the host names the workspace of each session.
  * @property {import('./rights.mjs').Rights} limits - The most that any task may do.
  * @property {{trusted: boolean, standing: import('./rights.mjs').Rights, narrower: boolean, approvalMs: number}} policy - What needs no question, whether the source is protected, and how long an approval holds in milliseconds.
+ * @property {{toolchain: readonly string[], searchPath: readonly string[]}} commandTools - The folders with tools that a command may read besides those of the system, and those of them in which it looks for a program first.
  * @property {boolean} showsNotices - Whether the owner of the installation answers for it that the calling program shows each notice.
  * @property {string[] | null} verdictKeys - The keys that may sign a demanded verdict; null when none is demanded.
  * @property {{hostUser: number, since: string} | null} separate - The user of the host, when the component runs as another one, and since when that holds.
  */
+
+const NO_TOOLS = Object.freeze({ toolchain: Object.freeze([]), searchPath: Object.freeze([]) });
 
 const unbound = (reason) => refuse('instance_unbound', reason);
 
@@ -75,7 +78,7 @@ export const hostInstance = ({ dataRoot, pluginRoot, user, limits, seeds = [] })
   if (installed ? id !== installed.id : !id.startsWith(`${PLUGIN}-`)) return refuse('instance_mismatch', 'The data folder from the host belongs to another plugin.');
   const expectedRoot = installed === null || seeds.includes(installed.folder) ? null : `${installed.folder}/data/${installed.id}`;
   const policy = Object.freeze({ trusted: false, standing: NO_RIGHTS, narrower: false, approvalMs: APPROVAL_MS });
-  return { ok: true, instance: Object.freeze({ kind: 'host', id, dataRoot, expectedRoot, caller: `user-${user}`, agyPath: null, workspaces: null, limits, policy, showsNotices: false, verdictKeys: null, separate: null }) };
+  return { ok: true, instance: Object.freeze({ kind: 'host', id, dataRoot, expectedRoot, caller: `user-${user}`, agyPath: null, workspaces: null, limits, policy, commandTools: NO_TOOLS, showsNotices: false, verdictKeys: null, separate: null }) };
 };
 
 const TEXT = Object.freeze({ type: 'string' });
@@ -96,6 +99,8 @@ export const INSTANCE_SCHEMA = Object.freeze({
     limits: { type: 'object', description: 'The most that any task may do. A right that is not named is not granted.' },
     standing: { type: 'object', description: 'What needs no approval. It counts only in a file of the administrator.' },
     narrower: { type: 'boolean', description: 'Whether a task may start with less than asked. It counts only in a file of the administrator.' },
+    toolchain: { ...TEXTS, description: 'Folders with tools that a command may read besides those of the system. Whatever lies in them can appear in its output. It counts only in a file of the administrator.' },
+    searchPath: { ...TEXTS, description: 'The folders in the toolchain in which a command looks for a program first. It counts only in a file of the administrator.' },
     showsNotices: { type: 'boolean', description: 'Whether the calling program shows each notice to its user as soon as it arrives, or keeps it in its log. Without that nothing starts.' },
     verdictKeys: { ...TEXTS, description: 'The Ed25519 public keys of which one must sign a verdict before each start.' },
     separateIdentity: {
@@ -111,9 +116,9 @@ export const INSTANCE_SCHEMA = Object.freeze({
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const KEY = /^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n?$/;
 
-const contentProblem = ({ instance, caller, dataRoot, agyPath, workspaces, limits, standing, verdictKeys, separateIdentity }) => {
+const contentProblem = ({ instance, caller, dataRoot, agyPath, workspaces, toolchain, searchPath, limits, standing, verdictKeys, separateIdentity }) => {
   if (!parseTaskId(instance).ok || !parseTaskId(caller).ok) return 'the names of the installation and of the caller may hold ASCII letters, digits, dots, dashes and underscores';
-  const place = [dataRoot, ...workspaces, ...(agyPath === null ? [] : [agyPath])].map((path) => pathProblem(path)).find((problem) => problem !== null);
+  const place = [dataRoot, ...workspaces, ...toolchain, ...searchPath, ...(agyPath === null ? [] : [agyPath])].map((path) => pathProblem(path)).find((problem) => problem !== null);
   if (place) return `a file or folder ${place}`;
   const right = rightsProblem(limits) ?? rightsProblem(standing);
   if (right) return right;
@@ -139,10 +144,10 @@ const parsed = (text) => {
 export const parseInstance = (text, trusted) => {
   const value = parsed(text);
   if (validate(INSTANCE_SCHEMA, value).length > 0) return unbound('The instance file does not have the described form.');
-  const { agyPath = null, workspaces = [], limits = {}, standing = {}, narrower = false, showsNotices = false, verdictKeys = null, separateIdentity = null, instance: id, caller, dataRoot } = value;
-  const complete = { instance: id, caller, dataRoot, agyPath, workspaces, limits: { ...NO_RIGHTS, ...limits }, standing: { ...NO_RIGHTS, ...standing }, verdictKeys, separateIdentity };
+  const { agyPath = null, workspaces = [], limits = {}, standing = {}, narrower = false, toolchain = [], searchPath = [], showsNotices = false, verdictKeys = null, separateIdentity = null, instance: id, caller, dataRoot } = value;
+  const complete = { instance: id, caller, dataRoot, agyPath, workspaces, toolchain, searchPath, limits: { ...NO_RIGHTS, ...limits }, standing: { ...NO_RIGHTS, ...standing }, verdictKeys, separateIdentity };
   const problem = contentProblem(complete);
   if (problem) return unbound(`The instance file cannot be used: ${problem}.`);
   const policy = Object.freeze({ trusted, standing: complete.standing, narrower, approvalMs: APPROVAL_MS });
-  return { ok: true, instance: Object.freeze({ kind: 'file', id, dataRoot, expectedRoot: null, caller, agyPath, workspaces, limits: complete.limits, policy, showsNotices, verdictKeys, separate: separateIdentity }) };
+  return { ok: true, instance: Object.freeze({ kind: 'file', id, dataRoot, expectedRoot: null, caller, agyPath, workspaces, limits: complete.limits, policy, commandTools: trusted ? Object.freeze({ toolchain, searchPath }) : NO_TOOLS, showsNotices, verdictKeys, separate: separateIdentity }) };
 };

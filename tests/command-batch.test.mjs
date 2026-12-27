@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Checks what keeps an announced command from starting, what stops one, and what is kept of its output, with a stand-in for the confinement. */
+
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { runBatch } from '../plugins/agy/scripts/lib/command-batch.mjs';
+import { takeView } from '../plugins/agy/scripts/lib/project-view.mjs';
+import { note } from '../plugins/agy/scripts/lib/space.mjs';
+import { STAND_IN } from './executor-stage.mjs';
+import { installed } from './start-stage.mjs';
+
+// A finished attempt with the copy that agy read. `noted` tells which commands ran, from outside of their copy.
+const finished = async (t, commands) => {
+  const place = installed(t, { files: { 'a.txt': 'approved\n', 'run.sh': '#!/bin/sh\necho ran\n' }, fields: { rights: { read: ['./'], commands: true }, commands } });
+  const [from, path] = ['first', 'noted'].map((name) => join(place.base, name));
+  mkdirSync(from, { mode: 0o700 });
+  chmodSync(join(place.project, 'run.sh'), 0o755);
+  writeFileSync(join(place.project, 'note.sh'), `echo "$1" >> '${path}'\n`);
+  const { manifest } = await takeView(place.project, { read: ['./'], named: [], extensions: false }, { target: from, env: place.env });
+  const { state, journal, form, home } = place;
+  const batch = (port = {}, shown = { from, manifest }) => runBatch(form, shown, { state, journal, tools: { toolchain: [], searchPath: [] }, home, ask: () => 'go', now: Date.now, confinement: STAND_IN, ...port });
+  const folder = () => journal.look().view.objects.find(({ path: at }) => at === 'commands-1')?.state;
+  return { ...place, from, batch, folder, noted: () => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : []) };
+};
+const codesOf = (results) => results.map(({ started, code, ended }) => (started ? ended : code));
+
+test('the commands get the files that agy was given, with who may run them, and a folder of their own stands in for the home folder', async (t) => {
+  const { batch, home } = await finished(t, ['./run.sh; cat a.txt; ls', 'echo "$HOME" "$TMPDIR"; pwd']);
+  const [first, second] = await batch();
+  assert.equal(first.stdout.text, 'ran\napproved\na.txt\nnote.sh\nrun.sh\n');
+  assert.ok(!second.stdout.text.includes(home));
+  assert.match(second.stdout.text, /\/commands-1\/home .*\/commands-1\/home\n.*\/commands-1\/project\n$/);
+});
+
+test('no command starts when the copy is not what agy was given any more', async (t) => {
+  const changes = {
+    'another content': (path) => writeFileSync(path, 'approveD\n'),
+    'no file any more': (path) => rmSync(path),
+    'a link in its place': (path) => { rmSync(path); symlinkSync('/etc/hosts', path); },
+    'another mode': (path) => chmodSync(path, 0o755),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const { batch, from, noted } = await finished(t, ['sh note.sh one', 'sh note.sh two']);
+    change(join(from, 'a.txt'));
+    assert.deepEqual([codesOf(await batch()), noted()], [['view_unavailable', 'view_unavailable'], []], name);
+  }
+});
+
+test('no command starts without an answer of agy, without the proof of its confinement, or without room, and the reason is kept', async (t) => {
+  const { batch, noted, folder, state } = await finished(t, ['sh note.sh one']);
+  assert.deepEqual([codesOf(await batch({}, null)), folder()], [['no_answer'], undefined]);
+  note(state, { task: 'f'.repeat(64), object: 'f'.repeat(16), bytes: 1020 * 1024 * 1024, entries: 1, stage: 'sealed' });
+  assert.deepEqual(codesOf(await batch()), ['quota_exceeded']);
+  const open = await finished(t, ['sh note.sh one']);
+  assert.deepEqual(codesOf(await open.batch({ confinement: { ...STAND_IN, check: async () => ({ ok: false, reason: 'r' }) } })), ['confinement_unavailable']);
+  assert.deepEqual([noted(), open.noted(), open.folder()], [[], [], 'sealed'], 'nothing can still write there');
+});
+
+test('a cancel stops the running command and keeps the later ones from starting', async (t) => {
+  const running = await finished(t, ['sh note.sh one; sleep 30', 'sh note.sh two']);
+  const results = await running.batch({ ask: () => (running.noted().length > 0 ? 'cancel' : 'go') });
+  assert.deepEqual([codesOf(results), running.noted(), running.folder()], [['cancel', 'cancelled'], ['one'], 'created'], 'nobody can prove here that every program has ended');
+  for (const answer of ['cancel', 'lost']) {
+    const early = await finished(t, ['sh note.sh one']);
+    assert.deepEqual([codesOf(await early.batch({ ask: () => answer })), early.noted()], [['cancelled'], []], answer);
+  }
+});
+
+test('all commands share one time, and what is left over does not start', async (t) => {
+  const { batch, noted } = await finished(t, ['sh note.sh one; sleep 30', 'sh note.sh two']);
+  const before = Date.now();
+  assert.deepEqual(codesOf(await batch({ seconds: 1 })), ['timeout', 'timeout']);
+  assert.deepEqual([noted(), Date.now() - before < 20_000], [['one'], true]);
+});
+
+test('of each output the masked end is kept, and the result says when something is missing', async (t) => {
+  const token = `ghp_${'a1B2'.repeat(9)}`;
+  const { batch, base } = await finished(t, ["yes 0123456 | head -c 40000; printf 'END'", 'cat secret.txt; echo done >&2']);
+  // The value stands in no command and in no request, only in what a program prints.
+  writeFileSync(join(base, 'data', 'secret.txt'), `token ${token}\n`);
+  const [long, masked] = await batch({ confinement: { ...STAND_IN, provider: (rules, program) => STAND_IN.provider(rules, { ...program, args: program.args.map((line) => line.replace('secret.txt', `'${join(base, 'data', 'secret.txt')}'`)) }) } });
+  assert.deepEqual([long.stdout.text.length, long.stdout.text.endsWith('0123456\nEND'), long.stdout.cut, long.stderr], [16 * 1024, true, true, { text: '', cut: false }]);
+  assert.ok(!JSON.stringify(masked).includes(token) && masked.stdout.text.startsWith('token '), masked.stdout.text);
+  assert.deepEqual([masked.stderr, masked.exitCode], [{ text: 'done\n', cut: false }, 0]);
+});

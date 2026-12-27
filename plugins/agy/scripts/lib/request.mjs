@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Defines the one form in which any caller submits a task, and refuses whatever does not fit it. */
 
+import { COMMAND_COLUMNS, columnsOf } from './notice-text.mjs';
+import { redact } from './redact.mjs';
 import { refuse } from './refusal.mjs';
 import { RIGHT_NAMES, rightsProblem } from './rights.mjs';
 import { KEYWORDS, isCheckable, validate } from './schema-check.mjs';
@@ -37,6 +39,26 @@ const BASE = /^[\p{L}\p{N}_@][^\s\p{Cc}]{0,199}$/u;
  */
 export const isBase = (value) => typeof value === 'string' && BASE.test(value);
 
+const MOST_COMMANDS = 5;
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+const commandProblem = (line) => {
+  if (line.trim() === '' || !line.isWellFormed() || UNSEEN.test(line)) return 'A command is empty or holds a character that nobody would see in its notice.';
+  if (columnsOf(line) > COMMAND_COLUMNS) return `A command is longer than the ${COMMAND_COLUMNS} columns that a notice has for it. A longer one can be a script of the project.`;
+  return redact(line, null).text === line ? null : 'A command seems to hold a secret.';
+};
+
+/**
+ * Finds the first reason why commands cannot be announced as they are.
+ *
+ * WHY: a notice names each command before anything starts, so one that it could only show in part is none.
+ *
+ * @param {readonly string[]} commands - The lines for the shell.
+ * @returns {string | null} The reason without any text of a command, or null.
+ */
+export const commandsProblem = (commands) =>
+  (commands.length > MOST_COMMANDS ? `A task runs at most ${MOST_COMMANDS} commands.` : commands.map((line) => commandProblem(line)).find((problem) => problem !== null) ?? null);
+
 /** How a call names a task: by its id, and by the number of an attempt. */
 export const TASK_SCHEMA = Object.freeze({
   type: 'object',
@@ -69,6 +91,7 @@ export const REQUEST_SCHEMA = Object.freeze({
     context: { type: 'string', description: 'Further text that belongs to the task. The agent gets it as a file of its own.' },
     workspace: { type: 'string', description: 'The name of the project, where the installation serves more than one. describe lists the names.' },
     rights: { type: 'object', description: 'What the task may do. A right that is not named is not granted. read and write list files like README.md, folders like src/, or ./ for the whole workspace; domains lists web hosts; commands, webSearch, connectors, subagents and extensions are true or false.' },
+    commands: { type: 'array', items: { type: 'string' }, description: `At most ${MOST_COMMANDS} lines for the shell, such as npm test. The plugin runs them itself, one after the other, once the agent has given its answer, in a second copy of the approved files and without network. They need the right commands. The result holds their output and exit codes; the agent sees nothing of them.` },
     optional: { type: 'array', items: { type: 'string', enum: OPTIONAL_RIGHTS }, description: 'Rights without which the task still makes sense.' },
     require: { type: 'array', items: { type: 'string' }, description: 'Guarantees without which the task must not start.' },
     options: { type: 'object', description: 'Options of the backend, as describe lists them.' },
@@ -96,6 +119,7 @@ export const REQUEST_SCHEMA = Object.freeze({
  * @property {string | null} outputSchema - The form that the answer must fit, as JSON.
  * @property {string | null} workspace - The name of the project that the caller means.
  * @property {Partial<import('./rights.mjs').Rights>} asked - The rights that the caller named.
+ * @property {readonly string[]} commands - The lines for the shell that run after the answer, unchanged.
  * @property {readonly string[]} optional - The rights that may be left out.
  * @property {readonly string[]} require - The demanded guarantees.
  * @property {Record<string, string>} options - The chosen options of the backend.
@@ -125,7 +149,7 @@ const taskProblem = ({ id, attempt = 1 }, resume) => {
   return resume === undefined || resume < attempt ? null : 'Only an earlier attempt of the same task can be resumed.';
 };
 
-const problemOf = ({ task = {}, text, template, changes, context = '', workspace, outputSchema, rights = {}, require = [], labels = {}, resume }) => {
+const problemOf = ({ task = {}, text, template, changes, context = '', workspace, outputSchema, rights = {}, commands = [], require = [], labels = {}, resume }) => {
   const problem = taskProblem(task, resume);
   if (problem) return problem;
   if (template === undefined && text.trim() === '') return 'The task text is empty.';
@@ -135,7 +159,8 @@ const problemOf = ({ task = {}, text, template, changes, context = '', workspace
   if (workspace === '' || workspace?.includes('/')) return 'The workspace is the name of a project, not a path.';
   if (!require.every((name) => NAME.test(name))) return 'A demanded guarantee is no name.';
   if (!Object.values(labels).every((label) => label.length <= LABEL_LIMIT)) return `A label is longer than ${LABEL_LIMIT} characters.`;
-  return textProblem('The task text', text) ?? textProblem('The context', context) ?? (outputSchema === undefined ? null : schemaProblem(outputSchema)) ?? rightsProblem(rights, { asked: true });
+  if (commands.length > 0 && rights.commands !== true) return 'The listed commands need the right commands.';
+  return commandsProblem(commands) ?? textProblem('The task text', text) ?? textProblem('The context', context) ?? (outputSchema === undefined ? null : schemaProblem(outputSchema)) ?? rightsProblem(rights, { asked: true });
 };
 
 const isAccepted = (declared, value) => (declared instanceof RegExp ? typeof value === 'string' && declared.test(value) : declared.includes(value));
@@ -175,7 +200,7 @@ export const parseRequest = (value, declared) => {
   if (fault) return refuse('invalid_request', shown(fault));
   const problem = problemOf(value);
   if (problem) return refuse('invalid_request', problem);
-  const { task: { id = null, attempt = 1 } = {}, text, template = null, changes = template === null ? null : {}, context = null, workspace = null, outputSchema, rights = {}, optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
+  const { task: { id = null, attempt = 1 } = {}, text, template = null, changes = template === null ? null : {}, context = null, workspace = null, outputSchema, rights = {}, commands = [], optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
   const optionFault = optionProblem(options, declared);
   if (optionFault) return refuse('unsupported_option', optionFault);
   return {
@@ -189,6 +214,7 @@ export const parseRequest = (value, declared) => {
       outputSchema: outputSchema === undefined ? null : JSON.stringify(outputSchema),
       workspace,
       asked: copied(rights),
+      commands: Object.freeze([...commands]),
       optional: Object.freeze([...optional]),
       require: Object.freeze([...require]),
       options: Object.freeze({ ...options }),

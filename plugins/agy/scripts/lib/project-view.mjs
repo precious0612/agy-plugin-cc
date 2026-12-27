@@ -174,6 +174,35 @@ const checkPlaces = (root, place) => {
   if (isInside(place, root)) stop('view_unavailable', 'The place for the copy lies inside the project.');
 };
 
+const refusalFor = (error) => {
+  if (error instanceof Refused) return error.refusal;
+  const failure = error instanceof CopyError ? error.cause : error;
+  if (typeof failure.code !== 'string' || failure.code.startsWith('ERR_')) throw failure;
+  if (failure.code === 'EEXIST') return refuse('view_unavailable', 'Two approved files or folders have names that the disk of the component takes for one.');
+  return refuse('view_unavailable', `A file or folder cannot be read or copied (${failure.code}).`);
+};
+
+/**
+ * Copies the files of an earlier view once more, out of its copy and never out of the project.
+ *
+ * @param {string} from - The stored path of the earlier copy.
+ * @param {ViewManifest} manifest - What was put into it.
+ * @param {string} target - An empty private folder.
+ * @returns {Promise<{ok: true} | import('./refusal.mjs').Refusal>} That the target holds exactly the same files; or the refusal, when one of them is not what it was. The target can hold a part of them then.
+ */
+export const copyAgain = async (from, { files }, target) => {
+  const [breathe, copy] = [pacer(), copyInto(target)];
+  try {
+    for (const { git, ...file } of files) {
+      const taken = await takeFile(from, copy, { path: file.path, stats: lstatSync(join(from, file.path), { bigint: true }) }, breathe);
+      if (digestOf(taken) !== digestOf(file)) throw changed();
+    }
+    return { ok: true };
+  } catch (error) {
+    return refusalFor(error);
+  }
+};
+
 /**
  * Takes the view of a project that a task gets.
  *
@@ -203,10 +232,6 @@ export const takeView = async (workspace, approved, { target, withoutGaps = fals
     if (withoutGaps) checkCoverage(manifest);
     return { ok: true, manifest };
   } catch (error) {
-    if (error instanceof Refused) return error.refusal;
-    const failure = error instanceof CopyError ? error.cause : error;
-    if (typeof failure.code !== 'string' || failure.code.startsWith('ERR_')) throw failure;
-    if (failure.code === 'EEXIST') return refuse('view_unavailable', 'Two approved files or folders have names that the disk of the component takes for one.');
-    return refuse('view_unavailable', `A file or folder cannot be read or copied (${failure.code}).`);
+    return refusalFor(error);
   }
 };

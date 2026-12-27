@@ -66,10 +66,14 @@ export const ABILITIES = Object.freeze([
     limits: [everywhere('No version of agy up to 1.6.4 meets that condition (issue 1353 of its repository), so no task can open a web page yet.')],
     untested: ['A page with a real agy.'],
   }),
+  // WHY: no tool of the agent belongs to it, because the plugin runs the listed commands itself.
   ability('commands', {
-    tools: ['run_command'],
-    conditions: [APPROVED],
-    limits: [everywhere('A command gets no network, no home folder and no credentials.')],
+    built: true,
+    conditions: ['A protected policy of the installation allows it. An operation with which a person approves it is not built yet.'],
+    limits: [
+      everywhere('Only the commands that the request lists run, each once, after agy has given its answer. agy itself runs none and sees nothing of them.'),
+      everywhere('A command works in a second copy of the approved files. It gets no network, no home folder and no credentials, and besides the system only the tool folders that the administrator names.'),
+    ],
     untested: ['Commands that a running agy asks for.'],
   }),
   ability('webSearch', { tools: ['search_web'], conditions: [APPROVED], limits: [everywhere(NO_PAUSE)] }),

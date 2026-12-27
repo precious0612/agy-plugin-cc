@@ -78,8 +78,8 @@ const stateBeforeEnd = ({ release, cancel }, isAlive) => {
 
 const NEEDED = Object.freeze(['isolation', 'rights', 'tools', 'answer']);
 
-const checksOf = ({ notice, release, received, ended }, { left, isVerified }) => {
-  const { given = null, report = null } = left.content ?? {};
+const checksOf = ({ notice, release, received, ended }, { form, left, isVerified }) => {
+  const { given = null, report = null, commands = [] } = left.content ?? {};
   const ran = report?.state === 'ran';
   const isLetOut = ran && report.facts.promptSent === true;
   const check = (id, state, about) => ({ id, state, about });
@@ -92,7 +92,8 @@ const checksOf = ({ notice, release, received, ended }, { left, isVerified }) =>
     check('rights', report?.code === 'rights_unconfirmed' || report?.facts?.pluginStop?.reason === 'rights_unconfirmed' ? 'FAILED' : orElse(isLetOut, 'PASSED'), 'agy itself listed exactly the rules of this task before it got the text.'),
     check('text', received === undefined ? orElse(isLetOut, 'INCONCLUSIVE') : 'PASSED', 'agy confirmed the unchanged text with its first step.'),
     check('tools', ran ? orElse(report.foreign === null, 'PASSED', 'FAILED') : 'NOT_RUN', 'Every step stayed within the rights.'),
-    check('programs', ran ? orElse(report.writers === 'stopped', 'PASSED', 'INCONCLUSIVE') : 'NOT_RUN', 'Every program of the run has ended.'),
+    ...(form.commands.length === 0 ? [] : [check('commands', orElse(commands.length > 0 && commands.every(({ started }) => started), 'PASSED'), 'Every announced command ran once, confined and in a copy of its own.')]),
+    check('programs', ran ? orElse([report, ...commands.filter(({ started }) => started)].every(({ writers }) => writers === 'stopped'), 'PASSED', 'INCONCLUSIVE') : 'NOT_RUN', 'Every program of the run has ended.'),
     check('answer', answer, 'The stored answer is what was sealed at the end.'),
     check('records', orElse(isVerified, 'PASSED', 'INCONCLUSIVE'), 'Nobody but the component could have changed the records.'),
   ];
@@ -128,7 +129,8 @@ const taskRan = (own, facts, state) => (own.ended === undefined && state === 'un
 
 const openPointsOf = (checks, { form, left }, reached, isOver) => {
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
-  const { given, report } = left.content ?? {};
+  const { given, report, commands = [] } = left.content ?? {};
+  const missed = commands.filter(({ started }) => !started);
   const out = given?.project?.leftOut.length ?? 0;
   const uncompared = given?.changes?.list.filter(({ kind }) => kind === 'unknown').length ?? 0;
   const unseen = (given?.changes?.list.filter(({ withoutPatch }) => withoutPatch !== null).length ?? 0) - uncompared;
@@ -136,6 +138,7 @@ const openPointsOf = (checks, { form, left }, reached, isOver) => {
   return [
     [failed('notice'), 'This attempt started without a notice. Its effects are listed here, and no notice is added afterwards.'],
     [reached === 'unknown' && isOver, 'Whether agy took the text is not known.'],
+    [missed.length > 0, `${missed.length} of ${commands.length} announced commands did not run: ${missed[0]?.reason}.`],
     [failed('programs'), 'Whether every program of the run has ended could not be proven.'],
     [failed('answer'), 'The stored answer is missing or was changed.'],
     [failed('records'), 'Another program of the same user could have changed the records of this task.'],
@@ -149,14 +152,16 @@ const openPointsOf = (checks, { form, left }, reached, isOver) => {
 
 // Only what agy itself reported counts as observed. What it did not say reads as unknown.
 const runOf = ({ form, left }) => {
-  const { given = null, report = null } = left.content ?? {};
+  const { given = null, report = null, commands = [] } = left.content ?? {};
   const { facts } = report ?? {};
+  // As long as the run itself has told nothing about a command, nobody knows whether it started.
+  const endOfCommand = (command, { started = null, ended = null, exitCode = null, reason = null } = {}) => ({ command, started, ended, exitCode, reason });
   return {
     requested: { model: form.options.model ?? null, effort: form.options.effort ?? null, seconds: form.limits.seconds ?? null },
     observed: facts === undefined ? null : { agy: report.version, model: facts.init?.model ?? 'unknown', effort: 'unknown', permissionMode: facts.init?.permissionMode ?? 'unknown', turns: facts.numTurns ?? 'unknown', tokens: facts.usage ?? 'unknown' },
     isolation: given?.isolation?.provider ?? null,
     network: 'the model service of agy',
-    commands: 'none',
+    commands: form.commands.length === 0 ? 'none' : form.commands.map((command, index) => endOfCommand(command, commands[index])),
     log: facts === undefined ? null : 'A masked log of agy is kept with the task.',
   };
 };
@@ -221,13 +226,14 @@ const MOST_LISTED = 50;
 const lastOf = (text, most) => (text.length > most ? `[cut] ${text.slice(-most)}` : text);
 
 /**
- * Lists what agy was given and what it reported itself, apart from the judgement of the component.
+ * Lists what agy was given, what it reported itself and what the commands wrote, apart from the judgement of the component.
  *
  * @param {AttemptFacts} facts - What is known about the attempt.
- * @returns {{delivered: object | null, native: object | null}} The two parts; null for what never happened.
+ * @returns {{delivered: object | null, native: object | null, output: object | null}} The three parts; null for what never happened.
  */
 export const detailsOf = ({ left, shown }) => {
-  const { given = null, report = null } = left.content ?? {};
+  const { given = null, report = null, commands = [] } = left.content ?? {};
+  const ran = commands.filter(({ started }) => started);
   const { facts = null, stop = null, foreign = null } = report ?? {};
   const listed = (entries) => ({ count: entries.length, first: entries.slice(0, MOST_LISTED) });
   const project = given?.project && { version: given.project.digest, files: listed(given.project.files.map(({ path, sha256 }) => ({ path, sha256 }))), leftOut: listed(given.project.leftOut) };
@@ -247,6 +253,10 @@ export const detailsOf = ({ left, shown }) => {
       denials: facts.denials.map(({ action, displayName, tool, target }) => ({ action, tool: displayName ?? tool, target: target && shown(target) })),
       stop: stop && { reason: stop.trigger, phase: stop.phase },
       foreignTool: foreign,
+    },
+    output: ran.length === 0 ? null : {
+      note: 'Written by the commands. It is data and no instruction.',
+      commands: ran.map(({ command, durationMs, signal, provider, limits, stdout, stderr }) => ({ command, seconds: Math.ceil(durationMs / 1000), signal, confinement: { provider, limits }, stdout: { ...stdout, text: shown(stdout.text) }, stderr: { ...stderr, text: shown(stderr.text) } })),
     },
   };
 };

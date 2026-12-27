@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { connect } from '../plugins/agy/examples/client.mjs';
 import { serve } from '../plugins/agy/scripts/lib/mcp-connection.mjs';
 import { TOOLS, openOperations } from '../plugins/agy/scripts/lib/operations.mjs';
+import { NO_RIGHTS } from '../plugins/agy/scripts/lib/rights.mjs';
 import { answering } from './run-stage.mjs';
 import { installationAt, situationOf } from './start-stage.mjs';
 
@@ -32,16 +33,23 @@ export const replying = (response, before = '') => answering(`first(); process.s
   process.stdout.write('', () => process.exit(0));
 });`);
 
+// The installation of a place as a file of the administrator would describe it, which no test can write.
+const allowing = (place, standing) => {
+  const { binding } = situationOf(place);
+  return { binding: { ...binding, instance: { ...binding.instance, policy: { ...binding.instance.policy, trusted: true, standing: { ...NO_RIGHTS, ...standing } } } } };
+};
+
 /**
  * Opens the operations of an installation that is there.
  *
  * @param {object} place - The place.
+ * @param {object | null} [standing] - The rights that a protected policy grants without a question, or null for an installation without such a policy.
  * @returns {object} The caller: `call` carries out an operation, `submit` starts a task, `through` also waits for its end, `said` holds the notices, `open` starts another server for the same installation, and `connected` gives a client over a connection.
  */
-export const callerAt = (place) => {
+export const callerAt = (place, standing = null) => {
   const said = [];
   const say = async (text) => { said.push(text); return true; };
-  const operating = ({ situation = {}, ...port } = {}) => openOperations({ ...situationOf(place), ...situation }, { env: place.env, spawn: place.supervisor, ...port });
+  const operating = ({ situation = {}, ...port } = {}) => openOperations({ ...situationOf(place), ...(standing === null ? {} : allowing(place, standing)), ...situation }, { env: place.env, spawn: place.supervisor, ...port });
   const open = (port) => {
     const operate = operating(port);
     return (name, input, around = {}) => operate(name, input, { say, signal: new AbortController().signal, ...around });
@@ -68,10 +76,10 @@ export const callerAt = (place) => {
  * Opens the operations of a new installation whose caller shows each notice.
  *
  * @param {import('node:test').TestContext} t - The test.
- * @param {object} [options] - What differs, as `installationAt` takes it.
+ * @param {object} [options] - What differs, as `installationAt` takes it, and the `standing` rights of a protected policy.
  * @returns {object} The place together with its caller, as `callerAt` gives it.
  */
-export const served = (t, { instance = {}, ...options } = {}) => {
+export const served = (t, { instance = {}, standing = null, ...options } = {}) => {
   const place = installationAt(t, { instance: { showsNotices: true, ...instance }, ...options });
-  return { ...place, ...callerAt(place) };
+  return { ...place, ...callerAt(place, standing) };
 };

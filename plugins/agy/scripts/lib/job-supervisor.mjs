@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Uses the right to start one attempt: takes it once, checks that it still holds, lets agy run, and notes in the journal how far it got and how it ended. */
+/** @file Uses the right to start one attempt: takes it once, checks that it still holds, lets agy and then the announced commands run, and notes in the journal how far it got and how it ended. */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { layOut, runAgent } from './agent-run.mjs';
 import { openHome } from './agy-home.mjs';
+import { BATCH_SECONDS, runBatch } from './command-batch.mjs';
 import { faultOf } from './outcome.mjs';
 import { isStale, presentProblem } from './grant.mjs';
 import { openJournal } from './journal.mjs';
@@ -49,13 +50,16 @@ export const objectsOf = (form) => {
 
 const CLASS = Object.freeze(['task', 'task-read-only']);
 
+// The caller of a task can make the time of agy shorter, never longer.
+const agySecondsOf = ({ limits }) => Math.min(limits.seconds ?? Infinity, capOf(...CLASS) / SECOND);
+
 /**
- * Finds the longest time that a run may take. The caller of a task can make it shorter, never longer.
+ * Finds the longest time that an attempt may take, with its commands.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @returns {number} The seconds.
  */
-export const secondsOf = ({ limits }) => Math.min(limits.seconds ?? Infinity, capOf(...CLASS) / SECOND);
+export const secondsOf = (form) => agySecondsOf(form) + (form.commands.length === 0 ? 0 : BATCH_SECONDS);
 
 /**
  * Finds the bounds of a run.
@@ -63,7 +67,7 @@ export const secondsOf = ({ limits }) => Math.min(limits.seconds ?? Infinity, ca
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @returns {import('./supervision.mjs').Bounds} The bounds.
  */
-export const boundsOf = (form) => bounds(...CLASS, { platform: process.platform, shorter: { classCapMs: secondsOf(form) * SECOND } });
+export const boundsOf = (form) => bounds(...CLASS, { platform: process.platform, shorter: { classCapMs: agySecondsOf(form) * SECOND } });
 
 // The time of the claim stands in the journal, below the head that the server handed over. Without a readable journal there is no claim.
 const claimIn = (look, { task }) => (look.ok ? look.records.find(({ kind, action, attempt }) => kind === 'release' && action === RUN && attempt === task.attempt)?.at : undefined) ?? Infinity;
@@ -164,10 +168,11 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
  * @param {(places: import('./agent-isolation.mjs').RunPlaces) => Promise<import('./agent-isolation.mjs').Isolation>} port.isolate - Proves the isolation for one run and gives its launchers.
  * @param {Record<string, string | undefined>} port.env - The surrounding environment.
  * @param {(form: import('./submission.mjs').SealedForm) => import('./supervision.mjs').Bounds} [port.boundsFor] - The bounds of a run.
+ * @param {Pick<Parameters<typeof runBatch>[2], 'confinement' | 'seconds'>} [port.batch] - The confinement and the time of the commands, where they differ from the usual ones.
  * @param {() => number} [port.now] - The clock in milliseconds.
  * @returns {Promise<{isUsed: boolean, outcome?: string, code: string}>} The end that was noted; or, for a grant that was not used, why not.
  */
-export const supervise = async ({ form, texts, program, memory }, { situation, isolate, env, boundsFor = boundsOf, now = Date.now }) => {
+export const supervise = async ({ form, texts, program, memory }, { situation, isolate, env, boundsFor = boundsOf, batch = {}, now = Date.now }) => {
   const unused = ({ code }) => ({ isUsed: false, code });
   if (!situation.binding.ok) return unused(situation.binding);
   const { instance } = situation.binding;
@@ -216,7 +221,9 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
     const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
     // WHY: a folder in which something may still write has no final content, so it stays open.
     if (folder.ok && (report.state !== 'ran' || report.writers === 'stopped')) sealObject(state, journal, folder.object, { now });
-    const kept = keepAnswer(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, now);
+    const shown = end.outcome === 'completed' && readsFiles(form) ? { from: join(ready.order.folders.files, PROJECT), manifest: ready.given.project } : null;
+    const commands = await runBatch(form, shown, { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch });
+    const kept = keepAnswer(state, journal, answer, { version: 1, end, given: ready.given ?? null, report, commands }, now);
     return kept.ok ? ended(end.outcome, end.code) : ended('failed', 'answer_not_kept');
   } catch (error) {
     ended('failed', 'supervisor_error');

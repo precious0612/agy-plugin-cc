@@ -60,12 +60,15 @@ test('an instance file grants nothing that it does not name', () => {
   const full = parse({ workspaces: ['/srv/a'], limits: { read: ['./'], commands: true }, standing: { commands: true }, narrower: true, verdictKeys: [signer().publicKey], separateIdentity: { hostUser: 501, since: '2026-12-27T00:00:00Z' } }, true).instance;
   assert.deepEqual([full.limits, full.policy], [{ ...NO_RIGHTS, read: ['./'], commands: true }, { trusted: true, standing: { ...NO_RIGHTS, commands: true }, narrower: true, approvalMs: 600_000 }]);
   assert.deepEqual([full.workspaces, full.separate.hostUser], [['/srv/a'], 501]);
+  // Tool folders open files to every command, so only the administrator can name them.
+  const tools = { toolchain: ['/opt/node'], searchPath: ['/opt/node/bin'] };
+  assert.deepEqual([parse(tools, true), parse(tools), parse({}, true)].map((one) => one.instance.commandTools), [tools, { toolchain: [], searchPath: [] }, { toolchain: [], searchPath: [] }]);
 });
 
 test('an instance file of another form is refused without repeating its content', () => {
   const secret = 'SECRET';
   const wrong = [
-    { version: 2 }, { version: '1' }, { instance: '../x' }, { caller: '' }, { dataRoot: 'srv' }, { dataRoot: undefined }, { [secret]: 1 }, { workspaces: [secret] }, { workspaces: '/srv' }, { workspaces: ['/srv/${X}'] },
+    { version: 2 }, { version: '1' }, { instance: '../x' }, { caller: '' }, { dataRoot: 'srv' }, { dataRoot: undefined }, { [secret]: 1 }, { workspaces: [secret] }, { workspaces: '/srv' }, { workspaces: ['/srv/${X}'] }, { toolchain: [secret] }, { toolchain: '/srv' }, { searchPath: ['bin'] },
     { limits: { [secret]: true } }, { limits: { read: ['/etc'] } }, { limits: 'all' }, { standing: { write: true } }, { narrower: 'yes' }, { verdictKeys: [] }, { verdictKeys: [secret] }, { verdictKeys: null },
     { verdictKeys: [signer().publicKey, secret] }, { separateIdentity: { hostUser: 501, since: '2026-12-27T00:00:00Z', [secret]: 1 } },
     { separateIdentity: { hostUser: 0, since: '2026-12-27T00:00:00Z' } }, { separateIdentity: { hostUser: 501 } }, { separateIdentity: { hostUser: 501, since: 'yesterday' } }, { separateIdentity: null },

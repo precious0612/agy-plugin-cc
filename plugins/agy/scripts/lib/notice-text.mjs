@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Writes the notice of a start: two lines for a person, and the same facts as fields for a program. */
+/** @file Writes the notice of a start: two lines for a person and one more for each command, and the same facts as fields for a program. */
 
 import { ABILITIES } from './abilities.mjs';
 
 /** The most columns of one line of a notice. A longer line was never observed to be shown as a whole. */
 export const MOST_COLUMNS = 100;
+
+/** The columns that a line has for a command, beside the words around it. */
+export const COMMAND_COLUMNS = 70;
 
 // How many letters of a task id and of any other name a line shows. Shorter ones are tried when the line does not fit, and the id gives way first.
 const LENGTHS = Object.freeze([{ id: 24, name: 24 }, { id: 12, name: 24 }, { id: 12, name: 16 }, { id: 10, name: 10 }, { id: 6, name: 6 }]);
@@ -65,6 +68,7 @@ const PHRASES = Object.freeze({
     files: (project) => `agy reads a copy of ${project}: no changes, web or commands; no secrets or ignored files.`,
     changes: (project) => `agy reads a copy of ${project} and what changed: no edits, web or commands; no secrets.`,
     text: 'agy answers a text task: no files, no web, no commands.',
+    command: (line) => `Then runs offline in a copy: ${line}`,
     more: ({ task, role, model, effort, minutes, goesOn }) => {
       const how = inSeries(', ', model ?? 'default model', effort, goesOn ? 'resumed' : null, `${minutes} min`);
       return `Goes to its model service. Task ${task}${inBrackets(' (', role, ')')}, ${how}. Starts now.`;
@@ -74,6 +78,7 @@ const PHRASES = Object.freeze({
     files: (project) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。`,
     changes: (project) => `agy 将读取 ${project} 的副本与改动内容：只读，不联网查资料，不执行命令；不含密钥。`,
     text: 'agy 将处理一段文字：不读文件，不联网查资料，不执行命令。',
+    command: (line) => `随后在副本中离线运行：${line}`,
     more: ({ task, role, model, effort, minutes, goesOn }) => {
       const how = inSeries('，', model ?? '默认模型', effort, goesOn ? '续接' : null, `最长 ${minutes} 分钟`);
       return `内容会发给它的模型服务。任务 ${task}${inBrackets('（', role, '）')}，${how}。即将开始。`;
@@ -86,10 +91,10 @@ const PHRASES = Object.freeze({
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @param {{language: 'en' | 'zh', labels: {role?: string, client?: string}, seconds: number}} around - The language, the names for display and the time limit that holds.
- * @returns {{lines: string[], facts: object}} The two lines, and the facts, in which nothing that agy has not said yet is given as known.
+ * @returns {{lines: string[], facts: object}} The lines, and the facts, in which nothing that agy has not said yet is given as known.
  */
 export const noticeFor = (form, { language, labels, seconds }) => {
-  const { task, effective, options, resume, caller, workspace, digest, template, changes } = form;
+  const { task, effective, options, resume, caller, workspace, digest, template, changes, commands } = form;
   const project = workspace === '' ? null : workspace.slice(workspace.lastIndexOf('/') + 1);
   const phrases = PHRASES[language];
   const role = labels.role ?? template;
@@ -103,7 +108,7 @@ export const noticeFor = (form, { language, labels, seconds }) => {
     goesOn: resume !== null,
   });
   return {
-    lines: [isGranted(effective.read) ? fitted(({ name }) => aboutFiles(named(project, name))) : phrases.text, fitted((length) => phrases.more(details(length)))],
+    lines: [isGranted(effective.read) ? fitted(({ name }) => aboutFiles(named(project, name))) : phrases.text, ...commands.map((line) => phrases.command(line)), fitted((length) => phrases.more(details(length)))],
     facts: {
       executor: 'agy',
       action: 'run',
@@ -119,7 +124,7 @@ export const noticeFor = (form, { language, labels, seconds }) => {
       requested: { model: options.model ?? null, effort: options.effort ?? null },
       observed: null,
       unknown: ['the version of agy', 'the model that answers', 'which files the agent will read'],
-      commands: 'none',
+      commands: commands.length === 0 ? 'none' : { lines: commands, by: 'the plugin itself, one after the other, once agy has given its answer', in: 'a second copy of the approved files', network: 'none' },
       limitSeconds: seconds,
       continuation: 'It starts by itself after this notice.',
     },

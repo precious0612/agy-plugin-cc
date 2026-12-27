@@ -65,7 +65,7 @@ export const spawnSupervisor = (grant, { env, entry = SUPERVISOR }) => new Promi
   child.unref();
 });
 
-const BUILT = Object.freeze({ ...NO_RIGHTS, read: Object.freeze(['./']) });
+const BUILT = Object.freeze({ ...NO_RIGHTS, read: Object.freeze(['./']), commands: true });
 
 // What this program itself must be before it may give a right to start.
 const unfitServer = ({ binding, confinement, isGuarded }, env) => {
@@ -76,10 +76,11 @@ const unfitServer = ({ binding, confinement, isGuarded }, env) => {
 };
 
 // What a run can do until the later parts are built. Everything else is refused before the right to start is given.
-const unbuilt = ({ effective, workspace, changes }) => {
+const unbuilt = ({ effective, workspace, changes, commands }) => {
   const [right] = exceeding(effective, BUILT);
   if (right !== undefined) return refuse('capability_unavailable', `This version cannot give a task the right ${right} yet.`);
-  if (changes !== null && effective.read.length === 0) return refuse('invalid_request', 'What changed can only be shown in files that the task may read.', 'Name the right to read as well.');
+  if (effective.commands && commands.length === 0) return refuse('capability_unavailable', 'This version runs only commands that the request lists, and it lists none.', 'List them in the field commands, or set the right commands to false.');
+  if (effective.read.length === 0 && (changes !== null || commands.length > 0)) return refuse('invalid_request', 'Changes are shown and commands run only in files that the task may read.', 'Name the right to read as well.');
   return effective.read.length > 0 && workspace === '' ? refuse('view_unavailable', 'The request names files but no project folder.') : null;
 };
 

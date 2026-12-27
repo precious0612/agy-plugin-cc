@@ -266,7 +266,11 @@ test('a request outside the form is refused with a reason that repeats nothing o
     { outputSchema: 'x' }, { outputSchema: { pattern: 'x' } }, { outputSchema: { properties: { a: { oneOf: [] } } } }, { outputSchema: { description: 'x'.repeat(TEXT_LIMIT) } },
     { template: 'other' }, { template: 'review', outputSchema: {} }, { template: 'review', text: 'a\uD800' }, { changes: true }, { changes: { scope: 'all' } }, { changes: { since: 'main' } }, { changes: { scope: 'uncommitted', base: 'main' } },
     ...['', '-x', '--output=/x', '^main', 'a b', 'a\nb', 'x'.repeat(201)].map((base) => ({ changes: { base } })),
+    { commands: 'npm test' }, { commands: [7], rights: { commands: true } }, { commands: ['npm test'] }, { commands: Array(6).fill('x'), rights: { commands: true } },
+    // A notice must show a command as a whole, and nothing in it may stay unseen.
+    ...['', ' ', 'a\nb', 'a\tb', 'a\u202eb', 'a\u200bb', 'a\u2028b', 'a\uD800', 'x'.repeat(71), '中'.repeat(36), `curl -H 'Authorization: Bearer ${'a1B2'.repeat(6)}'`].map((line) => ({ commands: ['ls', line], rights: { commands: true } })),
   ];
+  for (const line of ['x'.repeat(70), '中'.repeat(35), 'npm test -- --grep "a b" | tail -n 3']) assert.equal(codeFor({ commands: [line], rights: { commands: true } }), 'ok', line);
   for (const fields of refused) assert.equal(codeFor(fields), 'invalid_request', JSON.stringify(fields).slice(0, 80));
   assert.deepEqual(parseRequest({ protocol: 1, text: 'x' }, OPTIONS).request.task, { id: null, attempt: 1 });
   for (const fields of [{ task: {} }, { task: { attempt: 1 } }, RESUMING, { workspace: 'project one' }, { outputSchema: { type: 'object', properties: { a: { type: ['string', 'null'], minLength: 1 } }, additionalProperties: false } }]) assert.equal(codeFor(fields), 'ok', JSON.stringify(fields));

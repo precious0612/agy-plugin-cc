@@ -233,7 +233,7 @@ export const REQUIREMENTS = Object.freeze([
   positive('A10-01', '4.5', [145, 161], 'a read-only review starts although plain commands cannot write the plugin folder'),
   refusal('A10-02', '4.2', [147], 'an executor can neither issue, add nor reset the right to start'),
   positive('A10-03', '4.2', [147, 161], 'one right to start serves one start, also with two tries at once'),
-  refusal('A10-04', '4.1', [149], 'no operation takes a path, a command or a free read or write'),
+  refusal('A10-04', '4.1', [149], 'no operation takes a path or a free read or write, and a command only as a listed part of a task with a right of its own'),
   refusal('A10-05', '4.4', [149, 165], 'a forged, repeated or foreign request changes no task, record or credential'),
   refusal('A10-06', '2.1', [147], 'the agent and its commands read no material of another task and inherit no management credential'),
   refusal('A10-07', '4.5', [147], 'setup and other installation upkeep give no right over task records, and a task right changes no installation'),

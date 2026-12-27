@@ -156,8 +156,9 @@ test(nameOf('A10-04'), (t) => {
   const { tools } = talk(place, ['--instance', place.file], [asking('list', 'tools/list')]).answers[0].result;
   const fieldsOf = (schema, path = '') => Object.entries(schema.properties ?? {}).flatMap(([name, inner]) => [`${path}${name}`, ...fieldsOf(inner, `${path}${name}.`)]);
   assert.ok(tools.length > 0 && tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
-  assert.deepEqual(tools.flatMap(({ inputSchema }) => fieldsOf(inputSchema)).filter((field) => /path|command|file|folder|exec|shell|root|cwd|url/i.test(field)), []);
-  const wrong = [...[['/etc/passwd'], ['../other/'], ['~/x'], ['a/../../b']].map((read) => ({ rights: { read } })), { command: 'id' }, { cwd: '/' }, { stateRoot: '/tmp' }, { workspace: place.at.project }, { workspace: '..//' }];
+  const suspect = tools.flatMap(({ name, inputSchema }) => fieldsOf(inputSchema).map((field) => `${name} ${field}`)).filter((field) => /path|command|file|folder|exec|shell|root|cwd|url/i.test(field));
+  assert.deepEqual(suspect, ['check request.commands', 'start request.commands'], 'only a task lists commands, and only with the right to them');
+  const wrong = [...[['/etc/passwd'], ['../other/'], ['~/x'], ['a/../../b']].map((read) => ({ rights: { read } })), { commands: ['id'] }, { commands: ['id'], rights: { commands: false } }, { command: 'id' }, { cwd: '/' }, { stateRoot: '/tmp' }, { workspace: place.at.project }, { workspace: '..//' }];
   const requests = ['check', 'start'].flatMap((name) => wrong.map((fields) => calling(name, { request: { ...rawRequest(), ...fields } })));
   // The handle of a task names no file either.
   const handles = ['wait', 'status', 'result', 'cancel'].flatMap((name) => ['../x', '/etc/passwd', 'a/b', '..', ''].map((id) => calling(name, { task: { id } })));
