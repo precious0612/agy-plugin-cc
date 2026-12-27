@@ -196,8 +196,9 @@ test('a run that ignores every request to end is killed', async (t) => {
 });
 
 test('a quiet run is stopped, one with a working tool is not', NEEDS_LIST, async (t) => {
-  const busy = await runHere(placeOf(t, SCRIPTED('B-silent-tool')), { tools: MORE_TOOLS, shorter: { quietThresholdMs: 1200 } });
-  assert.deepEqual([busy.report.stop, busy.report.writers], [null, 'stopped']);
+  // The tool is silent for three seconds. As in a real run, the programs are listed many times before that counts as quiet.
+  const busy = await runHere(placeOf(t, SCRIPTED('B-silent-tool')), { tools: MORE_TOOLS, shorter: { quietThresholdMs: 2000, 'census.otherMs': 200 } });
+  assert.deepEqual([busy.report.stop, busy.report.writers], [null, 'stopped'], JSON.stringify([busy.report.stop, busy.report.processes, busy.report.facts.marks]));
   for (const name of ['B-dead-command', 'B-daemon', 'B-mcp-early']) {
     const place = placeOf(t, SCRIPTED(name));
     const { report } = await runHere(place, { tools: MORE_TOOLS, shorter: { quietThresholdMs: 1500 } });
