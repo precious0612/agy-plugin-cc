@@ -22,7 +22,7 @@ const POSIX = process.platform !== 'win32';
  * @param {object} options - The spawn options.
  * @param {string} options.cwd - The working folder.
  * @param {Record<string, string | undefined>} options.env - The environment.
- * @param {Array<'pipe' | 'ignore' | number>} options.stdio - The three stdio entries.
+ * @param {Array<'pipe' | 'ignore' | number>} options.stdio - The three standard entries and any further descriptors.
  * @returns {import('node:child_process').ChildProcess} The child process.
  */
 export const spawnDetached = (command, args, { cwd, env, stdio }) =>

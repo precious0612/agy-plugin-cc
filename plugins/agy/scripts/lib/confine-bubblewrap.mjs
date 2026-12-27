@@ -3,6 +3,7 @@
 
 import { dirname } from 'node:path';
 import { isWithin } from './confine-rules.mjs';
+import { FILTER_DESCRIPTOR, REPORT_DESCRIPTOR } from './confine-start.mjs';
 
 // WHY: /usr/local and /opt stay closed, because tools beyond the system come only from the declared toolchain.
 const SYSTEM_FOLDERS = ['/usr/bin', '/usr/lib', '/usr/lib32', '/usr/lib64', '/usr/libexec', '/usr/sbin', '/usr/share', '/bin', '/lib', '/lib32', '/lib64', '/sbin'];
@@ -15,6 +16,7 @@ const SYSTEM_SETTINGS = [
 const NAMESPACES = [
   '--unshare-user', '--unshare-ipc', '--unshare-pid', '--unshare-uts', '--unshare-cgroup-try', '--disable-userns',
   '--cap-drop', 'ALL', '--new-session', '--die-with-parent',
+  '--add-seccomp-fd', String(FILTER_DESCRIPTOR), '--json-status-fd', String(REPORT_DESCRIPTOR),
 ];
 
 const optional = (path) => ['--ro-bind-try', path, path];
@@ -44,7 +46,8 @@ const parentsToPin = (write, guarded) => {
  *
  * The program sees an empty root that holds only the named folders. The mounts apply in the given
  * order, therefore the guarded paths come last. With `network`, the program shares the network of
- * the host, loopback and abstract sockets included; without it, the program gets an empty one.
+ * the host, loopback and abstract sockets included; without it, the program gets an empty one. The
+ * tool needs two more descriptors, so only `startConfined` can start the result.
  *
  * @param {import('./confine-rules.mjs').ConfinementRules} rules - The rules; every guarded path inside a grant is a folder.
  * @param {{command: string, args: string[], cwd: string}} program - The program to run and its working folder.

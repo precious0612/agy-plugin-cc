@@ -14,7 +14,8 @@ import { forAll, randomString } from '../generators.mjs';
 import { makeTempDir } from '../helpers.mjs';
 import { SECRET, describeTree, finish, listenOutside, runConfined, stage } from './stage.mjs';
 
-const HOLDS = { darwin: { ok: true, provider: 'sandbox-exec', limits: [LIMITS.PROCESS_ENVIRONMENTS] }, linux: { ok: true, provider: 'bubblewrap', limits: [LIMITS.VM_SOCKETS, LIMITS.KERNEL_KEYRING] } }[process.platform];
+const HOLDS = { darwin: { ok: true, provider: 'sandbox-exec', limits: [LIMITS.PROCESS_ENVIRONMENTS] }, linux: { ok: true, provider: 'bubblewrap', limits: [] } }[process.platform];
+const LINUX_ONLY = { skip: process.platform !== 'linux' && 'only the confinement of Linux has a system-call filter' };
 const NONE = Object.freeze({ read: [], write: [], keep: [], deny: [], network: false, services: [] });
 const nativeWith = (reserved) => (rules, program) => confine(rules, program, reserved);
 const shell = (script, cwd, ...args) => ({ command: '/bin/sh', args: ['-c', script, 'sh', ...args], cwd });
@@ -65,6 +66,37 @@ test('Confinement check: a single hole for signals or for connections is found',
       return { ...line, args: HOLES[name](line.args) };
     };
     assert.deepEqual(await checkConfinement(leaky, place.executor, makeTempDir(t)), { ok: false, code: 'confinement_unavailable', reason }, name);
+  }
+});
+
+test('Confinement check: a start without the system-call filter is found, and a filter that arrives cut off starts nothing', LINUX_ONLY, async (t) => {
+  const place = stage(t);
+  const answerWith = (change) => checkConfinement((rules, program) => change(confine(rules, program, place.reserved)), place.executor, makeTempDir(t));
+  const unfiltered = await answerWith((line) => ({ ...line, args: line.args.filter((arg, index) => arg !== '--add-seccomp-fd' && line.args[index - 1] !== '--add-seccomp-fd') }));
+  assert.equal(unfiltered.reason, 'the system-call filter is not active');
+  for (const length of [0, 8, 100, 176]) {
+    const cut = await answerWith((line) => ({ ...line, filter: line.filter.subarray(0, length) }));
+    assert.match(cut.reason, /^the check did not run to its end/, `${length} bytes`);
+  }
+});
+
+test('Confinement: exotic sockets, the key ring and io_uring are out of reach, and usual sockets work', LINUX_ONLY, async (t) => {
+  const place = stage(t);
+  const calls = { x64: { keyctl: 250, io_uring_setup: 425, second_socket: 0x40000000 + 41 }, arm64: { keyctl: 219, io_uring_setup: 425 } }[process.arch];
+  const script = `
+    use Socket;
+    for my $family (1, 2, 10, 16, 17, 38, 40) { my $type = $family == 38 ? 5 : $family == 16 || $family == 17 ? 3 : 1; print "family $family ", (socket(my $s, $family, $type, 0) ? "ok" : $! + 0), "\\n"; }
+    for my $call (@ARGV) { my ($name, $number) = split /=/, $call; $! = 0; my $r = syscall($number + 0, $name eq "second_socket" ? 40 : 0, -3, 0, 0, 0); print "$name ", ($r >= 0 ? "ok" : $! + 0), "\\n"; }
+    opendir(my $d, "/proc/self/fd"); print "descriptors ", join(",", sort grep { /^[0-9]+$/ && $_ ne fileno($d) } readdir $d), "\\n";`;
+  const program = { command: '/usr/bin/perl', args: ['-e', script, ...Object.entries(calls).map(([name, number]) => `${name}=${number}`)], cwd: place.work };
+  const linesOf = ({ stdout }) => Object.fromEntries(stdout.trim().split('\n').map((line) => [line.slice(0, line.lastIndexOf(' ')), line.slice(line.lastIndexOf(' ') + 1)]));
+  assert.equal(linesOf(await finish(program)).keyctl, 'ok', 'without a confinement the key ring answers');
+  for (const kind of ['executor', 'agy']) {
+    const run = await runConfined(place[kind], program, place.reserved);
+    const { descriptors, ...answers } = linesOf(run);
+    const refused = Object.fromEntries(Object.keys(calls).map((name) => [name, '38']));
+    assert.deepEqual(answers, { 'family 1': 'ok', 'family 2': 'ok', 'family 10': 'ok', 'family 16': 'ok', 'family 17': '97', 'family 38': '97', 'family 40': '97', ...refused }, `${kind}: ${run.stderr}`);
+    assert.equal(descriptors, '0,1,2', `${kind}: the program gets no further descriptor`);
   }
 });
 

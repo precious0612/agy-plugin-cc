@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { LIMITS, confine, guardedPath, storedPath } from '../plugins/agy/scripts/lib/confine.mjs';
 import { agyRules, executorRules, isWithin } from '../plugins/agy/scripts/lib/confine-rules.mjs';
+import { seccompFilter } from '../plugins/agy/scripts/lib/confine-seccomp.mjs';
 import { forAll, randomString } from './generators.mjs';
 import { makeTempDir } from './helpers.mjs';
 
@@ -14,7 +15,7 @@ const RESERVED = ['/home/caller', '/data/agy'];
 const STATE = '/data/agy/state';
 const PROGRAM = Object.freeze({ command: '/bin/sh', args: ['-c', 'true'], cwd: '/usr/share/start', env: {} });
 const START = '/usr/share/start';
-const PRESENT = { exists: () => true };
+const PRESENT = { exists: () => true, arch: 'x64' };
 const NONE = Object.freeze({ read: [], write: [], keep: [], deny: [], network: false, services: [] });
 
 // WHY: the program needs a working folder inside a grant; this one adds no access, because the system folders are readable anyway.
@@ -149,6 +150,7 @@ test('Confinement rules: a grant that reaches too far is refused', () => {
     [{ write: ['/srv/w', '/srv/w'] }, /a writable folder lies inside another one/],
     ...['/home/caller', '/', '/home/caller/.ssh', '/srv/view/a', '/srv/w'].map((path) => [{ read: ['/srv/view'], write: ['/srv/w'], keep: [{ path, kind: 'folder' }] }, /a kept path lies outside every writable folder/]),
     ...['absent', 'link'].flatMap((kind) => [{ write: ['/srv/w'], keep: [{ path: '/srv/w/a', kind }] }, { write: ['/srv/w'], deny: [{ path: '/srv/w/a', kind }] }, { read: ['/srv/r'], deny: [{ path: '/srv/r/a', kind }] }].map((rules) => [rules, /a protected path inside a grant is missing, a link/])),
+    ...[{ read: ['/System/Volumes/Data/Users/caller/project'] }, { write: ['/System/Volumes/Data/srv/w'] }, { read: ['/srv/r'], deny: [{ path: '/System/Volumes/Data/srv/r/secret', kind: 'folder' }] }].map((rules) => [rules, /the second name that macOS gives to its data volume/]),
     ...['srv/w', '/srv/../etc', '/srv/w/', '/srv//w', '/srv/w\0', ''].map((path) => [{ write: [path] }, /not absolute and normalized/]),
   ];
   for (const platform of ['darwin', 'linux']) {
@@ -172,6 +174,8 @@ test('Confinement: an unknown platform, a missing tool, a foreign working folder
   assert.match(reasonOf({ platform: 'win32', ...PRESENT }), /no confinement is known for the platform win32/);
   assert.match(reasonOf({ platform: 'darwin', exists: () => false }), /sandbox-exec is not installed/);
   assert.match(reasonOf({ platform: 'linux', exists: () => false }), /bubblewrap is not installed/);
+  assert.match(reasonOf({ platform: 'linux', ...PRESENT, arch: 'riscv64' }), /no system-call filter is known for the processor riscv64/);
+  assert.equal(confine(withStart(NONE), PROGRAM, RESERVED, { platform: 'darwin', ...PRESENT, arch: 'riscv64' }).filter, null, 'macOS needs no filter');
   for (const platform of ['darwin', 'linux']) {
     assert.match(reasonOf({ platform, ...PRESENT }, { ...PROGRAM, cwd: '/usr/share' }), /the working folder lies outside every grant/);
     assert.match(reasonOf({ platform, ...PRESENT }, { command: PROGRAM.command, args: PROGRAM.args, cwd: START }), /the program names no environment/);
@@ -211,7 +215,8 @@ test('Confinement: the tool comes from a system folder and never from PATH', () 
 const TASK = Object.freeze({ view: '/data/agy/work/t1/view', work: '/data/agy/work/t1/out', stateFolder: STATE });
 
 test('Confinement rules: the command executor gets no network, no service, no home folder and no other task', () => {
-  const rules = executorRules({ copy: '/data/agy/work/t1/copy', toolchain: ['/opt/tools'], stateFolder: STATE });
+  const rules = executorRules({ copy: '/data/agy/work/t1/copy', scratch: '/data/agy/work/t1/scratch', toolchain: ['/opt/tools'], stateFolder: STATE });
+  assert.deepEqual([rules.read, rules.write], [['/opt/tools'], ['/data/agy/work/t1/copy', '/data/agy/work/t1/scratch']]);
   const [mac, linux] = ['darwin', 'linux'].map((platform) => lineOf(rules, platform).args);
   for (const path of ['/home/caller/.gemini/oauth', '/data/agy/work/t2/copy/file', `${STATE}/tasks/t1/journal`, '/usr/local/etc/secret', '/System/Volumes/Data/home/caller/x', '/Library/Keychains/x']) {
     assert.deepEqual([seatbeltAccess(mac, path), bubblewrapAccess(linux, path)], ['none', 'none'], path);
@@ -253,13 +258,14 @@ test('Confinement: one complete Linux command line', () => {
     'nsswitch.conf', 'os-release', 'passwd', 'pki/ca-trust', 'pki/tls/certs', 'protocols', 'resolv.conf', 'services', 'ssl/certs', 'ssl/openssl.cnf', 'terminfo', 'timezone',
   ];
   const system = [...programs, ...settings.map((name) => `/etc/${name}`)].map((path) => `--ro-bind-try ${path} ${path}`).join(' ');
-  const isolation = '--unshare-user --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup-try --disable-userns --cap-drop ALL --new-session --die-with-parent';
+  const isolation = '--unshare-user --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup-try --disable-userns --cap-drop ALL --new-session --die-with-parent --add-seccomp-fd 3 --json-status-fd 4';
   const task = [
     '--proc /proc --dev /dev --ro-bind /srv/view /srv/view --bind /srv/work /srv/work --bind /srv/work/a /srv/work/a --ro-bind /srv/work/a/settings /srv/work/a/settings',
     '--perms 0000 --tmpfs /srv/work/token --remount-ro /srv/work/token --remount-ro / --chdir /srv/work -- /bin/tool --flag value',
   ].join(' ');
   assert.equal(text, `${isolation} ${system} ${task}`);
-  assert.deepEqual([line.provider, line.limits, line.command, line.cwd, line.env], ['bubblewrap', [LIMITS.VM_SOCKETS, LIMITS.KERNEL_KEYRING], '/usr/bin/bwrap', '/srv/work', { LANG: 'C' }]);
+  assert.deepEqual([line.provider, line.limits, line.command, line.cwd, line.env], ['bubblewrap', [], '/usr/bin/bwrap', '/srv/work', { LANG: 'C' }]);
+  assert.ok(line.filter.equals(seccompFilter('x64')));
   assert.equal(lineOf({ ...SAMPLE, network: false }, 'linux', TOOL).args.join(' '), `${isolation} --unshare-net ${system} ${task}`);
 });
 

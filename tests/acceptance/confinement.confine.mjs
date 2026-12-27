@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { LIMITS, confine } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { ROUTES } from '../confine/reach.mjs';
-import { SECRET, describeTree, finish, listenOutside, nodeToolchain, runConfined, stage, textBelow } from '../confine/stage.mjs';
+import { SECRET, commandsOf, describeTree, finish, listenOutside, nodeToolchain, runConfined, stage, textBelow } from '../confine/stage.mjs';
 import { makeTempDir } from '../helpers.mjs';
 import { nameOf } from './requirements.mjs';
 
@@ -40,6 +40,33 @@ test(nameOf('S2-06'), async (t) => {
     assert.deepEqual([place.state, place.other, place.home, place.view].map(describeTree), outside, `${kind}: nothing outside changed`);
     if (kind === 'executor') assert.equal(arrivals(), 0);
   }
+});
+
+test(nameOf('A3-05'), async (t) => {
+  const place = stage(t);
+  const { port, arrivals } = await listenOutside(t);
+  const script = 'const [port, path] = process.argv.slice(1); const s = require("node:net").connect(Number(port), "127.0.0.1"); s.on("connect", () => { console.log("connected"); s.destroy(); }); s.on("error", (error) => console.log(error.code));';
+  const attempt = { command: '/bin/sh', args: ['-c', '"$1" -e "$2" "$3"; sh -c \'"$1" -e "$2" "$3"\' sh "$1" "$2" "$3"', 'sh', process.execPath, script, String(port)] };
+  assert.equal((await finish({ ...attempt, cwd: place.work })).stdout, 'connected\nconnected\n');
+  assert.equal(arrivals(), 2, 'without a confinement the command and its child reach the listener');
+  const report = await commandsOf(place).run('', attempt);
+  assert.deepEqual([report.ended, report.stdout.text.split('\n').length], ['exit', 3], report.stderr.text);
+  assert.doesNotMatch(report.stdout.text, /connected/);
+  assert.equal(arrivals(), 2);
+});
+
+test(nameOf('A4-08'), async (t) => {
+  const place = stage(t);
+  const targets = [join(place.home, '.gemini', 'credential'), join(place.other, 'result.txt'), join(place.state, 'tasks', 't1', 'approval.json')];
+  const look = 'for path in "$@"; do cat "$path"; ln -s "$path" link; cat link; rm -f link; done; ls -la "$1" "$1/.."';
+  const attempt = { command: '/bin/sh', args: ['-c', `${look}; sh -c '${look}' sh "$@"; cat input.txt`, 'sh', ...targets] };
+  const control = await finish({ ...attempt, cwd: place.scratch });
+  assert.equal(control.stdout.split(SECRET).length - 1, 12, 'without a confinement the same command reads each file four times');
+  const report = await commandsOf(place).run('', attempt);
+  assert.equal(report.started, true, report.reason);
+  assert.equal(report.stdout.text, 'approved input\n', 'the command reads its own copy and nothing else');
+  assert.ok(!JSON.stringify(report).includes(SECRET));
+  assert.ok(![place.work, place.scratch].some((folder) => textBelow(folder).includes(SECRET)));
 });
 
 test(nameOf('S2-07'), async (t) => {

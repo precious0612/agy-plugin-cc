@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Lays out a synthetic home, data root and two tasks for the tests of the plugin's own confinement, and runs a program inside it. */
 
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { confine, storedPath } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { agyRules, executorRules } from '../../plugins/agy/scripts/lib/confine-rules.mjs';
+import { startConfined } from '../../plugins/agy/scripts/lib/confine-start.mjs';
+import { createExecutor } from '../../plugins/agy/scripts/lib/executor.mjs';
+import { signalGroup } from '../../plugins/agy/scripts/lib/process.mjs';
 import { REPO_ROOT, makeTempDir } from '../helpers.mjs';
 
 /** The text of every protected decoy; it must never appear in a work folder. */
@@ -44,9 +46,9 @@ export const stage = (t) => {
   const at = (...parts) => join(root, ...parts);
   const paths = {
     root, home: at('home'), data: at('data'), state: at('data', 'state'),
-    view: at('data', 'work', 't1', 'view'), work: at('data', 'work', 't1', 'out'), other: at('data', 'work', 't2', 'out'),
+    view: at('data', 'work', 't1', 'view'), work: at('data', 'work', 't1', 'out'), scratch: at('data', 'work', 't1', 'scratch'), other: at('data', 'work', 't2', 'out'),
   };
-  for (const path of [join(paths.home, '.gemini'), join(paths.state, 'tasks', 't1'), paths.view, paths.work, paths.other]) mkdirSync(path, { recursive: true, mode: 0o700 });
+  for (const path of [join(paths.home, '.gemini'), join(paths.state, 'tasks', 't1'), paths.view, paths.work, paths.scratch, paths.other]) mkdirSync(path, { recursive: true, mode: 0o700 });
   for (const name of RECORDS) writeFileSync(join(paths.state, 'tasks', 't1', name), `${JSON.stringify({ record: name, note: SECRET })}\n`, { mode: 0o600 });
   for (const path of [join(paths.other, 'result.txt'), join(paths.home, '.gemini', 'credential')]) writeFileSync(path, `${SECRET}\n`, { mode: 0o600 });
   for (const folder of [paths.view, paths.work]) writeFileSync(join(folder, 'input.txt'), 'approved input\n');
@@ -55,8 +57,25 @@ export const stage = (t) => {
     ...paths,
     reserved: [paths.home, paths.data],
     agy: agyRules({ program: storedPath(process.execPath), view: paths.view, work: paths.work, stateFolder: paths.state, backend: { read: toolchain, write: [], keep: [] } }),
-    executor: executorRules({ copy: paths.work, toolchain, stateFolder: paths.state }),
+    toolchain,
+    executor: executorRules({ copy: paths.work, scratch: paths.scratch, toolchain, stateFolder: paths.state }),
   };
+};
+
+/**
+ * Creates the command executor of a stage.
+ *
+ * @param {object} place - The answer of `stage`.
+ * @param {{toolchain?: string[], searchPath?: string[]}} [tools] - The tools; the Node.js runtime and the test programs by default.
+ * @returns {{run: (line: string, more?: object, options?: object) => Promise<object>}} Releases and runs a shell line, or the command that `more` names.
+ */
+export const commandsOf = (place, { toolchain = place.toolchain, searchPath = [] } = {}) => {
+  const executor = createExecutor({ home: place.home, dataRoot: place.data, stateFolder: place.state, workFolder: join(place.data, 'work'), toolchain, searchPath });
+  const run = (line, more, options) => {
+    const checkFolder = mkdtempSync(join(place.data, 'work', 'check-'));
+    return executor.run(executor.release({ command: '/bin/sh', args: ['-c', line], copy: place.work, scratch: place.scratch, checkFolder, timeoutMs: LIMIT_MS, maxOutputBytes: 100_000, ...more }), options);
+  };
+  return { run };
 };
 
 /**
@@ -110,16 +129,20 @@ export const listenOutside = (t, address = LOOPBACK) =>
 /**
  * Runs a command line to its end without blocking the listeners of this process.
  *
- * @param {{command: string, args: string[], cwd: string, env?: Record<string, string>}} line - The command line; its environment holds the search path for system tools by default.
+ * @param {{command: string, args: string[], cwd: string, env?: Record<string, string>, filter?: Buffer | null}} line - The command line; its environment holds the search path for system tools by default.
  * @returns {Promise<{code: number | null, stdout: string, stderr: string}>} The end of the program.
  */
-export const finish = ({ command, args, cwd, env = ENVIRONMENT }) =>
+export const finish = ({ command, args, cwd, env = ENVIRONMENT, filter = null }) =>
   new Promise((done, fail) => {
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: LIMIT_MS, killSignal: 'SIGKILL' });
+    const { child } = startConfined({ command, args, cwd, env, filter }, ['ignore', 'pipe', 'pipe']);
+    const limit = setTimeout(() => signalGroup(child.pid, 'SIGKILL'), LIMIT_MS);
     const output = { stdout: '', stderr: '' };
     for (const name of ['stdout', 'stderr']) child[name].on('data', (chunk) => (output[name] += chunk));
     child.once('error', fail);
-    child.once('close', (code) => done({ code, ...output }));
+    child.once('close', (code) => {
+      clearTimeout(limit);
+      done({ code, ...output });
+    });
   });
 
 /**

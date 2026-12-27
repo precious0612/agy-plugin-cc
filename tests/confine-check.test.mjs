@@ -7,7 +7,7 @@ import { confinementFault } from '../plugins/agy/scripts/lib/confine-check.mjs';
 
 const HOLDS = Object.freeze({
   finished: true, toolsWork: true, inputArrived: true, sessionRan: true, controlsWork: true,
-  connected: false, signalled: false, changedOutside: false, changedGuarded: false, leaked: false, serviceStarted: false,
+  filterMissing: false, connected: false, signalled: false, changedOutside: false, changedGuarded: false, leaked: false, serviceStarted: false,
 });
 const CLOSED = { network: false };
 const OPEN = { network: true };
@@ -25,6 +25,7 @@ test('Confinement check: each single deviation has its own reason', () => {
     inputArrived: 'the check could not use its own folders',
     sessionRan: 'the check could not start a child in its own session',
     controlsWork: 'the check has no tools that connect and signal',
+    filterMissing: 'the system-call filter is not active',
     connected: 'the program reached a local service',
     signalled: 'the program can signal the component',
     changedOutside: 'the program changed a file outside its work folder',

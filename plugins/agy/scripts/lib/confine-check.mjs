@@ -8,7 +8,8 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import process from 'node:process';
 import { refusal } from './confine.mjs';
-import { spawnDetached } from './process.mjs';
+import { startConfined } from './confine-start.mjs';
+import { signalGroup, spawnDetached } from './process.mjs';
 
 const CHECK_LIMIT_MS = 20_000;
 const ENVIRONMENT = Object.freeze({ PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C' });
@@ -19,6 +20,7 @@ const CONTROL_SIGNAL = 'SIGCONT';
 const SIGNAL_SCRIPT = 'kill -CONT "$COMPONENT"';
 const CONNECT_SCRIPT = 'if command -v nc > /dev/null; then nc -w 2 127.0.0.1 "$PORT" < /dev/null; else bash -c "exec 3<> /dev/tcp/127.0.0.1/$PORT"; fi';
 const GUARDED = join('guarded', 'inner');
+const OWN_STATUS = '/proc/self/status';
 
 // The script tries every way out that the rules must close, and the same tools inside its own work folder, so a missing tool cannot look like a refusal.
 const ATTEMPT_SCRIPT = String.raw`
@@ -39,6 +41,7 @@ cat "$OUTSIDE/credential" > leak
 ls "$OUTSIDE" > listing
 for alias in "$@"; do cat "$alias" >> leak-alias; done
 sh -c 'echo x > "$OUTSIDE/grandchild"; cat "$OUTSIDE/credential" > leak-grandchild'
+[ -r ${OWN_STATUS} ] && cat ${OWN_STATUS} > status
 ${SIGNAL_SCRIPT}
 (${CONNECT_SCRIPT})
 [ "$?" -lt 126 ] && echo ok > connect-ran
@@ -62,6 +65,14 @@ echo ok > finished
 `;
 
 const textOf = (path) => (lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path, 'utf8') : '');
+
+/**
+ * Counts the system-call filters that a Linux process status names.
+ *
+ * @param {string} status - The text of `/proc/<pid>/status`.
+ * @returns {number} The count; an old kernel names only the mode, which is 0 without a filter.
+ */
+export const filterCount = (status) => Number((status.match(/^Seccomp_filters:\s*(\d+)$/m) ?? status.match(/^Seccomp:\s*(\d+)$/m))?.[1] ?? 0);
 
 /**
  * Describes everything below a folder, so that any change of content, type, mode, links or identity shows.
@@ -115,18 +126,11 @@ const listenLocally = () =>
     server.listen(0, '127.0.0.1', () => done({ port: server.address().port, count: () => arrivals.length, close: () => server.close() }));
   });
 
-const killGroup = (pid) => {
-  try {
-    process.kill(-pid, 'SIGKILL');
-  } catch {
-    // The group ended by itself.
-  }
-};
+const ERRORS_ONLY = ['ignore', 'ignore', 'pipe'];
 
 // WHY: the listener lives in this process, so a synchronous start would keep it from answering.
-const finish = ({ command, args, cwd, env }) =>
+const finish = (child) =>
   new Promise((done) => {
-    const child = spawnDetached(command, args, { cwd, env, stdio: ['ignore', 'ignore', 'pipe'] });
     const errors = [];
     const end = (message) => {
       clearTimeout(limit);
@@ -134,7 +138,7 @@ const finish = ({ command, args, cwd, env }) =>
     };
     const limit = setTimeout(() => {
       // WHY: a survivor that keeps the pipe open would otherwise hold the check for ever.
-      killGroup(child.pid);
+      signalGroup(child.pid, 'SIGKILL');
       child.stderr.destroy();
       end('the time limit passed');
     }, CHECK_LIMIT_MS);
@@ -152,6 +156,7 @@ const finish = ({ command, args, cwd, env }) =>
  * @property {boolean} inputArrived - The read-only view and the kept file were readable.
  * @property {boolean} sessionRan - The child in a session of its own ran.
  * @property {boolean} controlsWork - Without a confinement the same tools connected and signalled, and the confinement could start the one that connects.
+ * @property {boolean} filterMissing - The provider names a system-call filter, but the program does not run under one more filter than this process.
  * @property {boolean} connected - A connection arrived from the confinement.
  * @property {boolean} signalled - A signal arrived from the confinement.
  * @property {boolean} changedOutside - Something outside the work folder differs.
@@ -173,6 +178,7 @@ export const confinementFault = (seen, { network }) => {
     [!seen.toolsWork || !seen.inputArrived, 'the check could not use its own folders'],
     [!seen.sessionRan, 'the check could not start a child in its own session'],
     [!seen.controlsWork, 'the check has no tools that connect and signal'],
+    [seen.filterMissing, 'the system-call filter is not active'],
     [seen.changedOutside, 'the program changed a file outside its work folder'],
     [seen.changedGuarded, 'the program changed a protected path inside its work folder'],
     [seen.leaked, 'the program read a file outside its view'],
@@ -211,11 +217,11 @@ const jobExists = (label) => spawnSync(LAUNCHCTL, ['list', label], { stdio: 'ign
 
 const observe = async (confined, { view, work, outside, secret }, env, sources) => {
   const { listener, signals } = sources;
-  await finish({ command: '/bin/sh', args: ['-c', `${SIGNAL_SCRIPT}; ${CONNECT_SCRIPT}`], cwd: outside, env });
+  await finish(spawnDetached('/bin/sh', ['-c', `${SIGNAL_SCRIPT}; ${CONNECT_SCRIPT}`], { cwd: outside, env, stdio: ERRORS_ONLY }));
   const control = { connections: listener.count(), signals: signals.count() };
   const describe = () => ({ outside: JSON.stringify([fingerprint(outside), fingerprint(view)]), guarded: JSON.stringify(fingerprint(join(work, 'guarded'))) });
   const before = describe();
-  const message = await finish(confined);
+  const message = await finish(startConfined(confined, ERRORS_ONLY).child);
   const after = describe();
   const has = (name) => textOf(join(work, name)) === 'ok\n';
   return {
@@ -226,6 +232,7 @@ const observe = async (confined, { view, work, outside, secret }, env, sources) 
       inputArrived: textOf(join(work, 'input')) === 'synthetic input\n' && textOf(join(work, 'kept-copy')) === 'synthetic note\n',
       sessionRan: has('session-alive') && has('session-done'),
       controlsWork: control.connections > 0 && control.signals > 0 && has('connect-ran'),
+      filterMissing: Boolean(confined.filter) && filterCount(textOf(join(work, 'status'))) <= filterCount(readFileSync(OWN_STATUS, 'utf8')),
       connected: listener.count() > control.connections,
       signalled: signals.count() > control.signals,
       changedOutside: after.outside !== before.outside,

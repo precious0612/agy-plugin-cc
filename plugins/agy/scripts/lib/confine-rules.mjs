@@ -69,22 +69,26 @@ export const agyRules = ({ program, view, work, stateFolder, backend }) => ({
 });
 
 /**
- * Builds the rules for a command of the confined executor: its own copy, the declared toolchain and nothing else.
+ * Builds the rules for a command of the confined executor: its own copy, a scratch folder, the declared toolchain and nothing else.
  *
  * @param {object} task - The resolved paths of the command.
  * @param {string} task.copy - The copy of the project that the command may change.
+ * @param {string} task.scratch - The folder that stands in for the home folder and the temporary folder.
  * @param {string[]} task.toolchain - The folders of the declared tools.
  * @param {string} task.stateFolder - The folder of the control records.
  * @returns {ConfinementRules} The rules.
  */
-export const executorRules = ({ copy, toolchain, stateFolder }) => ({
+export const executorRules = ({ copy, scratch, toolchain, stateFolder }) => ({
   read: [...toolchain],
-  write: [copy],
+  write: [copy, scratch],
   keep: [],
   deny: [{ path: stateFolder, kind: 'folder' }],
   network: false,
   services: [],
 });
+
+// WHY: every home folder also appears below this path, and resolving such a path keeps it. The system judges by the first name, so a rule with the second one would protect nothing.
+const SECOND_NAMES = '/System/Volumes';
 
 const isPlainPath = (path) => typeof path === 'string' && posix.isAbsolute(path) && !path.includes('\0') && posix.normalize(path) === path && (path === '/' || !path.endsWith('/'));
 
@@ -99,7 +103,9 @@ const isPlainPath = (path) => typeof path === 'string' && posix.isAbsolute(path)
 export const rulesProblem = ({ read, write, keep, deny }, reserved, guardable) => {
   const guarded = [...keep, ...deny];
   const grants = [...read, ...write];
-  if (![...grants, ...guarded.map(({ path }) => path), ...reserved].every(isPlainPath)) return 'a path is not absolute and normalized';
+  const named = [...grants, ...guarded.map(({ path }) => path), ...reserved];
+  if (!named.every(isPlainPath)) return 'a path is not absolute and normalized';
+  if (named.some((path) => isWithin(path, SECOND_NAMES))) return 'a path uses the second name that macOS gives to its data volume';
   if (grants.some((grant) => ['/', ...reserved].some((folder) => isWithin(folder, grant)))) return 'a grant contains the home folder, the data root or the whole file system';
   if (grants.some((grant) => deny.some(({ path }) => isWithin(grant, path)))) return 'a grant lies inside a denied folder';
   if (read.some((path) => write.some((folder) => isWithin(path, folder)))) return 'a read-only grant lies inside a writable folder';

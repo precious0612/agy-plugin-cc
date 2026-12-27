@@ -7,6 +7,7 @@ import process from 'node:process';
 import { bubblewrapArgs } from './confine-bubblewrap.mjs';
 import { isWithin, rulesProblem } from './confine-rules.mjs';
 import { seatbeltArgs } from './confine-seatbelt.mjs';
+import { seccompFilter } from './confine-seccomp.mjs';
 
 /** The code of every refusal for want of a confinement. */
 export const CONFINEMENT_UNAVAILABLE = 'confinement_unavailable';
@@ -43,18 +44,14 @@ export const refusal = (reason) => ({ ok: false, code: CONFINEMENT_UNAVAILABLE, 
 export const LIMITS = Object.freeze({
   /** The start environment and the arguments of other programs of the same user are readable. */
   PROCESS_ENVIRONMENTS: 'process_environments_readable',
-  /** Sockets between a virtual machine and its host stay reachable without a network. */
-  VM_SOCKETS: 'vm_sockets_reachable',
-  /** The key ring that the kernel keeps for the login session stays reachable. */
-  KERNEL_KEYRING: 'kernel_keyring_reachable',
 });
 
 // WHY: the tools are fixed system paths, because a search along PATH could find a program that confines nothing.
 const MECHANISMS = Object.freeze({
   // WHY: a missing path has no stored name yet, so a file with another letter case could take its place.
-  darwin: { provider: 'sandbox-exec', tools: ['/usr/bin/sandbox-exec'], argsOf: seatbeltArgs, guardable: ['file', 'folder'], limits: [LIMITS.PROCESS_ENVIRONMENTS] },
+  darwin: { provider: 'sandbox-exec', tools: ['/usr/bin/sandbox-exec'], argsOf: seatbeltArgs, filterFor: () => null, guardable: ['file', 'folder'], limits: [LIMITS.PROCESS_ENVIRONMENTS] },
   // WHY: Linux drops the protection of a single file as soon as an editor outside saves the file by replacing it.
-  linux: { provider: 'bubblewrap', tools: ['/usr/bin/bwrap', '/usr/local/bin/bwrap'], argsOf: bubblewrapArgs, guardable: ['folder'], limits: [LIMITS.VM_SOCKETS, LIMITS.KERNEL_KEYRING] },
+  linux: { provider: 'bubblewrap', tools: ['/usr/bin/bwrap', '/usr/local/bin/bwrap'], argsOf: bubblewrapArgs, filterFor: seccompFilter, needsFilter: true, guardable: ['folder'], limits: [] },
 });
 
 /**
@@ -90,10 +87,10 @@ export const guardedPath = (path) => {
  * @param {import('./confine-rules.mjs').ConfinementRules} rules - The rules, with stored paths.
  * @param {ConfinedProgram} program - The program; its working folder lies in a grant.
  * @param {string[]} reserved - The folders that no grant may contain: the home folder and the data root.
- * @param {{platform?: string, exists?: (path: string) => boolean}} [host] - The host; this machine by default.
- * @returns {({ok: true, provider: string, limits: string[]} & ConfinedProgram) | ConfinementRefusal} The command line, with the same working folder and environment, or the refusal.
+ * @param {{platform?: string, arch?: string, exists?: (path: string) => boolean}} [host] - The host; this machine by default.
+ * @returns {({ok: true, provider: string, limits: string[], filter: Buffer | null} & ConfinedProgram) | ConfinementRefusal} The command line for `startConfined`, with the same working folder and environment, or the refusal.
  */
-export const confine = (rules, program, reserved, { platform = process.platform, exists = existsSync } = {}) => {
+export const confine = (rules, program, reserved, { platform = process.platform, arch = process.arch, exists = existsSync } = {}) => {
   const mechanism = MECHANISMS[platform];
   if (!mechanism) return refusal(`no confinement is known for the platform ${platform}`);
   const problem = rulesProblem(rules, reserved, mechanism.guardable);
@@ -103,5 +100,7 @@ export const confine = (rules, program, reserved, { platform = process.platform,
   if (!program.env) return refusal('the program names no environment');
   const command = mechanism.tools.find(exists);
   if (!command) return refusal(`${mechanism.provider} is not installed`);
-  return { ok: true, provider: mechanism.provider, limits: mechanism.limits, command, args: mechanism.argsOf(rules, program), cwd: program.cwd, env: program.env };
+  const filter = mechanism.filterFor(arch);
+  if (mechanism.needsFilter && !filter) return refusal(`no system-call filter is known for the processor ${arch}`);
+  return { ok: true, provider: mechanism.provider, limits: mechanism.limits, command, args: mechanism.argsOf(rules, program), cwd: program.cwd, env: program.env, filter };
 };
