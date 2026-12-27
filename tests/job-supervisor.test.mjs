@@ -2,7 +2,7 @@
 /** @file Checks what is refused before the right to start is given, what a supervisor does with that right, what it keeps, and how it names an end. */
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -26,6 +26,7 @@ const claimed = async (place, job = {}, port = {}) => {
 const use = (place, grant, port = {}) => supervise(grant, {
   situation: situationOf(place), isolate: async () => OPEN, env: place.env, boundsFor: () => bounds('task', 'task-read-only', { platform: process.platform, shorter: FAST }), ...port,
 });
+const countsOf = (place) => { const { probes, lists, runs, texts } = seenBy(place); return [probes, lists, runs, texts]; };
 const objectsOf = (place) => Object.fromEntries(place.journal.look().view.objects.map(({ path, state }) => [path, state]));
 
 test('what this version cannot do, and what does not fit any more, is refused before the right to start is given', async (t) => {
@@ -67,10 +68,21 @@ test('a completed run leaves its whole answer as a sealed object, and its folder
   assert.deepEqual(objectsOf(place), { 'run-1': report.writers === 'stopped' ? 'sealed' : 'created', 'answer-1.json': 'sealed' });
 });
 
-test('a run that never happened leaves no answer and no open object', async (t) => {
+test('a run that never happened leaves an answer that says so, with the reason, and no open object', async (t) => {
   const place = installed(t, { extra: { FAKE_AGY_VERSION: 'none' } });
   assert.deepEqual(await use(place, await claimed(place)), { isUsed: true, outcome: 'refused', code: 'version_unknown' });
-  assert.deepEqual(objectsOf(place), { 'run-1': 'sealed' });
+  assert.deepEqual(objectsOf(place), { 'run-1': 'sealed', 'answer-1.json': 'sealed' });
+  const unproven = installed(t);
+  const refusal = { ok: false, code: 'confinement_unavailable', reason: 'the program can signal the component', remedy: 'r' };
+  assert.equal((await use(unproven, await claimed(unproven), { isolate: async () => refusal })).code, 'confinement_unavailable');
+  assert.deepEqual(unproven.answer(), { version: 1, end: { outcome: 'refused', code: refusal.code }, given: null, report: { state: 'refused', code: refusal.code, reason: refusal.reason, remedy: 'r' } });
+});
+
+test('a lack of space refuses the start and never costs an answer that the model already gave', async (t) => {
+  const place = installed(t);
+  const taken = addObject(place.state, place.journal, { area: 'work', path: 'earlier', class: 'run', shape: 'tree', bytes: 200 * 1024 * 1024, entries: 1 }, { now: Date.now });
+  assert.equal(taken.ok, true);
+  assert.deepEqual([(await use(place, await claimed(place))).code, countsOf(place)], ['quota_exceeded', [0, 0, 0, []]]);
 });
 
 test('a grant that cannot be used leaves no record, and one that was used is used up', async (t) => {
@@ -103,13 +115,16 @@ test('whatever goes wrong around a run is noted as its end', async (t) => {
   const taken = (path, area, shape) => (place) => addObject(place.state, place.journal, { area, path, class: 'run', shape, bytes: 1, entries: 1 }, { now: Date.now });
   const cases = [
     [taken('run-1', 'work', 'tree'), 'refused', 'record_conflict', 0],
-    [taken('answer-1.json', 'state', 'file'), 'failed', 'answer_not_kept', 1],
+    [taken('answer-1.json', 'state', 'file'), 'refused', 'record_conflict', 0],
   ];
   for (const [prepare, outcome, code, runs] of cases) {
     const place = installed(t);
     assert.equal(prepare(place).ok, true);
     assert.deepEqual([await use(place, await claimed(place)), seenBy(place).runs], [{ isUsed: true, outcome, code }, runs]);
   }
+  const closed = installed(t);
+  const isolate = async () => { chmodSync(join(closed.folderOf('state'), 'answer-1.json'), 0o400); return OPEN; };
+  if (process.getuid() !== 0) assert.deepEqual([await use(closed, await claimed(closed), { isolate }), seenBy(closed).runs], [{ isUsed: true, outcome: 'failed', code: 'answer_not_kept' }, 1]);
   const place = installed(t);
   const grant = await claimed(place);
   await assert.rejects(use(place, grant, { isolate: async () => { throw new Error('broken'); } }), /broken/);
@@ -134,7 +149,7 @@ test('a cancel or damaged records during a run end it', async (t) => {
 
 test('an end is named by what decided it, and a stop after the result does not take the result back', () => {
   const fine = { exit: { code: 0, signal: null }, resultStatus: 'success', finishedReason: null, agyError: null, denials: [], structuredOutput: null };
-  const ran = (fields = {}) => ({ state: 'ran', stop: null, facts: fine, ...fields });
+  const ran = (fields = {}) => ({ state: 'ran', stop: null, foreign: null, facts: fine, ...fields });
   const stopped = (trigger, phase = 'after_prompt') => ran({ stop: { trigger, phase } });
   const rows = [
     [{ state: 'cancelled', code: 'cancelled' }, 'cancelled', 'cancelled'], [{ state: 'lost', code: 'records_lost' }, 'refused', 'records_lost'], [{ state: 'refused', code: 'binary_changed' }, 'refused', 'binary_changed'],

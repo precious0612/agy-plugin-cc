@@ -2,7 +2,8 @@
 /** @file Checks which places of a project the user's own rules of agy close, and what the folder of agy for one conversation holds before a run. */
 
 import assert from 'node:assert/strict';
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -94,6 +95,23 @@ test('what decides about the rights is written anew before each run, and a conve
   assert.deepEqual(openHome(stateAt(base), 'one', { ...AGENT, name: 'agy-plugin-2' }).home, home);
   assert.deepEqual([readFileSync(hooks, 'utf8'), lstatSync(link).isSymbolicLink(), readFileSync(conversation, 'utf8')], ['{}\n', true, 'kept']);
   assert.deepEqual(readdirSync(join(home.folder, 'config', 'agents')).sort(), ['agy-plugin-1.md', 'agy-plugin-2.md']);
+});
+
+test('whatever agy left in the place of a file of the plugin is replaced, and nothing that it leads to is touched', (t) => {
+  const base = makeTempDir(t);
+  signInAt(base);
+  const outside = join(base, 'outside.txt');
+  writeFileSync(outside, 'of the user');
+  const { home } = openHome(stateAt(base), 'one', AGENT);
+  const [hooks, connectors, next, settings] = ['config/hooks.json', 'config/mcp_config.json', 'config/agents/agy-plugin-2.md', 'antigravity-cli/settings.json'].map((name) => join(home.folder, name));
+  for (const path of [hooks, connectors, settings]) rmSync(path);
+  symlinkSync(outside, hooks);
+  assert.equal(spawnSync('mkfifo', [connectors]).status, 0);
+  linkSync(outside, next);
+  mkdirSync(join(settings, 'folder'), { recursive: true });
+  assert.equal(openHome(stateAt(base), 'one', { name: 'agy-plugin-2', text: 'new' }).ok, true);
+  assert.deepEqual([hooks, connectors, next, settings].map((path) => [lstatSync(path).isFile(), lstatSync(path).nlink, readFileSync(path, 'utf8')]), [[true, 1, '{}\n'], [true, 1, '{"mcpServers":{}}\n'], [true, 1, 'new'], [true, 1, '{}\n']]);
+  assert.equal(readFileSync(outside, 'utf8'), 'of the user');
 });
 
 test('without a sign-in no folder is made, and one that others can enter is refused', (t) => {

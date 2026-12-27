@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { linkSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openKeyBlock, redact } from '../plugins/agy/scripts/lib/redact.mjs';
@@ -46,6 +46,20 @@ test('only the masked copy stays, for its owner alone; without a log, or with a 
   writeFileSync(join(run, 'agy.log'), `settings: /Users/fixture-user/.gemini\naccount ${ADDRESS} signed in\n`);
   assert.equal(mask(run, '/Users/fixture-user'), 'settings: ~/.gemini\naccount [REDACTED:email_address] signed in\n');
   if (process.platform !== 'win32') assert.equal(statSync(join(run, 'agy-log.txt')).mode & 0o777, 0o600);
+});
+
+test('a log of any size is masked at once, and one beyond the limit keeps its beginning alone', (t) => {
+  const dir = makeTempDir(t);
+  const raw = join(dir, 'agy.log');
+  writeFileSync(raw, `I1213 account ${ADDRESS}\n`);
+  // The rest takes no space on the disk, which costs agy nothing and would keep a reader busy for a very long time.
+  truncateSync(raw, 2 ** 42);
+  const fd = openSync(raw, 'r+');
+  writeSync(fd, `\n${BLOCK}${TOKEN}\n`, 2 ** 42 - 5000);
+  closeSync(fd);
+  const begun = Date.now();
+  assert.equal(mask(dir), `I1213 account [REDACTED:email_address]\n[${2 ** 42 - 13 - 1 - ADDRESS.length - 1} bytes of the raw log are not kept]\n`);
+  assert.ok(Date.now() - begun < 5000);
 });
 
 const filler = (bytes) => {

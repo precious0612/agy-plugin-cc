@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Lays out the folders in which agy keeps its own data: one with the sign-in of this plugin, and one for each conversation. They belong to agy, so the release of a task does not touch them. */
 
-import { lstatSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { onDisk, privateFolder } from './private-folder.mjs';
 import { refuse } from './refusal.mjs';
@@ -79,7 +79,11 @@ export const openHome = (state, key, agent) => onDisk(() => {
   const [work, setup] = [within(WORK.map((name) => `${OWN}/${name}`)), within(SETUP)];
   within(['config/agents']);
   const files = { ...FIXED, [`config/agents/${agent.name}.md`]: agent.text };
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(folder, name), content, { mode: 0o600 });
+  for (const [name, content] of Object.entries(files)) {
+    // SAFETY: agy could write here before its last run got its text, so whatever lies in the place goes first, a link to another file included.
+    rmSync(join(folder, name), { recursive: true, force: true });
+    writeFileSync(join(folder, name), content, { mode: 0o600, flag: 'wx' });
+  }
   linkTo(signIn, join(folder, OWN, TOKEN));
   return { ok: true, home: { folder, signIn, work, setup } };
 });

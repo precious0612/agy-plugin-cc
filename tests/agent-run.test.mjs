@@ -104,13 +104,29 @@ const STEP = (name, parameters, state = 'ACTIVE') => `emit({ event: 'step_update
 
 test('a run is killed at its first step with another tool or outside of its folder, and nobody asks it to end first', async (t) => {
   const stubborn = "process.on('SIGINT', () => {}); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); first(); process.stdin.resume();";
-  const foreign = [['search_web', "{ query: 'x' }"], ['invoke_subagent', '{}'], ['run_command', "{ CommandLine: 'x' }"], ['read_url_content', '{}'], ['read_file', "{ Path: '/etc/hosts' }"], ['read_file', "{ Path: '../settings/run.json' }"], [null, '{}']];
+  const foreign = [['search_web', "{ query: 'x' }"], ['invoke_subagent', '{}'], ['run_command', "{ CommandLine: 'x' }"], ['read_url_content', '{}'], ['read_file', "{ Path: '/etc/hosts' }"], ['read_file', "{ Path: '../settings/run.json' }"], ['read_file', "{ Path: '~/.ssh/config' }"], [null, '{}']];
   for (const [name, parameters] of foreign) {
     const { report } = await runHere(placeOf(t, { script: answering(`${stubborn} ${STEP(name, parameters)}`) }));
     assert.deepEqual([stopOf(report).slice(0, 2), signalsOf(report), report.facts.exit.signal, endOf(report)], [['foreign_step', name ?? 'unknown'], ['SIGKILL group'], 'SIGKILL', { outcome: 'stopped', code: 'foreign_step' }], String(name));
   }
   const inside = `first(); process.stdin.resume(); ${STEP('read_file', "{ Path: process.cwd() + '/list.txt' }")} ${STEP('read_file', "{ Path: 'list.txt' }", 'DONE')} emit({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }); process.exit(0);`;
   assert.equal((await runHere(placeOf(t, { script: answering(inside) }))).report.stop, null);
+});
+
+test('a foreign step decides the end, also when agy shows it after its result or right before it ends', async (t) => {
+  const result = "emit({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } });";
+  for (const rest of [`${result} ${STEP('run_command', '{}', 'DONE')} setInterval(() => {}, 1000);`, `${result} ${STEP('run_command', '{}', 'DONE')} process.exit(0);`, `${STEP('run_command', '{}', 'DONE')} ${result} process.exit(0);`]) {
+    const { report } = await runHere(placeOf(t, { script: answering(`first(); process.stdin.resume(); ${rest}`) }));
+    assert.deepEqual([report.foreign, endOf(report)], ['run_command', { outcome: 'stopped', code: 'foreign_step' }]);
+  }
+});
+
+test('agy cannot confirm a text before it got one', async (t) => {
+  const early = "emit({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } });";
+  const refused = await runHere(placeOf(t, { script: answering(`${early} emit({ event: 'init', init: { cwd: '/', agent: 'x', permission_mode: 'x' } }); process.stdin.resume();`) }));
+  assert.deepEqual([refused.told, refused.report.facts.promptSent], [['spawned 1.6.4'], false]);
+  const silent = await runHere(placeOf(t, { script: answering(`${early} first(); process.stdin.resume(); setTimeout(() => process.exit(3), 300);`) }));
+  assert.deepEqual([silent.told, silent.report.facts.promptSent], [['spawned 1.6.4'], true]);
 });
 
 test('a cancel or lost records before the text end the run without it, and nothing is tried again', async (t) => {

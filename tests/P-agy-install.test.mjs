@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { agyEnv, proxiesWithPassword } from '../plugins/agy/scripts/lib/agy-env.mjs';
+import { agyEnv, proxiesOutOfReach, proxiesWithPassword } from '../plugins/agy/scripts/lib/agy-env.mjs';
 import { resolve } from '../plugins/agy/scripts/lib/agy-install.mjs';
 import { installFakeAgy, makeTempDir } from './helpers.mjs';
 
@@ -43,6 +43,13 @@ test('agy gets a few named values, fixed ones of the plugin, and nothing else of
   const shell = { ...taken, PATH: '/tools/bin', LANG: 'de_DE', TMPDIR: '/tmp', AGYCC_DELEGATED: '0', AGY_CLI_DISABLE_AUTO_UPDATE: 'false', KEEP: 'no', NODE_OPTIONS: '--inspect', USERNAME: undefined };
   assert.deepEqual(agyEnv(shell, '/run/tmp'), { ...taken, ...fixed });
   assert.deepEqual(agyEnv({}, '/run/tmp'), fixed);
+});
+
+test('a proxy that the confinement of macOS does not open is named: another host on another port than 443', () => {
+  const near = ['http://localhost:6152', 'socks5h://127.0.0.1:1080', 'http://[::1]:3128', '127.0.0.1:8080', 'http://proxy.example:443', 'https://proxy.example', ''];
+  const far = ['http://proxy.example:8080', 'proxy.example:3128', 'http://proxy.example', 'https://proxy.example:8443', 'http://127.0.0.2:1', 'http://localhost.example:1', '://'];
+  for (const value of near) assert.deepEqual(proxiesOutOfReach({ HTTPS_PROXY: value }), [], value);
+  for (const value of far) assert.deepEqual(proxiesOutOfReach({ all_proxy: value, NO_PROXY: value, no_proxy: value }), ['all_proxy'], value);
 });
 
 test('a proxy whose address holds a name or a password never reaches agy, and it is named', () => {

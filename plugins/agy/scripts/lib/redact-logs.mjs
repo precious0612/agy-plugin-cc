@@ -10,6 +10,8 @@ import { createExclusive } from './state.mjs';
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = 64 * 1024;
 const SCAN_BYTES = 64 * 1024;
+// WHY: the mask of the tail needs a look at the whole log before it, and agy can give its log any size without using the disk.
+const MOST_SCANNED = 32 * 1024 * 1024;
 const LINE_FEED = 0x0a;
 // WHY: a key BEGIN or END line holds only these characters, so a split after any other character never cuts one.
 const MARKER_CHARACTER = /[-A-Z0-9 ]/;
@@ -113,7 +115,8 @@ const endingWithLineFeed = (text) => (text === '' || text.endsWith('\n') ? text 
  *
  * The mask recognizes a token or an address only at its full length, so a cut through a line
  * would leave the head or the rest of a value unmasked. A log above HEAD_BYTES plus TAIL_BYTES
- * therefore keeps only the complete lines of its first and its last 64 KiB. The head and the
+ * therefore keeps only the complete lines of its first and its last 64 KiB, and one above
+ * MOST_SCANNED only those of its first. The head and the
  * tail are masked as separate texts, so a key block that is open at the head end ends there and
  * cannot take the note and the tail.
  *
@@ -136,6 +139,7 @@ const maskedCopyOf = (path, homePrefix) => {
     const size = stat.size;
     if (size <= HEAD_BYTES + TAIL_BYTES) return redact(readAt(fd, 0, size).toString('utf8'), homePrefix).text;
     const head = headOf(fd);
+    if (size > MOST_SCANNED) return `${redact(head.toString('utf8'), homePrefix).text}[${size - head.length} bytes of the raw log are not kept]\n`;
     const tail = tailOf(fd, size);
     const note = `[${size - head.length - tail.bytes.length} bytes of the raw log are not kept]\n`;
     return `${endingWithLineFeed(redact(head.toString('utf8'), homePrefix).text)}${note}${maskedTail(fd, tail, homePrefix)}`;

@@ -29,6 +29,22 @@ export const proxiesWithPassword = (env) =>
   // WHY: an address can come without its scheme, and then a parser takes the user name for one. Nothing but a user name or a password brings this sign into a proxy address.
   PROXIES.filter((name) => env[name]?.includes('@'));
 
+const THIS_MACHINE = Object.freeze(['localhost', '127.0.0.1', '[::1]']);
+
+const isInReach = (value) => {
+  const address = URL.parse(value.includes('://') ? value : `http://${value}`);
+  if (address === null) return false;
+  return THIS_MACHINE.includes(address.hostname) || address.port === '443' || (address.port === '' && address.protocol === 'https:');
+};
+
+/**
+ * Finds the proxy variables whose address the confinement of macOS does not open: it opens port 443 of any host and every port of this machine.
+ *
+ * @param {Record<string, string | undefined>} env - The surrounding environment.
+ * @returns {string[]} The names of the variables.
+ */
+export const proxiesOutOfReach = (env) => PROXIES.filter((name) => !name.toUpperCase().startsWith('NO_') && env[name] && !isInReach(env[name]));
+
 /**
  * Builds the environment of agy.
  *

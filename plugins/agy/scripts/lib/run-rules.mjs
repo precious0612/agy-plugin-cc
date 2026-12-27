@@ -136,5 +136,6 @@ export const isForeign = ({ kind, stepType, toolName, parameters }, { version, f
   if (kind !== 'step' || stepType !== 'tool') return false;
   if (!tools.includes(toolName)) return true;
   const path = toolPath(version, toolName, parameters);
-  return path !== null && !isWithin(posix.resolve(files, path.replace(/^file:\/\//, '')), files);
+  // A path that begins with a tilde leads to the home folder for many tools.
+  return path !== null && (path.startsWith('~') || !isWithin(posix.resolve(files, path.replace(/^file:\/\//, '')), files));
 };

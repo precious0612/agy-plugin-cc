@@ -247,6 +247,7 @@ const runTracker = ({ platform, limits, version, emit, agyPid, whenFirst, whenRe
     firstStepAtMs: null,
     promptSentAtMs: null,
     signInPrompt: false,
+    isLetOut: false,
     promptSent: false,
     exited: false,
     stopSent: false,
@@ -309,7 +310,8 @@ const runTracker = ({ platform, limits, version, emit, agyPid, whenFirst, whenRe
     if (event.kind === 'result') state.resultAtMs = at;
     if (event.kind !== 'step' || event.index === null) return;
     state.firstStepAtMs ??= at;
-    if (event.stepType === 'user_input' && state.userInputAtMs === null) {
+    // A step that confirms a text before there was one confirms nothing.
+    if (event.stepType === 'user_input' && state.userInputAtMs === null && state.isLetOut) {
       state.userInputAtMs = at;
       whenReceived();
     }
@@ -502,11 +504,16 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
   // WHY: agy exits with EPIPE noise when it closes stdin early; the exit and the result carry the real outcome.
   child.stdin.on('error', () => {});
   const holding = (reason) => {
-    if (reason !== null) tracker.state.stopSent = true;
+    tracker.state[reason === null ? 'isLetOut' : 'stopSent'] = true;
     return { isOver: false, reason };
   };
-  // A run that is being stopped or has ended needs neither the text nor one more signal.
-  const decided = (first) => (tracker.state.stopSent ? { isOver: true } : holding(heldBack(first) ?? (isUnchanged() ? null : 'binary_changed')));
+  const decided = (first) => {
+    // A run that is being stopped needs neither the text nor one more signal.
+    if (tracker.state.stopSent) return { isOver: true };
+    const reason = heldBack(first);
+    if (reason !== null) return holding(reason);
+    return holding(isUnchanged() ? null : 'binary_changed');
+  };
   const isNoted = whenSpawned({ pid: child.pid, version });
   const decision = isNoted === true ? Promise.race([firstMessage.then(decided), exited.then(() => ({ isOver: true }))]) : Promise.resolve(holding('not_recorded'));
   const prompt = handOver(child, text, decision);

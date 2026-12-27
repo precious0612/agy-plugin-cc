@@ -59,10 +59,11 @@ export const layOut = (folder) => {
 /**
  * What became of a run. `refused` and `cancelled` say that agy never got the text.
  *
- * After a run, `writers` tells whether every program of it is known to have ended, and `processes`
- * names the ones that were met.
+ * After a run, `foreign` names the first tool with which it went beyond its rights, or is null;
+ * `writers` tells whether every program of it is known to have ended, and `processes` names the
+ * ones that were met.
  *
- * @typedef {{state: 'refused' | 'cancelled' | 'lost', code: string} | {state: 'ran', version: string, facts: object, stop: object | null, writers: 'stopped' | 'unproven', processes: object[], startup: object, billing: object}} RunReport
+ * @typedef {{state: 'refused' | 'cancelled' | 'lost', code: string} | {state: 'ran', version: string, facts: object, stop: object | null, foreign: string | null, writers: 'stopped' | 'unproven', processes: object[], startup: object, billing: object}} RunReport
  */
 
 const writersAfter = ({ groupAliveAtEnd, survivors, finalCensus }) => (groupAliveAtEnd === false && survivors.length === 0 && finalCensus.isRead ? 'stopped' : 'unproven');
@@ -240,6 +241,7 @@ export const runAgent = async ({ program, text, folders, home, agent, tools, lim
     version: facts.agyVersion,
     facts: { ...facts, logFacts: log === null ? null : toLogFacts(log, facts.agyVersion) },
     stop,
+    foreign: heard.foreign,
     writers: writersAfter(facts.drain),
     processes: heard.processes,
     startup: startupFacts(facts.agyVersion, [...linesOf(heard.notices, 'stderr'), ...linesOf(log, 'log')]),

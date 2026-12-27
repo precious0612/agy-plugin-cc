@@ -81,7 +81,8 @@ export const fakeAgyEnv = ({ fixture, version, record, extra = {} } = {}) => ({
   ...extra,
 });
 
-const quoted = (text) => `'${text.replaceAll("'", String.raw`'\''`)}'`;
+const QUOTE_INSIDE = String.raw`'\''`;
+const quoted = (text) => `'${text.replaceAll("'", QUOTE_INSIDE)}'`;
 
 /**
  * Writes an executable `agy` that runs a Node.js script in its place.

@@ -55,7 +55,9 @@ const STOP_CODES = Object.freeze({ startup: 'startup_timeout', root_vanished: 'r
  */
 export const endOf = (report) => {
   if (report.state !== 'ran') return { outcome: report.state === 'cancelled' ? 'cancelled' : 'refused', code: report.code };
-  const { stop, facts } = report;
+  const { stop, facts, foreign } = report;
+  // WHY: such a step can be read after agy gave its result or ended, when no stop is noted for it any more.
+  if (foreign !== null) return { outcome: 'stopped', code: 'foreign_step' };
   if (stop && stop.phase !== 'after_result') return stop.trigger === 'cancel' ? { outcome: 'cancelled', code: 'cancelled' } : { outcome: 'stopped', code: STOP_CODES[stop.trigger] ?? stop.trigger };
   if (facts.pluginStop) return { outcome: facts.pluginStop.reason === 'cancelled' ? 'cancelled' : 'refused', code: facts.pluginStop.reason };
   // How a stopped agy exits is the work of the stop and says nothing about its result.
@@ -154,20 +156,22 @@ export const supervise = async ({ form, text, program, memory }, { situation, is
     const changed = presentProblem(form, { instance, binding: state.instance, workspaces, remembered: remembered.limits });
     if (changed) return ended('refused', changed.code);
 
+    // WHY: room for the answer is taken first. A shortage then refuses the start, instead of losing what the model has already said.
+    const answer = addObject(state, journal, { ...ANSWER, path: `answer-${attempt}.json` }, { now });
+    if (!answer.ok) return ended('refused', answer.code);
     const folder = addObject(state, journal, { ...roomFor(form), path: `run-${attempt}` }, { now });
-    if (!folder.ok) return ended('refused', folder.code);
-    const ready = await prepareRun({ form, program }, folder.path, { state, isolate, env });
+    const ready = folder.ok ? await prepareRun({ form, program }, folder.path, { state, isolate, env }) : folder;
     const report = ready.ok ? await runAgent({ ...ready.order, text, limits: boundsFor(form) }, {
       isolation: ready.isolation,
       env,
       ask,
       whenSpawned: ({ pid, version }) => note('spawned', { pid, version }).ok,
       whenReceived: () => note('received', { bytes: form.input.text.bytes, digest: form.input.text.sha256 }),
-    }) : { state: 'refused', code: ready.code };
+    }) : { state: 'refused', code: ready.code, reason: ready.reason, remedy: ready.remedy };
     const end = endOf(report);
-    const kept = keepAnswer(state, journal, { attempt, report, given: ready.given, end, now });
     // WHY: a folder in which something may still write has no final content, so it stays open.
-    if (report.state !== 'ran' || report.writers === 'stopped') sealObject(state, journal, folder.object, { now });
+    if (folder.ok && (report.state !== 'ran' || report.writers === 'stopped')) sealObject(state, journal, folder.object, { now });
+    const kept = keepAnswer(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, now);
     return kept.ok ? ended(end.outcome, end.code) : ended('failed', 'answer_not_kept');
   } catch (error) {
     ended('failed', 'supervisor_error');
@@ -175,14 +179,11 @@ export const supervise = async ({ form, text, program, memory }, { situation, is
   }
 };
 
-const keepAnswer = (state, journal, { attempt, report, given, end, now }) => {
-  if (report.state !== 'ran') return { ok: true };
-  const answer = addObject(state, journal, { ...ANSWER, path: `answer-${attempt}.json` }, { now });
-  if (!answer.ok) return answer;
+const keepAnswer = (state, journal, { object, path }, content, now) => {
   try {
-    writeFileSync(answer.path, `${JSON.stringify({ version: 1, end, given, report })}\n`);
+    writeFileSync(path, `${JSON.stringify(content)}\n`);
   } catch (error) {
     return ofDisk(error);
   }
-  return sealObject(state, journal, answer.object, { now });
+  return sealObject(state, journal, object, { now });
 };
