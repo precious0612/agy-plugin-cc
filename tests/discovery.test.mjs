@@ -217,7 +217,10 @@ test('of several projects the request names one, by a name and never by a path',
   const folders = ['one', 'two', 'other/two', 'three'].map((name) => join(base, 'projects', name));
   for (const folder of folders) mkdirSync(folder, { recursive: true });
   signInAt(join(base, 'data'));
-  const codeOf = async (count, fields) => (await checker(port)(start({ args: ['--instance', fileOf(base, { workspaces: folders.slice(0, count) })] }), fields)).refusal?.code ?? null;
+  const codeOf = async (count, fields) => {
+    const { wouldStart, refusal } = await checker(port)(start({ args: ['--instance', fileOf(base, { workspaces: folders.slice(0, count) })] }), fields);
+    return wouldStart ? null : refusal.code;
+  };
   const reading = { rights: { read: ['./'] } };
   assert.deepEqual([await codeOf(1, reading), await codeOf(2, {}), await codeOf(2, reading)], [null, null, 'invalid_request'], 'only a task with files has to name one');
   assert.deepEqual([await codeOf(2, { ...reading, workspace: 'two' }), await codeOf(1, { ...reading, workspace: 'two' }), await codeOf(3, { ...reading, workspace: 'two' })], [null, 'right_not_granted', 'invalid_request']);

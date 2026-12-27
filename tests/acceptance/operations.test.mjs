@@ -2,7 +2,7 @@
 /** @file Checks what any caller gets from its tasks: a start, a handle, one clear state, the whole answer, a cancel, a retry and a resumed conversation, and nothing of anybody else. */
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { joined, run } from '../../plugins/agy/examples/client.mjs';
@@ -61,10 +61,20 @@ test(nameOf('S1-06'), async (t) => {
   await waitFor(() => runsOf(place).length === 1);
   const cancelled = await place.call('cancel', { task });
   assert.deepEqual([cancelled.cancel, cancelled.state, cancelled.code], ['requested', 'cancelling', 'cancel_requested'], 'asked for, and not yet stopped');
-  assert.equal((await place.call('cancel', { task })).cancel, 'was_requested_before');
+  const again = await place.call('cancel', { task });
+  assert.deepEqual([again.ok, again.cancel], [true, 'was_requested_before']);
   const done = await place.call('wait', { task, seconds: 60 });
   assert.deepEqual([done.state, done.isOver, done.code], ['cancelled', true, 'cancelled']);
   assert.deepEqual([(await place.call('cancel', { task })).cancel, (await place.call('status', { task })).state], ['came_after_the_end', 'cancelled']);
+  // A cancel that could not be written down is not claimed as one.
+  const closed = served(t);
+  const { task: open } = await closed.open({ spawn: async () => ({ pid: 1 }) })('start', { request: asked() }, { say: closed.say });
+  const tasks = join(closed.data, 'state', 'tasks');
+  const journal = join(tasks, readdirSync(tasks)[0], 'journal');
+  chmodSync(journal, 0o500);
+  const refused = await closed.call('cancel', { task: open });
+  chmodSync(journal, 0o700);
+  assert.deepEqual([refused.ok, refused.cancel, (await closed.call('cancel', { task: open })).cancel], [false, undefined, 'requested']);
 });
 
 test(nameOf('S1-07'), async (t) => {
@@ -293,6 +303,8 @@ test('a conversation stays with its project, whatever a resumed request names or
   // Its rules hold although the request does not name the project.
   ofUser(place, { permissions: { deny: ['read_file(notes.txt)'] } });
   for (const fields of [{}, { workspace: 'project' }]) assert.match(await refusalOf(fields), /^resume_outdated: A rule of yours/);
+  ofUser(place, 'no settings');
+  assert.match(await refusalOf({}), /^limit_unknown: /);
   place.declare({ workspaces: [other] });
   assert.match(await refusalOf({}, callerAt(place).call), /^resume_unavailable: .*project/);
   assert.equal(runsOf(place).length, 1);
@@ -305,9 +317,12 @@ test('an attempt for which agy never started changes nothing about its conversat
   // One whose supervisor did not start, and one that was announced, found no sign-in and was given up.
   assert.equal((await place.open({ spawn: async () => ({ error: 'EAGAIN' }) })('start', goOn(2))).code, 'start_failed');
   const signedOut = async (text) => { rmSync(place.token); return place.say(text); };
-  assert.equal((await place.call('start', goOn(3), { say: signedOut })).code, 'sign_in_needed');
+  const refused = await place.call('start', goOn(3), { say: signedOut });
+  assert.deepEqual([refused.code, refused.thisCall], ['sign_in_needed', { recorded: true, taskRan: false, textReached: 'no' }]);
   signInAt(place.data);
   await place.call('cancel', { task: { id: 'mine', attempt: 3 } });
+  const announced = place.said.length;
+  assert.deepEqual([(await place.call('start', goOn(3))).code, place.said.length], ['cancelled', announced], 'nobody is told of a start that was given up before');
   for (const resume of [2, 3]) assert.equal((await place.submit({ task: { id: 'mine', attempt: 4 }, resume, text: 'x' })).code, 'resume_unavailable', 'it has no conversation of its own');
   const { task } = await place.call('start', goOn(4));
   assert.equal((await place.call('wait', { task, seconds: 60 })).state, 'completed');
@@ -327,12 +342,17 @@ const RECOVERING = answering(`const mark = process.argv[1] + '.tried';
 
 test(nameOf('S4-06'), async (t) => {
   const place = served(t, { script: RECOVERING });
-  const first = await place.through({ task: { id: 'mine' } });
-  assert.deepEqual([first.state, first.code], ['failed', 'network_error']);
+  const client = place.connected();
+  const { report: first, answer } = await run(client, asked({ task: { id: 'mine' } }));
+  assert.deepEqual([first.state, first.code, answer, client.notices.length], ['failed', 'network_error', null, 1]);
+  client.close();
+  await client.end;
   const second = await place.through(TWICE);
-  assert.deepEqual([second.state, second.task.attempt, place.said.length], ['completed', 2, 2]);
+  assert.deepEqual([second.state, second.task.attempt, place.said.length], ['completed', 2, 1]);
+  assert.equal((await place.call('cancel', { task: second.task })).cancel, 'came_after_the_end');
+  const repeated = await place.submit({ task: { id: 'mine' } });
+  assert.deepEqual([repeated.isNew, repeated.code, place.said.length], [false, 'network_error', 1], 'the first request again gives the first attempt, which stays as it was');
   assert.equal(readFileSync(join(place.base, 'script.mjs.tried'), 'utf8'), 'Say hello.\nSay hello.\n');
-  assert.equal((await place.call('status', { task: { id: 'mine', attempt: 1 } })).code, 'network_error', 'the first attempt stays as it was');
 });
 
 test(nameOf('S4-08'), async (t) => {
@@ -584,8 +604,11 @@ test('the newest tasks are listed first, and nobody hides or shows a task of ano
   const folder = join(place.data, 'state', 'tasks');
   const isOf = (key, id) => readFileSync(join(folder, key, 'journal', '000001.json'), 'utf8').includes(`"id":"${id}"`);
   writeFileSync(join(folder, readdirSync(folder).find((key) => isOf(key, 't20')), 'journal', '000001.json'), 'x');
-  const { ids, ...rest } = await listed(callerAt(place).call);
+  const { call } = callerAt(place);
+  const { ids, ...rest } = await listed(call);
   assert.deepEqual([ids.toSorted(), rest], [Array.from({ length: 20 }, (_, index) => `t${index}`).sort(), { ok: true, hasMore: false, unreadable: 1 }]);
+  const damaged = { task: { id: 't20', attempt: 2 } };
+  assert.deepEqual([(await call('status', damaged)).code, (await call('start', { request: asked(damaged) })).code], ['state_integrity_unproven', 'state_integrity_unproven']);
   place.declare();
   assert.deepEqual(await listed(callerAt(place).call), { ids: ['b', 'a'], ok: true, hasMore: false, unreadable: 1 });
 });

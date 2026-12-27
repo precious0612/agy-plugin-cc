@@ -90,7 +90,7 @@ export const openTasks = (situation, port = {}) => {
     const parsed = parseTaskId(id);
     if (!parsed.ok) return parsed;
     const open = opened();
-    if (!open.ok) return open.code === 'state_unavailable' && binding.ok ? unknownTask() : open;
+    if (!open.ok) return open.code === 'state_unavailable' ? unknownTask() : open;
     const { state } = open;
     const journal = journalOf(state, taskKey({ instance: state.instance, caller: binding.instance.caller, id }));
     const look = journal.look();
@@ -237,7 +237,7 @@ export const openTasks = (situation, port = {}) => {
   // WHY: the folder of a task does not tell whose it is. So the search passes over the tasks of other callers without a word about them, and only counts records that nobody can read.
   const listed = () => {
     const open = opened();
-    if (!open.ok) return open.code === 'state_unavailable' && binding.ok ? { ok: true, tasks: [], hasMore: false, unreadable: 0 } : open;
+    if (!open.ok) return open.code === 'state_unavailable' ? { ok: true, tasks: [], hasMore: false, unreadable: 0 } : open;
     const { state } = open;
     const newest = taskKeysIn(state).map((key) => ({ key, at: changedAt(state, key) })).sort((one, other) => other.at - one.at);
     const own = [];

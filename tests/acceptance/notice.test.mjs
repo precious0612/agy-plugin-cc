@@ -87,6 +87,8 @@ test(nameOf('S3-10'), () => {
   assert.deepEqual(lines, ['agy reads a copy of workspace-a: no changes, web or commands; no secrets or ignored files.', 'Goes to its model service. Task task-1.1, default model, 30 min. Starts now.']);
   assert.deepEqual([facts.recipients, facts.excluded.length], [[{ service: 'the model service of agy', receives: ['the task text', 'the context', 'the approved files that the agent reads'] }], 4]);
   assert.deepEqual(noticeFor(plain, around('zh')).lines, ['agy 将读取 workspace-a 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。', '内容会发给它的模型服务。任务 task-1.1，默认模型，最长 30 分钟。即将开始。']);
+  const opening = noticeFor(sealedOf({ rights: { domains: ['docs.example.com'] } }), around('en')).facts;
+  assert.deepEqual([opening.network.addresses, opening.recipients.map(({ service }) => service)], [['docs.example.com'], ['the model service of agy', 'the named web addresses']]);
   const review = sealedOf({ template: 'review', text: '', rights: { read: ['./'] } });
   assert.deepEqual(noticeFor(review, around('en')).lines, ['agy reads a copy of workspace-a and what changed: no edits, web or commands; no secrets.', 'Goes to its model service. Task task-1.1 (review), default model, 30 min. Starts now.']);
   assert.deepEqual(noticeFor(review, around('zh')).lines, ['agy 将读取 workspace-a 的副本与改动内容：只读，不联网查资料，不执行命令；不含密钥。', '内容会发给它的模型服务。任务 task-1.1（review），默认模型，最长 30 分钟。即将开始。']);

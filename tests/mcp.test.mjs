@@ -129,11 +129,11 @@ test('a message to a client that is gone did not go out', async () => {
   const sent = Promise.withResolvers();
   const client = connected(async (name, input, { say }) => {
     client.output.destroy();
-    sent.resolve(await say('notice'));
+    sent.resolve(await Promise.all([say('notice'), say('the same notice again')]));
     return { ok: true };
   });
   client.say(plain(1, 'tools/call', { name: 'one', _meta: { ...META, progressToken: 1 } }));
-  assert.equal(await sent.promise, false);
+  assert.deepEqual(await sent.promise, [false, false]);
   await client.end;
 });
 
@@ -146,6 +146,12 @@ test('the end of the input stops all calls, and a message that was not finished 
   client.say(asking(1, 'tools/call', { name: 'one' }));
   client.input.write(JSON.stringify(asking(2, 'tools/call', { name: 'two' })));
   assert.deepEqual([await client.finish(), seen, client.reports], [[], ['one'], []]);
+});
+
+test('a client that says nothing about itself gets nothing before its handshake', async () => {
+  const client = connected();
+  client.say(plain(1, 'tools/list'), opening(2), plain(3, 'tools/list'));
+  assert.deepEqual((await client.finish()).map(({ id, error }) => [id, error?.code]), [[1, -32602], [2, undefined], [3, undefined]]);
 });
 
 test('only so many calls run at the same time, and one more is refused without a start', async () => {
@@ -175,10 +181,17 @@ test('messages may arrive in any pieces, and what is no text or no JSON does not
   const bytes = Buffer.from(`${JSON.stringify(asking('é😀', 'tools/call', { name: 'one', arguments: { text: 'ü\r\n' } }))}\r\n`);
   for (const byte of bytes) client.input.write(Buffer.from([byte]));
   client.input.write(Buffer.concat([Buffer.from([0xff, 0xfe, 0x0a]), Buffer.from('\n  \n{"half":\n\ufeff{}\n')]));
+  // A text with a damaged letter is refused as a whole and never changed in silence.
+  client.input.write(Buffer.from(`${JSON.stringify(asking('damaged', 'tools/call', { name: 'one', arguments: { text: 'ü' } }))}\n`, 'latin1'));
+  // Longer than the space that is there at first, so the earlier pieces must survive that it grows.
+  const long = Array.from({ length: 40_000 }, (_, index) => index).join(' ');
+  const large = Buffer.from(`${JSON.stringify(asking('large', 'tools/call', { name: 'one', arguments: { text: long } }))}\n`);
+  for (let from = 0; from < large.length; from += 50_000) client.input.write(large.subarray(from, from + 50_000));
   client.say(asking('last', 'tools/list'));
   const answers = await client.finish();
-  assert.deepEqual(answers.map(({ id, error }) => [id, error?.code]).filter(([id]) => id === undefined), [[undefined, -32700], [undefined, -32700], [undefined, -32700]]);
+  assert.deepEqual(answers.map(({ id, error }) => [id, error?.code]).filter(([id]) => id === undefined), Array(4).fill([undefined, -32700]));
   assert.deepEqual(answers.find(({ id }) => id === 'é😀').result.structuredContent.input, { text: 'ü\r\n' });
+  assert.ok(answers.find(({ id }) => id === 'large').result.structuredContent.input.text === long);
   assert.ok(answers.some(({ id }) => id === 'last'));
 });
 

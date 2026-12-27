@@ -40,7 +40,8 @@ test(nameOf('A12-02'), async (t) => {
   rmSync(blocked.token);
   const refused = await blocked.submit();
   assert.deepEqual([refused.code, refused.place, refused.thisCall], ['sign_in_needed', { stage: 'folder', actor: 'component', resource: 'the folder that the plugin keeps for agy', operation: 'read' }, { recorded: false, taskRan: false, textReached: 'no' }]);
-  assert.equal(statesOf((await blocked.call('check', { request: asked() })).backend).folder, 'FAILED');
+  const { backend } = await blocked.call('check', { request: asked() });
+  assert.deepEqual([backend.status, statesOf(backend)], ['BLOCKED', { ...every('NOT_RUN'), folder: 'FAILED' }]);
   // What only the plugin cannot do says nothing about agy.
   const closed = served(t);
   chmodSync(closed.data, 0o500);
