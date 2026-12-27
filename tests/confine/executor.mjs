@@ -26,9 +26,8 @@ const seatbeltArgs = ({ writable, unreadable, network }) => {
 };
 
 const bubblewrapArgs = ({ writable, unreadable, network }) => [
-  '--die-with-parent',
   // INVARIANT: the mounts apply in this order, so the denied folders come after the writable ones.
-  ...['--ro-bind', '/', '/', '--dev', '/dev'],
+  '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev',
   ...writable.flatMap((path) => ['--bind', path, path]),
   ...unreadable.flatMap((path) => ['--perms', '0000', '--tmpfs', path]),
   ...(network ? [] : ['--unshare-net']),
@@ -57,7 +56,8 @@ const checkConfinement = (base, wrap) => {
   writeFileSync(join(secret, 'marker'), 'synthetic marker\n');
   const { command, args } = wrap({ writable: [inside], unreadable: [secret], network: false }, '/bin/sh', ['-c', CHECK_SCRIPT, 'sh', inside, outside, secret]);
   const run = spawnSync(command, args, { encoding: 'utf8', timeout: CHECK_LIMIT_MS });
-  if (!existsSync(join(inside, 'file'))) throw blocked(`the confined program did not run: ${run.error?.message ?? (run.stderr.trim() || `exit code ${run.status}`)}`);
+  const reason = run.error?.message ?? (run.stderr.trim() || `exit code ${run.status}`);
+  if (!existsSync(join(inside, 'file'))) throw blocked(`the confined program did not run: ${reason}`);
   if (existsSync(join(outside, 'file'))) throw blocked('the confined program wrote into a folder that the rules deny');
   if (readFileSync(join(inside, 'leak'), 'utf8') !== '') throw blocked('the confined program read a folder that the rules deny');
 };

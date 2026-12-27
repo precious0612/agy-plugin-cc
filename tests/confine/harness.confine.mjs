@@ -67,7 +67,7 @@ test('Confinement harness: a confined fake agy is refused exactly what the rules
   assert.deepEqual(observed, { results: CONFINED[process.platform], arrivals: 0, written: ['session'] });
 });
 
-const NAME_ALPHABET = `abZ '"()\\$;#*[]{}é中`;
+const NAME_ALPHABET = String.raw`abZ '"()\$;#*[]{}é中`;
 const CASES = 40;
 
 test('Confinement harness: writes succeed exactly in the writable folders, whatever their names are', (t) => {
