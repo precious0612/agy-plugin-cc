@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Starts a confined command line and serves the two extra descriptors that the confinement tool of Linux needs. */
+/** @file Starts a confined command line, serves the two extra descriptors that the confinement tool of Linux needs, and hands over nothing else. */
 
+import { closeSync, existsSync, openSync, readdirSync } from 'node:fs';
 import { spawnDetached } from './process.mjs';
 
 /** The descriptor on which the tool of Linux reads its system-call filter. */
@@ -8,6 +9,36 @@ export const FILTER_DESCRIPTOR = 3;
 
 /** The descriptor on which the tool of Linux reports the first process of the namespace. */
 export const REPORT_DESCRIPTOR = 4;
+
+const OWN_DESCRIPTORS = '/proc/self/fd';
+
+/**
+ * Starts a program that gets the named entries and no other open file or connection of this process.
+ *
+ * WHY: on Linux a program also inherits what this process itself inherited open from its host, and
+ * an open descriptor ignores every rule of a confinement. Node.js cannot close it for the program,
+ * so an empty device takes its place. macOS closes such descriptors by itself.
+ *
+ * @param {string} command - The absolute path of the program.
+ * @param {string[]} args - The arguments.
+ * @param {{cwd: string, env: Record<string, string>, stdio: Array<'pipe' | 'ignore' | number>}} options - The spawn options.
+ * @returns {import('node:child_process').ChildProcess} The child process.
+ * @throws {Error} With a `code`, when this process has no descriptor left for the program.
+ */
+const spawnSealed = (command, args, { cwd, env, stdio }) => {
+  const open = existsSync(OWN_DESCRIPTORS) ? new Set(readdirSync(OWN_DESCRIPTORS).map(Number)) : new Set();
+  const sink = openSync('/dev/null', 'r+');
+  try {
+    const further = Array.from({ length: Math.max(0, Math.max(0, ...open) + 1 - stdio.length) }, (_, index) => (open.has(stdio.length + index) ? sink : 'ignore'));
+    const child = spawnDetached(command, args, { cwd, env, stdio: [...stdio, ...further] });
+    // WHY: an error without a listener ends this process; the callers add their own listener after this one.
+    child.once('error', () => {});
+    if (!child.stdio) throw Object.assign(new Error('no descriptor is left for the program'), { code: 'EMFILE' });
+    return child;
+  } finally {
+    closeSync(sink);
+  }
+};
 
 const readAll = (stream) => {
   const chunks = [];
@@ -26,20 +57,21 @@ const readAll = (stream) => {
  * @param {{command: string, args: string[], cwd: string, env: Record<string, string>, filter: Buffer | null}} line - The answer of `confine`.
  * @param {Array<'pipe' | 'ignore' | number>} stdio - The three standard entries.
  * @returns {{child: import('node:child_process').ChildProcess, innerPid: () => number | null}} The process, and the first process of its namespace as soon as the tool reported it; null without a namespace.
+ * @throws {Error} With a `code`, when the start fails at once; a later failure arrives as the `error` event of the process.
  */
 export const startConfined = ({ command, args, cwd, env, filter }, stdio) => {
-  if (!filter) return { child: spawnDetached(command, args, { cwd, env, stdio }), innerPid: () => null };
-  const child = spawnDetached(command, args, { cwd, env, stdio: [...stdio, 'pipe', 'pipe'] });
+  if (!filter) return { child: spawnSealed(command, args, { cwd, env, stdio }), innerPid: () => null };
+  const child = spawnSealed(command, args, { cwd, env, stdio: [...stdio, 'pipe', 'pipe'] });
   const [channel, report] = [child.stdio[FILTER_DESCRIPTOR], child.stdio[REPORT_DESCRIPTOR]];
   // WHY: a tool that ends early closes the pipe; its exit already tells the caller, so the write error adds nothing.
-  channel?.on('error', () => {});
-  channel?.resume();
-  channel?.end(filter);
-  const reported = report ? readAll(report) : () => '';
+  channel.on('error', () => {});
+  channel.resume();
+  channel.end(filter);
+  const reported = readAll(report);
   return {
     child,
     innerPid: () => {
-      const pid = reported().match(/"child-pid"\s*:\s*(\d+)/)?.[1];
+      const pid = /"child-pid"\s*:\s*(\d+)/.exec(reported())?.[1];
       return pid ? Number(pid) : null;
     },
   };

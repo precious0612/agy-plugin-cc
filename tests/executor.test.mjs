@@ -2,7 +2,8 @@
 /** @file Checks when the command executor starts a command, how it stops one and what it reports, with a stand-in for the confinement. */
 
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -72,6 +73,12 @@ test('Executor: a start that fails also uses up the release', async (t) => {
   assert.equal((await executor.run(release)).code, 'not_released');
 });
 
+test('Executor: a command of the wrong form is refused with a report, not with an exception', async (t) => {
+  const { run } = prepare(t);
+  const forms = [{ command: 'sh' }, { command: '' }, { command: undefined }, { command: 7 }, { command: '/bin/\0sh' }, { args: undefined }, { args: '-c' }, { args: ['a', 7] }, { args: ['with a \0 byte'] }, { copy: undefined }, { scratch: 7 }];
+  for (const form of forms) assert.equal((await run('', form)).code, 'command_unusable', JSON.stringify(form));
+});
+
 test('Executor: a cancel before or during the self-check starts nothing', async (t) => {
   const before = prepare(t);
   assert.equal((await before.run('echo x > ran', {}, { signal: AbortSignal.abort() })).code, 'cancelled');
@@ -104,7 +111,6 @@ test('Executor: a command with a folder outside the work folder, such as the sou
     for (const path of wrong) assert.deepEqual(await run('echo x > ran', { [folder]: path }), { started: false, code: 'command_unusable', reason: 'a folder of the command is missing or lies outside the work folder' }, `${folder} ${path}`);
   }
   for (const more of [{ timeoutMs: 0 }, { timeoutMs: 2 ** 31 }, { timeoutMs: 1.5 }, { timeoutMs: Number.NaN }, { maxOutputBytes: 0 }, { maxOutputBytes: 16 * 1024 * 1024 + 1 }]) assert.equal((await run('echo x > ran', more)).code, 'command_unusable', JSON.stringify(more));
-  assert.equal((await run('', { command: 'sh' })).code, 'command_unusable');
   assert.deepEqual([copy, at('source')].map((folder) => existsSync(join(folder, 'ran'))), [false, false]);
 });
 
@@ -194,6 +200,13 @@ test('Executor: output up to the bound is complete, and one byte more is reporte
   }
 });
 
+test('Executor: long output arrives unchanged, also in small pieces', async (t) => {
+  const { run } = prepare(t);
+  const line = 'const text = Array.from({ length: 30000 }, (_, index) => String(index)).join(" "); for (let at = 0; at < text.length; at += 997) require("node:fs").writeSync(1, text.slice(at, at + 997));';
+  const { stdout } = await run('', { command: process.execPath, args: ['-e', line], maxOutputBytes: 1_000_000 });
+  assert.deepEqual([stdout.cut, stdout.text === Array.from({ length: 30_000 }, (_, index) => String(index)).join(' ')], [false, true]);
+});
+
 test('Executor: a child that is left behind ends with the command', async (t) => {
   const { run, copy } = prepare(t);
   const report = await run('sleep 30 & echo $! > pids; echo done');
@@ -205,16 +218,42 @@ test('Executor: a child that is left behind ends with the command', async (t) =>
 test('Executor: a child in its own session that keeps the output open cannot hold the report back, and nobody claims that it stopped', async (t) => {
   const { run, copy } = prepare(t);
   const startedAt = Date.now();
-  const report = await run(`perl -e 'use POSIX; exit if fork; setsid(); open(F, ">", "pids"); print F $$; close F; sleep 30'; while [ ! -s pids ]; do sleep 0.05; done; echo done`);
-  for (const pid of pidsIn(join(copy, 'pids')).filter(alive)) process.kill(pid, 'SIGKILL');
+  const line = 'const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: ["ignore", "inherit", "ignore"] }); require("node:fs").writeFileSync("pids", String(child.pid)); child.unref(); console.log("done");';
+  const report = await run('', { command: process.execPath, args: ['-e', line] });
+  const [daemon] = pidsIn(join(copy, 'pids'));
+  const survived = alive(daemon);
+  if (survived) process.kill(daemon, 'SIGKILL');
   assert.ok(Date.now() - startedAt < 15_000);
-  assert.deepEqual([report.ended, report.stdout, report.writers], ['exit', { text: 'done\n', cut: true }, 'unproven']);
+  assert.deepEqual([survived, report.ended, report.stdout, report.writers], [true, 'exit', { text: 'done\n', cut: true }, 'unproven']);
+});
+
+test('Executor: only a namespace whose first process is gone proves that every writer has stopped', async (t) => {
+  // WHY: this stand-in speaks to the executor as the tool of Linux does: it takes the filter from one descriptor and reports the first process on the next.
+  const reporting = (report) => ({
+    ...STAND_IN,
+    provider: (rules, { command, args, ...rest }) => ({
+      ...STAND_IN.provider(rules, rest), filter: Buffer.from('filter'), command: '/bin/sh', args: ['-c', 'test "$(cat <&3)" = filter || exit 9; printf %s "$0" >&4; exec "$@" 3<&- 4>&-', report, command, ...args],
+    }),
+  });
+  const gone = spawnSync('/bin/sh', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim();
+  const cases = [
+    [`{ "child-pid": ${gone}, "net-namespace": 1 }\n{ "exit-code": 0 }\n`, 'stopped'],
+    [`{ "child-pid": ${process.pid} }\n`, 'unproven'],
+    ['{ "exit-code": 0 }\n', 'unproven'],
+    ['', 'unproven'],
+  ];
+  const writers = await Promise.all(cases.map(async ([report]) => {
+    const answer = await prepare(t, reporting(report)).run('echo ran');
+    assert.deepEqual([answer.exitCode, answer.stdout.text], [0, 'ran\n'], report);
+    return answer.writers;
+  }));
+  assert.deepEqual(writers, cases.map(([, expected]) => expected));
 });
 
 const toolFolder = (t) => {
   const root = makeTempDir(t);
   const at = (...parts) => join(root, ...parts);
-  for (const path of [at('home', '.ssh', 'keys'), at('home', '.config', 'gh'), at('home', '.unknown'), at('home', 'Library', 'Tools'), at('home', '.local', 'share', 'node', 'bin'), at('home', '.nvm'), at('home', 'tools', 'bin'), at('data', 'work', 'tools'), at('opt', 'tools', 'bin')]) mkdirSync(path, { recursive: true });
+  for (const path of [at('home', '.ssh', 'keys'), at('home', '.config', 'gh'), at('home', '.unknown'), at('home', 'Library', 'Tools'), at('home', '.local', 'share', 'node', 'bin'), at('home', '.local', 'bin'), at('home', '.local', 'state', 'app'), at('home', '.nvm'), at('home', 'tools', 'bin'), at('data', 'work', 'tools'), at('opt', 'tools', 'bin')]) mkdirSync(path, { recursive: true });
   const problemOf = (toolchain, searchPath = [], most) => toolchainProblem({ toolchain, searchPath, home: at('home'), dataRoot: at('data') }, most);
   return { at, problemOf };
 };
@@ -223,7 +262,7 @@ test('Executor toolchain: a tool folder beside or inside the home folder is acce
   const { at, problemOf } = toolFolder(t);
   assert.equal(await problemOf([]), null);
   assert.equal(await problemOf([at('opt', 'tools'), at('home', 'tools')], [at('opt', 'tools', 'bin'), at('home', 'tools')]), null);
-  assert.equal(await problemOf([at('home', '.local', 'share', 'node'), at('home', '.nvm')]), null, 'the folders of tool installers are open');
+  assert.equal(await problemOf([at('home', '.local', 'share', 'node'), at('home', '.local', 'bin'), at('home', '.nvm')]), null, 'the folders of tool installers are open');
 });
 
 test('Executor toolchain: a folder that opens the home folder, the data root or a private place is refused', async (t) => {
@@ -233,7 +272,7 @@ test('Executor toolchain: a folder that opens the home folder, the data root or 
   const cases = [
     [at('home'), /contains the home folder/], ['/', /contains the home folder/], [at(), /contains the home folder/],
     [at('data'), /overlaps the data root/], [at('data', 'work', 'tools'), /overlaps the data root/],
-    ...[['.ssh'], ['.ssh', 'keys'], ['.config'], ['.config', 'gh'], ['.unknown'], ['Library'], ['Library', 'Tools']].map((parts) => [at('home', ...parts), /lies in a private folder/]),
+    ...[['.ssh'], ['.ssh', 'keys'], ['.config'], ['.config', 'gh'], ['.unknown'], ['Library'], ['Library', 'Tools'], ['.local'], ['.local', 'share'], ['.local', 'state'], ['.local', 'state', 'app']].map((parts) => [at('home', ...parts), /lies in a private folder/]),
     ...[at('link'), at('file'), at('absent'), `${at('opt', 'tools')}/`, 'opt/tools'].map((path) => [path, /does not exist or is not named by its stored path/]),
   ];
   for (const [folder, reason] of cases) {
@@ -247,7 +286,7 @@ test('Executor toolchain: a folder that opens the home folder, the data root or 
 test('Executor toolchain: a file that looks like a secret refuses the folder, at any depth and also as a link', async (t) => {
   const { at, problemOf } = toolFolder(t);
   const deep = at('opt', 'tools', 'lib', 'a');
-  const secrets = ['.netrc', '.git-credentials', '.pypirc', '.env', 'credentials', '.credentials.json', 'credentials.json', 'credentials.toml', 'id_rsa', 'id_ed25519', 'login.keychain-db', 'login.keyring'];
+  const secrets = ['.netrc', '.git-credentials', '.pypirc', '.env', 'credentials', '.credentials.json', 'credentials.json', 'credentials.toml', 'auth.json', 'id_rsa', 'id_ed25519', 'login.keychain-db', 'login.keyring'];
   for (const name of secrets) {
     const folder = join(deep, name.replaceAll('.', '_'));
     mkdirSync(folder, { recursive: true });
@@ -264,8 +303,18 @@ test('Executor toolchain: a file that looks like a secret refuses the folder, at
   for (const name of ['id_rsa.pub', 'env', '.env.example', 'credentials.md', 'README.md']) writeFileSync(join(usual, name), '');
   writeFileSync(join(usual, '.npmrc'), 'fund=false\n');
   assert.equal(await problemOf([usual]), null, 'similar names, a folder and harmless settings are no secret');
-  writeFileSync(join(usual, '.npmrc'), '//registry.example/:_authToken=synthetic\n');
-  assert.match(await problemOf([usual]), /looks like a secret/);
+  for (const [name, setting] of [['.npmrc', '_authToken'], ['.npmrc', '_password'], [join('etc', 'npmrc'), '_authToken']]) {
+    const tools = at('opt', `npm-${name.replaceAll('/', '-')}-${setting}`);
+    mkdirSync(join(tools, 'etc'), { recursive: true });
+    writeFileSync(join(tools, name), `//registry.example/:${setting}=synthetic\n`);
+    assert.match((await problemOf([tools])) ?? 'accepted', /looks like a secret/, `${name} ${setting}`);
+  }
+});
+
+test('Executor toolchain: a pipe with the name of a settings file does not hold the search up', { timeout: 10_000 }, async (t) => {
+  const { at, problemOf } = toolFolder(t);
+  assert.equal(spawnSync('mkfifo', [at('opt', 'tools', '.npmrc')]).status, 0);
+  assert.equal(await problemOf([at('opt', 'tools')]), null);
 });
 
 test('Executor toolchain: a folder that cannot be looked through completely is refused', async (t) => {
@@ -282,9 +331,12 @@ test('Executor toolchain: a folder that cannot be looked through completely is r
   if (process.getuid() !== 0) assert.match(problem, /cannot be looked through/);
 });
 
-test('Executor: a refused tool folder starts nothing', async (t) => {
+test('Executor: every command looks at the tool folders again, and a refused folder starts nothing', async (t) => {
   const { at, run, copy } = prepare(t);
+  assert.equal((await run('true')).exitCode, 0);
   writeFileSync(at('tools', '.netrc'), 'synthetic');
   assert.deepEqual(await run('echo x > ran'), { started: false, code: 'toolchain_refused', reason: 'a tool folder holds a file that looks like a secret' });
   assert.equal(existsSync(join(copy, 'ran')), false);
+  rmSync(at('tools', '.netrc'));
+  assert.equal((await run('true')).exitCode, 0, 'a refusal does not stick');
 });

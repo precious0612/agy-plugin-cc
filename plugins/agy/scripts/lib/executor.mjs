@@ -80,8 +80,11 @@ const isOwnFolder = (path, workFolder) => {
 
 const inRange = (value, most) => Number.isInteger(value) && value >= 1 && value <= most;
 
-const commandProblem = ({ command, copy, scratch, checkFolder, timeoutMs, maxOutputBytes }, { workFolder }) => {
-  if (!command.startsWith('/')) return 'the program is not named by an absolute path';
+const isText = (value) => typeof value === 'string' && !value.includes('\0');
+
+const commandProblem = ({ command, args, copy, scratch, checkFolder, timeoutMs, maxOutputBytes }, { workFolder }) => {
+  if (!isText(command) || !command.startsWith('/')) return 'the program is not named by an absolute path';
+  if (!Array.isArray(args) || !args.every(isText)) return 'the arguments are not a list of texts';
   // WHY: a copy outside the work folder could be the source of the user, which no command may change.
   if (![copy, scratch, checkFolder].every((path) => isOwnFolder(path, workFolder))) return 'a folder of the command is missing or lies outside the work folder';
   if (!inRange(timeoutMs, LONGEST_TIMEOUT_MS) || !inRange(maxOutputBytes, MOST_OUTPUT_BYTES)) return 'the time limit or the output limit is out of range';
@@ -100,20 +103,31 @@ const commandProblem = ({ command, copy, scratch, checkFolder, timeoutMs, maxOut
  */
 export const endOf = (cause, { exited, signal }) => (cause && (!exited || signal === 'SIGKILL') ? cause : 'exit');
 
+const FIRST_SPACE = 64 * 1024;
+
 const collect = (stream, most) => {
-  const kept = { chunks: [], bytes: 0, cut: false, ended: false };
+  const kept = { space: Buffer.alloc(Math.min(most, FIRST_SPACE)), bytes: 0, cut: false, ended: false };
   stream.on('data', (chunk) => {
     const part = chunk.subarray(0, most - kept.bytes);
     if (part.length < chunk.length) kept.cut = true;
-    // WHY: a small part of a large chunk would keep the whole chunk in memory.
-    if (part.length > 0) kept.chunks.push(Buffer.from(part));
+    // PERF: one space that doubles up to the limit; a list of chunks would grow without bound when a program writes single bytes.
+    if (kept.bytes + part.length > kept.space.length) kept.space = Buffer.concat([kept.space], Math.min(most, Math.max(kept.space.length * 2, kept.bytes + part.length)));
+    part.copy(kept.space, kept.bytes);
     kept.bytes += part.length;
   });
   stream.once('end', () => {
     kept.ended = true;
   });
   stream.on('error', () => {});
-  return () => ({ text: Buffer.concat(kept.chunks).toString('utf8'), cut: kept.cut || !kept.ended });
+  return () => ({ text: kept.space.toString('utf8', 0, kept.bytes), cut: kept.cut || !kept.ended });
+};
+
+const startOrFail = (line) => {
+  try {
+    return startConfined(line, ['ignore', 'pipe', 'pipe']);
+  } catch (error) {
+    return { error: error.code ?? 'unknown' };
+  }
 };
 
 const until = async (holds, limitMs) => {
@@ -132,15 +146,17 @@ const until = async (holds, limitMs) => {
 const watch = (child, { timeoutMs, signal }) =>
   new Promise((done) => {
     const startedAt = performance.now();
-    const state = { cause: null, end: null, timers: [] };
+    const state = { cause: null, end: null, timers: [], settled: false };
     const finish = () => {
+      state.settled = true;
       for (const timer of state.timers) clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
       for (const stream of child.stdio) stream?.destroy();
       child.unref();
       done({ cause: state.cause, exited: false, exitCode: null, signal: null, durationMs: performance.now() - startedAt, error: null, ...state.end });
     };
-    const later = (action, ms) => state.timers.push(setTimeout(action, ms));
+    // WHY: a process that ends long after its report must not keep this process waiting.
+    const later = (action, ms) => state.settled || state.timers.push(setTimeout(action, ms));
     const stop = (cause) => {
       if (state.end) return;
       state.cause ??= cause;
@@ -160,7 +176,7 @@ const watch = (child, { timeoutMs, signal }) =>
     });
     child.once('close', () => state.end && finish());
     later(() => stop('timeout'), timeoutMs);
-    signal?.addEventListener('abort', cancel, { once: true });
+    signal?.addEventListener('abort', cancel);
   });
 
 /**
@@ -177,7 +193,6 @@ const watch = (child, { timeoutMs, signal }) =>
 export const createExecutor = (config, isolation = NATIVE) => {
   const { home, dataRoot, stateFolder, toolchain, searchPath } = config;
   const released = new WeakMap();
-  const examined = { answer: null };
   const provide = (rules, program) => isolation.provider(rules, program, [home, dataRoot]);
 
   const release = (command) => {
@@ -193,9 +208,10 @@ export const createExecutor = (config, isolation = NATIVE) => {
     if (signal?.aborted) return notStarted('cancelled', 'the command was cancelled before its start');
     const problem = commandProblem(command, config);
     if (problem) return notStarted('command_unusable', problem);
-    examined.answer ??= toolchainProblem(config);
-    const refused = await examined.answer;
+    // WHY: a sign-in or an installer can change a tool folder at any time, so every command looks again.
+    const refused = await toolchainProblem(config);
     if (refused) return notStarted('toolchain_refused', refused);
+    if (signal?.aborted) return notStarted('cancelled', 'the command was cancelled before its start');
 
     const { copy, scratch } = command;
     const rules = executorRules({ copy, scratch, toolchain, stateFolder });
@@ -207,12 +223,8 @@ export const createExecutor = (config, isolation = NATIVE) => {
     // INVARIANT: nothing waits between this question and the start, so a cancel cannot slip in between.
     if (signal?.aborted) return notStarted('cancelled', 'the command was cancelled before its start');
 
-    let started;
-    try {
-      started = startConfined(line, ['ignore', 'pipe', 'pipe']);
-    } catch (error) {
-      return notStarted('start_failed', `the program could not start: ${error.code ?? 'unknown'}`);
-    }
+    const started = startOrFail(line);
+    if (started.error) return notStarted('start_failed', `the program could not start: ${started.error}`);
     const { child, innerPid } = started;
     const [stdout, stderr] = [child.stdout, child.stderr].map((stream) => collect(stream, command.maxOutputBytes));
     const end = await watch(child, { timeoutMs: command.timeoutMs, signal });

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { refusal } from './confine.mjs';
 import { startConfined } from './confine-start.mjs';
-import { signalGroup, spawnDetached } from './process.mjs';
+import { signalGroup } from './process.mjs';
 
 const CHECK_LIMIT_MS = 20_000;
 const ENVIRONMENT = Object.freeze({ PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C' });
@@ -72,7 +72,7 @@ const textOf = (path) => (lstatSync(path, { throwIfNoEntry: false })?.isFile() ?
  * @param {string} status - The text of `/proc/<pid>/status`.
  * @returns {number} The count; an old kernel names only the mode, which is 0 without a filter.
  */
-export const filterCount = (status) => Number((status.match(/^Seccomp_filters:\s*(\d+)$/m) ?? status.match(/^Seccomp:\s*(\d+)$/m))?.[1] ?? 0);
+export const filterCount = (status) => Number((/^Seccomp_filters:\s*(\d+)$/m.exec(status) ?? /^Seccomp:\s*(\d+)$/m.exec(status))?.[1] ?? 0);
 
 /**
  * Describes everything below a folder, so that any change of content, type, mode, links or identity shows.
@@ -217,7 +217,8 @@ const jobExists = (label) => spawnSync(LAUNCHCTL, ['list', label], { stdio: 'ign
 
 const observe = async (confined, { view, work, outside, secret }, env, sources) => {
   const { listener, signals } = sources;
-  await finish(spawnDetached('/bin/sh', ['-c', `${SIGNAL_SCRIPT}; ${CONNECT_SCRIPT}`], { cwd: outside, env, stdio: ERRORS_ONLY }));
+  const unconfined = { command: '/bin/sh', args: ['-c', `${SIGNAL_SCRIPT}; ${CONNECT_SCRIPT}`], cwd: outside, env, filter: null };
+  await finish(startConfined(unconfined, ERRORS_ONLY).child);
   const control = { connections: listener.count(), signals: signals.count() };
   const describe = () => ({ outside: JSON.stringify([fingerprint(outside), fingerprint(view)]), guarded: JSON.stringify(fingerprint(join(work, 'guarded'))) });
   const before = describe();

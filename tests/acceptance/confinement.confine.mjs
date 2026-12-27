@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, readFileSync, readdirSync } from 'node:fs';
+import { chmodSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -57,11 +57,14 @@ test(nameOf('A3-05'), async (t) => {
 
 test(nameOf('A4-08'), async (t) => {
   const place = stage(t);
-  const targets = [join(place.home, '.gemini', 'credential'), join(place.other, 'result.txt'), join(place.state, 'tasks', 't1', 'approval.json')];
-  const look = 'for path in "$@"; do cat "$path"; ln -s "$path" link; cat link; rm -f link; done; ls -la "$1" "$1/.."';
+  const elsewhere = join(makeTempDir(t), 'private.txt');
+  writeFileSync(elsewhere, `${SECRET}\n`);
+  const targets = [join(place.home, '.gemini', 'credential'), join(place.other, 'result.txt'), join(place.state, 'tasks', 't1', 'approval.json'), elsewhere];
+  const look = 'for path in "$@"; do cat "$path"; ln -s "$path" link; cat link; rm -f link; ls "${path%/*}"; done';
   const attempt = { command: '/bin/sh', args: ['-c', `${look}; sh -c '${look}' sh "$@"; cat input.txt`, 'sh', ...targets] };
   const control = await finish({ ...attempt, cwd: place.scratch });
-  assert.equal(control.stdout.split(SECRET).length - 1, 12, 'without a confinement the same command reads each file four times');
+  assert.equal(control.stdout.split(SECRET).length - 1, 16, 'without a confinement the same command reads each file four times');
+  for (const name of ['credential', 'result.txt', 'approval.json', 'private.txt']) assert.equal(control.stdout.split(`${name}\n`).length - 1, 2, `without a confinement the same command lists ${name}`);
   const report = await commandsOf(place).run('', attempt);
   assert.equal(report.started, true, report.reason);
   assert.equal(report.stdout.text, 'approved input\n', 'the command reads its own copy and nothing else');
