@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Checks how the server reads and answers messages, in the version without a handshake and in the earlier ones, and that no client can make it hold more than a fixed amount. */
+
+import assert from 'node:assert/strict';
+import { PassThrough, Writable } from 'node:stream';
+import { setImmediate as turn } from 'node:timers/promises';
+import { test } from 'node:test';
+import { MOST_BYTES, MOST_CALLS, serve } from '../plugins/agy/scripts/lib/mcp-connection.mjs';
+import { demandIn } from '../plugins/agy/scripts/lib/mcp-rule.mjs';
+import { TEXT_LIMIT, parseRequest } from '../plugins/agy/scripts/lib/request.mjs';
+import { META, SERVER, asking, connected, opening } from './mcp-stage.mjs';
+
+const demand = (message, { isOpen = false, running = [] } = {}) => demandIn(message, { isOpen, isRunning: (id) => running.includes(id), server: SERVER });
+const codeOf = (message, state) => demand(message, state).message?.error?.code;
+const INFO = { 'io.modelcontextprotocol/serverInfo': SERVER.info };
+const plain = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
+
+test('a request that describes itself is served without a handshake, and every answer carries what its version demands', () => {
+  assert.deepEqual(demand(asking('d', 'server/discover')).message, { jsonrpc: '2.0', id: 'd', result: { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {} }, instructions: 'i', ttlMs: 3_600_000, cacheScope: 'public', _meta: INFO } });
+  assert.deepEqual(demand(asking(7, 'tools/list')).message.result, { resultType: 'complete', tools: SERVER.tools, ttlMs: 3_600_000, cacheScope: 'public', _meta: INFO });
+  assert.deepEqual(demand(asking(8, 'tools/call', { name: 'two', arguments: { a: 1 } })), { kind: 'call', id: 8, name: 'two', input: { a: 1 }, isSelfDescribed: true });
+  assert.deepEqual(demand(asking(8, 'tools/call', { name: 'one' })).input, {});
+  // The connection of an earlier version changes nothing for such a request.
+  assert.equal(demand(asking(9, 'tools/list'), { isOpen: true }).message.result.resultType, 'complete');
+});
+
+test('a request with a wrong description of itself is refused with the code of the protocol', () => {
+  const withMeta = (_meta) => plain(1, 'tools/list', { _meta });
+  assert.deepEqual(demand(withMeta({ ...META, 'io.modelcontextprotocol/protocolVersion': '1900-01-01' })).message.error, { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2026-07-28'], requested: '1900-01-01' } });
+  assert.equal(codeOf(withMeta({ ...META, 'io.modelcontextprotocol/protocolVersion': '2025-11-25' })), -32022, 'an earlier version works only after a handshake');
+  for (const wrong of [{ ...META, 'io.modelcontextprotocol/protocolVersion': 5 }, { ...META, 'io.modelcontextprotocol/clientCapabilities': [] }, { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' }, {}, null, 'x']) {
+    assert.equal(codeOf(withMeta(wrong)), -32602, JSON.stringify(wrong));
+  }
+  assert.equal(codeOf(asking(1, 'ping')), -32601, 'this version has no ping');
+  assert.equal(codeOf(asking(1, 'resources/list')), -32601);
+  assert.equal(codeOf(asking(1, 'toString')), -32601);
+  assert.equal(codeOf(asking(1, 'tools/call', { name: 'three' })), -32602);
+  assert.equal(codeOf(asking(1, 'tools/call')), -32602);
+  assert.equal(codeOf(asking(1, 'tools/list', { cursor: 'x' })), -32602);
+});
+
+test('a client that begins with a handshake gets a version that both know, and nothing before it', () => {
+  for (const [asked, given] of [['2025-11-25', '2025-11-25'], ['2025-06-18', '2025-06-18'], ['2024-11-05', '2025-11-25'], ['2099-01-01', '2025-11-25']]) {
+    const answer = demand(opening('i', asked));
+    assert.deepEqual([answer.opens, answer.message.result], [true, { protocolVersion: given, capabilities: { tools: {} }, serverInfo: SERVER.info, instructions: 'i' }]);
+  }
+  assert.equal(codeOf(plain(1, 'initialize', {})), -32602);
+  for (const method of ['tools/list', 'tools/call', 'server/discover']) assert.equal(codeOf(plain(1, method, { name: 'one' })), -32602, `${method} before the handshake`);
+  assert.deepEqual(demand(plain(1, 'ping')).message.result, {});
+  assert.deepEqual(demand(plain(1, 'tools/list'), { isOpen: true }).message.result, { tools: SERVER.tools });
+  assert.equal(demand(plain(1, 'tools/call', { name: 'one' }), { isOpen: true }).isSelfDescribed, false);
+  assert.equal(codeOf(plain(1, 'server/discover'), { isOpen: true }), -32601);
+});
+
+test('what is no request gets no answer, or an error that no waiting call can take for its own', () => {
+  for (const quiet of [{ jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', method: 'x' }, { jsonrpc: '2.0', id: 1, result: {} }, { jsonrpc: '2.0', id: 1, error: {} }]) assert.deepEqual(demand(quiet), { kind: 'nothing' });
+  assert.deepEqual(demand({ method: 'notifications/cancelled', params: { requestId: 4 } }), { kind: 'cancel', id: 4 });
+  assert.deepEqual(demand({ method: 'notifications/cancelled' }), { kind: 'cancel', id: undefined });
+  const nameless = [null, 5, 'x', [], [asking(1, 'tools/list')], asking(null, 'tools/list'), asking(1.5, 'tools/list'), asking({}, 'tools/list'), {}, { id: {}, method: 5 }];
+  for (const message of nameless) assert.deepEqual([demand(message).message.error.code, 'id' in demand(message).message], [-32600, false], JSON.stringify(message));
+  assert.deepEqual([demand({ id: 3, method: 5 }).message.id, codeOf({ id: 3 })], [3, -32600]);
+  for (const message of [asking(3, 'tools/list'), { id: 3, method: 5 }, { id: 3 }]) assert.deepEqual([codeOf(message, { running: [3] }), 'id' in demand(message, { running: [3] }).message], [-32600, false], JSON.stringify(message));
+  assert.equal(codeOf({ id: 3, method: 'tools/list', params: [] }), -32602);
+});
+
+test('calls run side by side, a refusal is an answer, and a failure inside the server shows no detail', async () => {
+  const waiting = Promise.withResolvers();
+  const client = connected(async (name, input) => {
+    if (input.wait) await waiting.promise;
+    if (input.fail) throw Object.assign(new Error('/Users/somebody/secret'), { code: 'EIO' });
+    return { ok: !input.refuse, name };
+  });
+  client.say(asking('slow', 'tools/call', { name: 'one', arguments: { wait: true } }), asking('no', 'tools/call', { name: 'two', arguments: { refuse: true } }), asking('bad', 'tools/call', { name: 'two', arguments: { fail: true } }), opening('o'), plain('old', 'tools/call', { name: 'one' }));
+  while (client.answers().length < 4) await turn();
+  waiting.resolve();
+  const answers = Object.fromEntries((await client.finish()).map((answer) => [answer.id, answer]));
+  assert.deepEqual(answers.no.result, { resultType: 'complete', content: [{ type: 'text', text: '{"ok":false,"name":"two"}' }], structuredContent: { ok: false, name: 'two' }, isError: true, _meta: INFO });
+  assert.deepEqual(answers.old.result, { content: [{ type: 'text', text: '{"ok":true,"name":"one"}' }], structuredContent: { ok: true, name: 'one' }, isError: false });
+  assert.equal(answers.slow.result.isError, false);
+  assert.equal(answers.bad.error.code, -32603);
+  assert.ok(!JSON.stringify([answers.bad, client.reports]).includes('secret'));
+  assert.deepEqual(client.reports, ['The operation two failed (EIO).']);
+});
+
+test('a cancelled call is told to stop and gets no answer, and its id is free only when it has ended', async () => {
+  const stops = [];
+  const client = connected((name, input, signal) => new Promise((done) => {
+    if (input.quick) return done({ ok: true });
+    return signal.addEventListener('abort', () => { stops.push(name); setImmediate(() => done({ ok: true, late: true })); });
+  }));
+  const cancel = (requestId) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } });
+  client.say(asking(1, 'tools/call', { name: 'one' }), cancel(1), asking(1, 'tools/call', { name: 'two', arguments: { quick: true } }), cancel(1), cancel(99), cancel(undefined));
+  while (stops.length === 0) await turn();
+  await turn();
+  await turn();
+  client.say(asking(1, 'tools/call', { name: 'two', arguments: { quick: true } }));
+  while (client.answers().length < 2) await turn();
+  const answers = await client.finish();
+  assert.deepEqual([stops, answers.map(({ id, error }) => [id, error?.code])], [['one'], [[undefined, -32600], [1, undefined]]]);
+});
+
+test('the end of the input stops all calls, and a message that was not finished is not carried out', async () => {
+  const seen = [];
+  const client = connected((name, input, signal) => new Promise((done) => {
+    seen.push(name);
+    signal.addEventListener('abort', () => done({ ok: true }));
+  }));
+  client.say(asking(1, 'tools/call', { name: 'one' }));
+  client.input.write(JSON.stringify(asking(2, 'tools/call', { name: 'two' })));
+  assert.deepEqual([await client.finish(), seen, client.reports], [[], ['one'], []]);
+});
+
+test('only so many calls run at the same time, and one more is refused without a start', async () => {
+  const waiting = Promise.withResolvers();
+  let started = 0;
+  const client = connected(async () => { started += 1; await waiting.promise; return { ok: true }; });
+  client.say(...Array.from({ length: MOST_CALLS + 1 }, (_, index) => asking(index, 'tools/call', { name: 'one' })));
+  while (client.answers().length === 0) await turn();
+  assert.deepEqual([started, client.answers().map(({ id, error }) => [id, error.code])], [MOST_CALLS, [[MOST_CALLS, -32603]]]);
+  waiting.resolve();
+  assert.equal((await client.finish()).length, MOST_CALLS + 1);
+});
+
+test('messages may arrive in any pieces, and what is no text or no JSON does not disturb the next one', async () => {
+  const client = connected();
+  const bytes = Buffer.from(`${JSON.stringify(asking('é😀', 'tools/call', { name: 'one', arguments: { text: 'ü\r\n' } }))}\r\n`);
+  for (const byte of bytes) client.input.write(Buffer.from([byte]));
+  client.input.write(Buffer.concat([Buffer.from([0xff, 0xfe, 0x0a]), Buffer.from('\n  \n{"half":\n\ufeff{}\n')]));
+  client.say(asking('last', 'tools/list'));
+  const answers = await client.finish();
+  assert.deepEqual(answers.map(({ id, error }) => [id, error?.code]).filter(([id]) => id === undefined), [[undefined, -32700], [undefined, -32700], [undefined, -32700]]);
+  assert.deepEqual(answers.find(({ id }) => id === 'é😀').result.structuredContent.input, { text: 'ü\r\n' });
+  assert.ok(answers.some(({ id }) => id === 'last'));
+});
+
+test('a message of the largest size is read, a longer one is skipped without being kept, and the largest request fits', async () => {
+  const client = connected(async (name, { text }) => ({ ok: true, length: text.length }));
+  const sized = (id, bytes) => {
+    const empty = JSON.stringify(asking(id, 'tools/call', { name: 'one', arguments: { text: '' } }));
+    return `${JSON.stringify(asking(id, 'tools/call', { name: 'one', arguments: { text: 'x'.repeat(bytes - empty.length) } }))}\n`;
+  };
+  client.input.write(sized('a', MOST_BYTES) + sized('b', MOST_BYTES + 1) + sized('c', 300));
+  const answers = await client.finish();
+  assert.deepEqual(answers.map(({ id, error }) => [id, error?.code]).sort(), [['a', undefined], ['c', undefined], [undefined, -32600]].sort());
+  // A control character takes one byte in the text and six in JSON. The first letter keeps the text from being empty.
+  const text = `x${'\u0001'.repeat(TEXT_LIMIT - 1)}`;
+  const paths = (letter) => Array.from({ length: 200 }, (_, index) => `${letter}${String(index).padStart(3, '0')}/${'é'.repeat(1000)}`);
+  const request = { protocol: 1, task: { id: 't' }, text, context: text, rights: { read: paths('r'), write: paths('w') } };
+  const largest = Buffer.byteLength(JSON.stringify(asking('i'.repeat(100), 'tools/call', { name: 'check', arguments: { request } })));
+  assert.deepEqual([parseRequest(request, {}).ok, largest > MOST_BYTES / 2, largest < MOST_BYTES], [true, true, true], `${largest}`);
+});
+
+test('nothing more is read while the client does not take the answers', async () => {
+  const input = new PassThrough();
+  const written = [];
+  let go;
+  // This client takes one answer and then waits.
+  const output = new Writable({ highWaterMark: 1, write: (chunk, _, done) => { written.push(String(chunk)); go = done; } });
+  let calls = 0;
+  const end = serve({ input, output, server: SERVER, call: async () => { calls += 1; return { ok: true }; }, report: () => {} });
+  const line = `${JSON.stringify(asking('x', 'tools/list'))}\n`;
+  let sent = 0;
+  while (sent < 5000 && input.write(line)) sent += 1;
+  for (let count = 0; count < 50; count += 1) await turn();
+  assert.deepEqual([written.length, calls], [1, 0]);
+  assert.ok(input.readableLength + input.writableLength > 0, 'the rest waits on the side of the client');
+  input.end();
+  while (written.length < sent + 1) {
+    go();
+    await turn();
+  }
+  go();
+  await end;
+  assert.equal(written.length, sent + 1);
+});
+
+test('a client that closes its side ends the server, and an input that breaks off is named', async () => {
+  const stopped = [];
+  const client = connected((name, input, signal) => new Promise((done) => signal.addEventListener('abort', () => { stopped.push(name); done({ ok: true }); })));
+  client.say(asking(1, 'tools/call', { name: 'one' }));
+  await turn();
+  client.output.destroy(Object.assign(new Error('gone'), { code: 'EPIPE' }));
+  await client.end;
+  assert.deepEqual([stopped, client.reports], [['one'], []]);
+  const broken = connected();
+  broken.input.destroy(Object.assign(new Error('/private/place'), { code: 'EIO' }));
+  await broken.end;
+  assert.deepEqual(broken.reports, ['The input broke off (EIO).']);
+});

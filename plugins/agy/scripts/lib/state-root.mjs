@@ -57,16 +57,10 @@ const lookAt = (instance, { workspaces, user, statsOf }) => {
   return refused ? { refused } : { place, way };
 };
 
-const nothingPrepared = () => refuse('state_unavailable', 'No task was ever prepared here.', 'Prepare a task first.');
+const hasMarker = (folder) => statsOrNull(join(folder, MARKER), lstatSync) !== null;
 
-const bindingProblem = (folder, marker, create) => {
+const bindingProblem = (folder, marker) => {
   const path = join(folder, MARKER);
-  if (statsOrNull(path, lstatSync) === null) {
-    // WHY: tasks without a marker come from a folder whose marker was taken away, so nobody knows whose they are.
-    if (existsSync(join(folder, 'tasks'))) return refuse('instance_mismatch', 'The state folder holds tasks but does not say whose they are.', START_EMPTY);
-    if (!create) return nothingPrepared();
-    createExclusive(path, marker);
-  }
   const found = readChecked(path, { maxBytes: MARKER_BYTES });
   return found.status === 'valid' && digestOf(found.value) === digestOf(marker) ? null : refuse('instance_mismatch', 'The state folder was made for another installation or at another place.', START_EMPTY);
 };
@@ -83,6 +77,41 @@ const protectedSince = ({ separate, policy }, way, user) =>
  * @property {number | null} protectedSince - The time from which on nobody but the component could change the records, in milliseconds; null without that proof.
  */
 
+// Null stands for a data folder that passes every check and in which nothing was prepared yet.
+const opened = (instance, { workspaces, create, user = process.getuid?.(), statsOf = lstatSync }) => {
+  if (user === undefined) return unbound('This system does not tell users apart.');
+  try {
+    const { place, way, refused } = lookAt(instance, { workspaces, user, statsOf });
+    if (refused) return refused;
+    const folder = join(place, 'state');
+    if (create && statsOrNull(folder, statsOf) === null) createPrivateFolder(folder);
+    const found = statsOrNull(folder, statsOf);
+    if (found === null) return null;
+    if (!isPrivateFolder(found, user)) return unbound('The state folder is not a private folder of the component.', 'Make the state folder private again (chmod 700), or move it aside to start empty.');
+    const marker = { form: 'agy-state', version: 1, kind: instance.kind, id: instance.id, place };
+    if (!hasMarker(folder)) {
+      // WHY: tasks without a marker come from a folder whose marker was taken away, so nobody knows whose they are.
+      if (existsSync(join(folder, 'tasks'))) return refuse('instance_mismatch', 'The state folder holds tasks but does not say whose they are.', START_EMPTY);
+      if (!create) return null;
+      createExclusive(join(folder, MARKER), marker);
+    }
+    const foreign = bindingProblem(folder, marker);
+    if (foreign) return foreign;
+    return { ok: true, state: Object.freeze({ folder, instance: digestOf(marker), protectedSince: protectedSince(instance, [...way, found], user) }) };
+  } catch (error) {
+    return refuse('state_unavailable', `The state folder cannot be used (${error.code ?? 'unknown'}).`);
+  }
+};
+
+/**
+ * Looks at the state folder of an installation and creates nothing.
+ *
+ * @param {import('./instance.mjs').Instance} instance - The installation.
+ * @param {{workspaces: string[], user?: number, statsOf?: (path: string) => import('node:fs').Stats}} call - The circumstances, as `openState` takes them.
+ * @returns {{ok: true, state: OpenState | null} | import('./refusal.mjs').Refusal} The state; null when every check passes and nothing was prepared here yet. Whether the folder can be written is not known then.
+ */
+export const lookAtState = (instance, call) => opened(instance, { ...call, create: false }) ?? { ok: true, state: null };
+
 /**
  * Opens the private state folder of an installation, and creates it on demand.
  *
@@ -94,24 +123,7 @@ const protectedSince = ({ separate, policy }, way, user) =>
  * @param {(path: string) => import('node:fs').Stats} [call.statsOf] - How to look at a path without following a link.
  * @returns {{ok: true, state: OpenState} | import('./refusal.mjs').Refusal} The open state, or the refusal without any path.
  */
-export const openState = (instance, { workspaces, create, user = process.getuid?.(), statsOf = lstatSync }) => {
-  if (user === undefined) return unbound('This system does not tell users apart.');
-  try {
-    const { place, way, refused } = lookAt(instance, { workspaces, user, statsOf });
-    if (refused) return refused;
-    const folder = join(place, 'state');
-    if (create && statsOrNull(folder, statsOf) === null) createPrivateFolder(folder);
-    const found = statsOrNull(folder, statsOf);
-    if (found === null) return nothingPrepared();
-    if (!isPrivateFolder(found, user)) return unbound('The state folder is not a private folder of the component.', 'Make the state folder private again (chmod 700), or move it aside to start empty.');
-    const marker = { form: 'agy-state', version: 1, kind: instance.kind, id: instance.id, place };
-    const foreign = bindingProblem(folder, marker, create);
-    if (foreign) return foreign;
-    return { ok: true, state: Object.freeze({ folder, instance: digestOf(marker), protectedSince: protectedSince(instance, [...way, found], user) }) };
-  } catch (error) {
-    return refuse('state_unavailable', `The state folder cannot be used (${error.code ?? 'unknown'}).`);
-  }
-};
+export const openState = (instance, call) => opened(instance, call) ?? refuse('state_unavailable', 'No task was ever prepared here.', 'Prepare a task first.');
 
 /**
  * Proves that the component can write its state folder, with one new object that it removes again.

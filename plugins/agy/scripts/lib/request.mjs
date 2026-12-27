@@ -35,7 +35,7 @@ export const REQUEST_SCHEMA = Object.freeze({
     requestId: { type: 'string', description: 'Names this request, so that it can be sent again without starting anything twice.' },
     text: { type: 'string', description: 'The task, delivered byte for byte.' },
     context: { type: 'string', description: 'Further text that belongs to the task.' },
-    rights: { type: 'object', description: 'What the task may do. A right that is not named is not granted.' },
+    rights: { type: 'object', description: 'What the task may do. A right that is not named is not granted. read and write list files like README.md, folders like src/, or ./ for the whole workspace; domains lists web hosts; commands, webSearch, connectors, subagents and extensions are true or false.' },
     optional: { type: 'array', items: { type: 'string', enum: OPTIONAL_RIGHTS }, description: 'Rights without which the task still makes sense.' },
     require: { type: 'array', items: { type: 'string' }, description: 'Guarantees without which the task must not start.' },
     options: { type: 'object', description: 'Options that the backend declares.' },

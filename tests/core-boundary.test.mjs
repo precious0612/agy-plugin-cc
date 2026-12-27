@@ -85,6 +85,9 @@ const PURE_MODULES = [
   'protected-rule',
   'inventory-rule',
   'judgments',
+  'mcp-rule',
+  'abilities',
+  'discovery',
   'notice-channels',
 ];
 // WHY: a digest and the check of a signature depend on their input alone; every other function of the module, such as a random number, stays forbidden.

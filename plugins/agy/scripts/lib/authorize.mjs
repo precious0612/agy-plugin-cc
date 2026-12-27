@@ -79,6 +79,15 @@ const namedIn = ({ read = [] }, effective) => {
 const standingRights = (policy) => (policy?.trusted === true && rightsProblem(policy.standing) === null ? policy.standing : NO_RIGHTS);
 
 /**
+ * Names the rights that a person must approve before a start.
+ *
+ * @param {import('./rights.mjs').Rights} rights - What a task may do.
+ * @param {Circumstances['policy']} policy - The policy of the installation.
+ * @returns {string[]} The rights that the policy does not already grant.
+ */
+export const approvalNeededFor = (rights, policy) => exceeding(rights, standingRights(policy)).filter((right) => APPROVED_RIGHTS.includes(right));
+
+/**
  * Decides what a request may do.
  *
  * The effective rights are the wish of the caller combined with every limit. A right that goes
@@ -109,6 +118,5 @@ export const authorize = (request, circumstances) => {
   if (request.resume && exceeding(predecessor.rights, effective).some((right) => CONTENT_RIGHTS.includes(right))) {
     return refuse('resume_outdated', 'The earlier conversation may hold material beyond the rights of this task.');
   }
-  const needsApproval = exceeding(effective, standingRights(policy)).filter((right) => APPROVED_RIGHTS.includes(right));
-  return Object.freeze({ ok: true, effective, named: Object.freeze(namedIn(request.asked, effective)), omitted: Object.freeze(over.map(({ right }) => right)), needsApproval: Object.freeze(needsApproval) });
+  return Object.freeze({ ok: true, effective, named: Object.freeze(namedIn(request.asked, effective)), omitted: Object.freeze(over.map(({ right }) => right)), needsApproval: Object.freeze(approvalNeededFor(effective, policy)) });
 };

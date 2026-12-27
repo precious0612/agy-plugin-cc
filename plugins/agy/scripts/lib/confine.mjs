@@ -78,6 +78,28 @@ export const guardedPath = (path) => {
   return { path: storedPath(path), kind: found.isDirectory() ? 'folder' : 'file' };
 };
 
+const toolOf = (mechanism, { arch, exists }) => {
+  const command = mechanism.tools.find(exists);
+  if (!command) return refusal(`${mechanism.provider} is not installed`);
+  const filter = mechanism.filterFor(arch);
+  if (mechanism.needsFilter && !filter) return refusal(`no system-call filter is known for the processor ${arch}`);
+  return { ok: true, provider: mechanism.provider, limits: mechanism.limits, command, filter };
+};
+
+const unknownPlatform = (platform) => refusal(`no confinement is known for the platform ${platform}`);
+
+/**
+ * Looks which confinement this host has, and starts nothing.
+ *
+ * @param {{platform?: string, arch?: string, exists?: (path: string) => boolean}} [host] - The host; this machine by default.
+ * @returns {{ok: true, provider: string, limits: string[]} | ConfinementRefusal} The tool that is there, which proves nothing about how it works, or the refusal.
+ */
+export const confinementHere = ({ platform = process.platform, arch = process.arch, exists = existsSync } = {}) => {
+  const mechanism = MECHANISMS[platform];
+  const found = mechanism ? toolOf(mechanism, { arch, exists }) : unknownPlatform(platform);
+  return found.ok ? { ok: true, provider: found.provider, limits: found.limits } : found;
+};
+
 /**
  * Builds the confined command line of a program.
  *
@@ -92,15 +114,12 @@ export const guardedPath = (path) => {
  */
 export const confine = (rules, program, reserved, { platform = process.platform, arch = process.arch, exists = existsSync } = {}) => {
   const mechanism = MECHANISMS[platform];
-  if (!mechanism) return refusal(`no confinement is known for the platform ${platform}`);
+  if (!mechanism) return unknownPlatform(platform);
   const problem = rulesProblem(rules, reserved, mechanism.guardable);
   if (problem) return refusal(`the confinement rules are not usable: ${problem}`);
   if (![...rules.read, ...rules.write].some((grant) => isWithin(program.cwd, grant))) return refusal('the working folder lies outside every grant');
   // WHY: Node.js reads a missing environment as the whole environment of this process.
   if (!program.env) return refusal('the program names no environment');
-  const command = mechanism.tools.find(exists);
-  if (!command) return refusal(`${mechanism.provider} is not installed`);
-  const filter = mechanism.filterFor(arch);
-  if (mechanism.needsFilter && !filter) return refusal(`no system-call filter is known for the processor ${arch}`);
-  return { ok: true, provider: mechanism.provider, limits: mechanism.limits, command, args: mechanism.argsOf(rules, program), cwd: program.cwd, env: program.env, filter };
+  const tool = toolOf(mechanism, { arch, exists });
+  return tool.ok ? { ...tool, args: mechanism.argsOf(rules, program), cwd: program.cwd, env: program.env } : tool;
 };
