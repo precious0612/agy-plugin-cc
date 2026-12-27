@@ -8,7 +8,7 @@ import { join, posix } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { openHome } from '../plugins/agy/scripts/lib/agy-home.mjs';
-import { agentOf, isSupported, rulesFault, settingsFor } from '../plugins/agy/scripts/lib/run-rules.mjs';
+import { agentOf, isForeign, isSupported, rulesFault, runArgs, settingsFor } from '../plugins/agy/scripts/lib/run-rules.mjs';
 import { closedToAgents } from '../plugins/agy/scripts/lib/user-rules.mjs';
 import { isClosedBy } from '../plugins/agy/scripts/lib/view-rule.mjs';
 import { forAll } from './generators.mjs';
@@ -132,11 +132,26 @@ test('a rule of the run holds only when agy lists it as denied, and for every pr
 });
 
 test('the agent of a run brings nothing of its own, of the user or of the project, and agy knows every option', () => {
-  const { name, text } = agentOf({ attempt: 3, files: '/run/files', hasProject: false });
+  const { name, text } = agentOf({ conversation: 3, files: '/run/files', hasProject: false, hasContext: false });
   const [, header] = text.split('---\n');
   const fields = Object.fromEntries(header.trim().split('\n').map((line) => line.split(': ')));
   assert.deepEqual([name, fields], ['agy-plugin-3', { name, description: 'Runs one task with the rights that it was granted', mainAgent: 'true', subagent: 'false', excludeDefaultComponents: 'true', inheritCustomizations: 'false', inheritMcp: 'false', tools: '[read_file]' }]);
   assert.deepEqual(['1.6.0', '1.6.1', '1.10.0'].map(isSupported), [false, true, true]);
+});
+
+test('a conversation may try a name that it remembers from an earlier attempt, and nothing else outside of its folder', () => {
+  const run = { version: '1.6.4', files: '/w/run-3/files', earlier: ['/w/run-1/files'], tools: ['read_file'] };
+  const isForeignAt = (Path, toolName = 'read_file') => isForeign({ kind: 'step', stepType: 'tool', toolName, parameters: { Path } }, run);
+  for (const path of ['/w/run-3/files/project/a', 'project/a', 'file:///w/run-1/files/project/a', '/w/run-1/files/list.txt', '../../run-1/files/a']) assert.equal(isForeignAt(path), false, path);
+  for (const path of ['/w/run-2/files/a', '/w/run-1/settings/run.json', '/w/run-1/files/../out', '/w/run-1/filesystem', '/w', '~/a']) assert.equal(isForeignAt(path), true, path);
+  assert.equal(isForeignAt('/w/run-1/files/a', 'write_file'), true);
+});
+
+test('only what a caller chose becomes an option of agy, each with exactly one value', () => {
+  const fixed = { home: '/h', settings: '/s', log: '/l', agent: 'a', printTimeout: '1m' };
+  const added = (chosen) => runArgs({ ...fixed, chosen }).slice(runArgs({ ...fixed, chosen: {} }).length);
+  assert.deepEqual(added({ model: undefined, schema: null, conversation: null }), []);
+  assert.deepEqual(added({ conversation: 'c', schema: '/x', model: 'm', effort: 'low' }), ['--model', 'm', '--effort', 'low', '--json-schema', '/x', '--conversation', 'c']);
 });
 
 test('without a sign-in no folder is made, and one that others can enter is refused', (t) => {

@@ -37,6 +37,35 @@ test('in the terminal of Claude Code a notice counts as before: often enough, lo
   assert.deepEqual([REPEATED_PROGRESS.leadMs, REPEATED_PROGRESS.messages, REPEATED_PROGRESS.spreadMs, REPEATED_PROGRESS.freshMs, REPEATED_PROGRESS.level], [3000, 3, 1500, 10_000, 'channel_emitted']);
 });
 
+// A clock that only moves when somebody waits, and a client that takes the first `most` messages.
+const showing = ({ most = Infinity, late = 0 } = {}) => {
+  const said = [];
+  let time = NOW;
+  return {
+    said,
+    say: async (text) => { time += late; said.push({ text, at: time }); return said.length <= most; },
+    now: () => time,
+    // A timer of the system can end a moment too early.
+    pause: async (ms) => { time += Math.max(1, ms - 1); },
+  };
+};
+
+test('each channel shows its notice so that its own rule counts it at once, and a message that is lost counts for nothing', async () => {
+  const form = sealedOf();
+  for (const [name, host, messages] of [['repeated_progress', TERMINAL, 3], ['declared_progress', { client: null, surface: 'declared' }, 1]]) {
+    const channels = channelsOf(host);
+    const stage = showing();
+    const shown = await channels[name].show(['line one', 'line two'], stage);
+    assert.deepEqual(stage.said.map(({ text }) => text), Array(messages).fill('line one\nline two'), name);
+    assert.equal(mayRelease(form, 'run', chainOf([noticeFor(form, { channel: name, ...shown })]), momentOf({ channels, now: stage.now() })).ok, true, name);
+    for (let most = 0; most < messages; most += 1) assert.equal(await channels[name].show(['x'], showing({ most })), null, `${name} after ${most} messages`);
+  }
+  // The first message counts from when it was out, not from when it was tried.
+  const slow = showing({ late: 2500 });
+  const { evidence } = await REPEATED_PROGRESS.show(['x'], slow);
+  assert.ok(evidence.firstAt >= slow.said[0].at && slow.now() - evidence.firstAt >= REPEATED_PROGRESS.leadMs);
+});
+
 test('in the terminal a person can take their time after the notice, and the start needs a fresh one', () => {
   const form = sealedOf({ rights: { write: ['src/'] } });
   const codeOf = (records) => released(form, records).code ?? 'ok';
@@ -55,7 +84,7 @@ test('a host on which no channel was observed gets none, and so starts nothing',
   assert.deepEqual(Object.keys(channelsOf(TERMINAL)), ['repeated_progress']);
   const others = [
     { client: 'claude-code', surface: 'vscode' }, { client: 'claude-code', surface: 'desktop' }, { client: 'xcode', surface: 'terminal' }, { client: 'codex', surface: 'terminal' }, { client: 'Claude-Code', surface: 'terminal' },
-    { client: 'claude-code' }, { surface: 'terminal' }, {}, { client: undefined, surface: undefined }, { client: 'constructor', surface: 'constructor' },
+    { client: 'claude-code' }, { surface: 'terminal' }, { client: null, surface: 'unknown' }, { client: 'claude-code', surface: 'declared' }, { surface: 'declared' }, {}, { client: undefined, surface: undefined }, { client: 'constructor', surface: 'constructor' },
   ];
   for (const host of others) {
     assert.deepEqual(Object.keys(channelsOf(host)), [], JSON.stringify(host));
@@ -82,7 +111,8 @@ test('the lifetime of an approval comes from the installation and cannot be set 
   const file = { version: 1, instance: 'build', caller: 'ci', dataRoot: '/srv/agy' };
   const named = parseInstance(JSON.stringify(file), true).instance;
   assert.deepEqual([host.policy.approvalMs, named.policy.approvalMs], [600_000, 600_000]);
-  for (const fields of [{ approvalMs: 1 }, { channels: ['native_display'] }, { notice: 'none' }]) assert.equal(parseInstance(JSON.stringify({ ...file, ...fields }), true).code, 'instance_unbound', JSON.stringify(fields));
+  assert.deepEqual([host.showsNotices, named.showsNotices, parseInstance(JSON.stringify({ ...file, showsNotices: true }), false).instance.showsNotices], [false, false, true]);
+  for (const fields of [{ approvalMs: 1 }, { channels: ['native_display'] }, { notice: 'none' }, { showsNotices: 'yes' }]) assert.equal(parseInstance(JSON.stringify({ ...file, ...fields }), true).code, 'instance_unbound', JSON.stringify(fields));
 });
 
 test('no module of the core knows a time, a number or a word of a channel, and only one decides on notices and approvals', () => {

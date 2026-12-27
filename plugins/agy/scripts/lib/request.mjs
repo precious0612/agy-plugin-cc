@@ -3,42 +3,52 @@
 
 import { refuse } from './refusal.mjs';
 import { RIGHT_NAMES, rightsProblem } from './rights.mjs';
-import { validate } from './schema-check.mjs';
+import { KEYWORDS, isCheckable, validate } from './schema-check.mjs';
 import { parseTaskId } from './task-identity.mjs';
 
 /** The version of the request form. */
 export const PROTOCOL = 1;
 
-/** The largest task text, and the largest context, in bytes of UTF-8. */
+/** The largest task text, the largest context and the largest form of an answer, each in bytes of UTF-8. */
 export const TEXT_LIMIT = 64 * 1024;
 
 const SECONDS_LIMIT = 86_400;
 const ATTEMPTS_LIMIT = 1000;
+const ATTEMPT = Object.freeze({ type: 'integer', minimum: 1, maximum: ATTEMPTS_LIMIT });
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 const LABEL_LIMIT = 100;
 // WHY: work without the change that the caller asked for would only look like the task.
 const OPTIONAL_RIGHTS = Object.freeze(RIGHT_NAMES.filter((name) => name !== 'write'));
 
-/** The request form as a JSON Schema. `rights` and `options` are checked by their own rules, because a schema cannot state them. */
+/** How a call names a task: by its id, and by the number of an attempt. */
+export const TASK_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
+  properties: { id: { type: 'string', description: 'The id of the task.' }, attempt: { ...ATTEMPT, description: 'The number of the attempt; the latest one by default.' } },
+});
+
+/** The request form as a JSON Schema. `rights`, `options` and `outputSchema` are checked by their own rules, because a schema cannot state them. */
 export const REQUEST_SCHEMA = Object.freeze({
   type: 'object',
   additionalProperties: false,
-  required: ['protocol', 'task', 'text'],
+  required: ['protocol', 'text'],
   properties: {
-    protocol: { type: 'integer', description: 'The version of this form.' },
+    protocol: { type: 'integer', description: 'The version of this form, which is 1.' },
     task: {
       type: 'object',
       additionalProperties: false,
-      required: ['id'],
-      properties: { id: { type: 'string' }, attempt: { type: 'integer', minimum: 1, maximum: ATTEMPTS_LIMIT } },
+      properties: { id: { type: 'string' }, attempt: ATTEMPT },
+      description: 'An id of your own choice makes a repeated request find the same task instead of starting it twice. Without one the plugin draws an id. A further attempt has the next number.',
     },
-    requestId: { type: 'string', description: 'Names this request, so that it can be sent again without starting anything twice.' },
     text: { type: 'string', description: 'The task, delivered byte for byte.' },
-    context: { type: 'string', description: 'Further text that belongs to the task.' },
+    context: { type: 'string', description: 'Further text that belongs to the task. The agent gets it as a file of its own.' },
+    workspace: { type: 'string', description: 'The name of the project, where the installation serves more than one. describe lists the names.' },
     rights: { type: 'object', description: 'What the task may do. A right that is not named is not granted. read and write list files like README.md, folders like src/, or ./ for the whole workspace; domains lists web hosts; commands, webSearch, connectors, subagents and extensions are true or false.' },
     optional: { type: 'array', items: { type: 'string', enum: OPTIONAL_RIGHTS }, description: 'Rights without which the task still makes sense.' },
     require: { type: 'array', items: { type: 'string' }, description: 'Guarantees without which the task must not start.' },
-    options: { type: 'object', description: 'Options that the backend declares.' },
+    options: { type: 'object', description: 'Options of the backend, as describe lists them.' },
+    outputSchema: { type: 'object', description: 'A JSON Schema that the answer must fit.' },
     limits: { type: 'object', additionalProperties: false, properties: { seconds: { type: 'integer', minimum: 1, maximum: SECONDS_LIMIT } } },
     labels: {
       type: 'object',
@@ -46,7 +56,7 @@ export const REQUEST_SCHEMA = Object.freeze({
       properties: { role: { type: 'string' }, client: { type: 'string' } },
       description: 'Names for display. They change no right.',
     },
-    resume: { type: 'object', additionalProperties: false, required: ['job'], properties: { job: { type: 'string' } } },
+    resume: { ...ATTEMPT, description: 'The earlier attempt of this task whose conversation goes on. Without it a new conversation begins.' },
   },
 });
 
@@ -54,17 +64,24 @@ export const REQUEST_SCHEMA = Object.freeze({
  * A checked request. It says what the caller asks for; only `authorize` decides what the task gets.
  *
  * @typedef {object} TaskRequest
- * @property {{id: string, attempt: number}} task - The task and the number of the attempt.
- * @property {string | null} requestId - The name of this request. It is no part of what is sealed.
+ * @property {{id: string | null, attempt: number}} task - The task, without an id when the caller named none, and the number of the attempt.
  * @property {string} text - The task text, unchanged.
  * @property {string | null} context - The further text, unchanged.
+ * @property {string | null} outputSchema - The form that the answer must fit, as JSON.
+ * @property {string | null} workspace - The name of the project that the caller means.
  * @property {Partial<import('./rights.mjs').Rights>} asked - The rights that the caller named.
  * @property {readonly string[]} optional - The rights that may be left out.
  * @property {readonly string[]} require - The demanded guarantees.
  * @property {Record<string, string>} options - The chosen options of the backend.
  * @property {{seconds?: number}} limits - The limits of the caller.
  * @property {{role?: string, client?: string}} labels - The names for display.
- * @property {{job: string} | null} resume - The job whose conversation goes on.
+ * @property {number | null} resume - The attempt whose conversation goes on.
+ */
+
+/**
+ * The options of a backend: for each name the accepted values, or the form that a value must have.
+ *
+ * @typedef {Record<string, readonly string[] | RegExp>} Options
  */
 
 const textProblem = (name, value) => {
@@ -72,21 +89,32 @@ const textProblem = (name, value) => {
   return Buffer.byteLength(value) > TEXT_LIMIT ? `${name} is larger than ${TEXT_LIMIT} bytes.` : null;
 };
 
-const problemOf = ({ task, requestId, text, context = '', rights = {}, require = [], labels = {}, resume }) => {
-  const id = parseTaskId(task.id);
-  if (!id.ok) return id.reason;
-  if (requestId !== undefined && !parseTaskId(requestId).ok) return 'The request id does not have the form of a task id.';
+const schemaProblem = (schema) =>
+  (isCheckable(schema) ? textProblem('The form of the answer', JSON.stringify(schema)) : `The form of the answer cannot be checked here. Known keywords are: ${KEYWORDS.join(', ')}.`);
+
+const taskProblem = ({ id, attempt = 1 }, resume) => {
+  const parsed = id === undefined ? { ok: true } : parseTaskId(id);
+  if (!parsed.ok) return parsed.reason;
+  if (id === undefined && attempt > 1) return 'A further attempt names the id of its task.';
+  return resume === undefined || resume < attempt ? null : 'Only an earlier attempt of the same task can be resumed.';
+};
+
+const problemOf = ({ task = {}, text, context = '', workspace, outputSchema, rights = {}, require = [], labels = {}, resume }) => {
+  const problem = taskProblem(task, resume);
+  if (problem) return problem;
   if (text.trim() === '') return 'The task text is empty.';
-  if (resume && !parseTaskId(resume.job).ok) return 'The job to resume is no job id.';
+  if (workspace === '' || workspace?.includes('/')) return 'The workspace is the name of a project, not a path.';
   if (!require.every((name) => NAME.test(name))) return 'A demanded guarantee is no name.';
   if (!Object.values(labels).every((label) => label.length <= LABEL_LIMIT)) return `A label is longer than ${LABEL_LIMIT} characters.`;
-  return textProblem('The task text', text) ?? textProblem('The context', context) ?? rightsProblem(rights, { asked: true });
+  return textProblem('The task text', text) ?? textProblem('The context', context) ?? (outputSchema === undefined ? null : schemaProblem(outputSchema)) ?? rightsProblem(rights, { asked: true });
 };
+
+const isAccepted = (declared, value) => (declared instanceof RegExp ? typeof value === 'string' && declared.test(value) : declared.includes(value));
 
 const optionProblem = (chosen, declared) => {
   const names = Object.keys(chosen);
   if (!names.every((name) => Object.hasOwn(declared, name))) return `Known options are: ${Object.keys(declared).join(', ') || 'none'}.`;
-  const wrong = names.find((name) => !declared[name].includes(chosen[name]));
+  const wrong = names.find((name) => !isAccepted(declared[name], chosen[name]));
   return wrong === undefined ? null : `The option ${wrong} does not have this value here.`;
 };
 
@@ -109,7 +137,7 @@ const copied = (rights) => Object.freeze(Object.fromEntries(Object.entries(right
  * Checks a raw request.
  *
  * @param {unknown} value - The request as it arrived.
- * @param {Record<string, readonly string[]>} declared - The options of the backend, each with its accepted values.
+ * @param {Options} declared - The options of the backend.
  * @returns {{ok: true, request: TaskRequest} | import('./refusal.mjs').Refusal} The checked request, or the refusal.
  */
 export const parseRequest = (value, declared) => {
@@ -118,23 +146,24 @@ export const parseRequest = (value, declared) => {
   if (fault) return refuse('invalid_request', shown(fault));
   const problem = problemOf(value);
   if (problem) return refuse('invalid_request', problem);
-  const { task, requestId = null, text, context = null, rights = {}, optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
+  const { task: { id = null, attempt = 1 } = {}, text, context = null, workspace = null, outputSchema, rights = {}, optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
   const optionFault = optionProblem(options, declared);
   if (optionFault) return refuse('unsupported_option', optionFault);
   return {
     ok: true,
     request: Object.freeze({
-      task: Object.freeze({ id: task.id, attempt: task.attempt ?? 1 }),
-      requestId,
+      task: Object.freeze({ id, attempt }),
       text,
       context,
+      outputSchema: outputSchema === undefined ? null : JSON.stringify(outputSchema),
+      workspace,
       asked: copied(rights),
       optional: Object.freeze([...optional]),
       require: Object.freeze([...require]),
       options: Object.freeze({ ...options }),
       limits: Object.freeze({ ...limits }),
       labels: Object.freeze({ ...labels }),
-      resume: resume && Object.freeze({ job: resume.job }),
+      resume,
     }),
   };
 };

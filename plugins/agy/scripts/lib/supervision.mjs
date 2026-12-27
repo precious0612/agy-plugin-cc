@@ -197,7 +197,16 @@ const jobClassOf = (kind, profile) => {
   return 'review';
 };
 
-const printTimeoutOf =(ms) => (ms % MINUTE === 0 ? `${ms / MINUTE}m` : `${Math.max(1, Math.ceil(ms / SECOND))}s`);
+/**
+ * Gives the longest time that a run of a class may take.
+ *
+ * @param {'review' | 'task' | 'gate' | 'seed'} kind - The job kind.
+ * @param {string} profile - The permission profile.
+ * @returns {number} The time in milliseconds.
+ */
+export const capOf = (kind, profile) => CLASS_LIMITS[jobClassOf(kind, profile)].classCapMs;
+
+const printTimeoutOf = (ms) => (ms % MINUTE === 0 ? `${ms / MINUTE}m` : `${Math.max(1, Math.ceil(ms / SECOND))}s`);
 
 const shorterAt = (value, path, shorter) => {
   const wanted = shorter[path];

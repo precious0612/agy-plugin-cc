@@ -35,6 +35,36 @@ const TYPE_TESTS = {
 
 const error = (path, message) => ({ path, message });
 
+/** The keywords that this check knows, for a sentence about them. */
+export const KEYWORDS = Object.freeze([...CHECKED]);
+
+const MOST_LEVELS = 50;
+
+const isList = (value, fits) => Array.isArray(value) && value.every(fits);
+const isTextValue = (value) => typeof value === 'string';
+
+const FORMS = Object.freeze({
+  type: (value) => [value].flat().length > 0 && [value].flat().every((type) => isTextValue(type) && Object.hasOwn(TYPE_TESTS, type)),
+  enum: (value) => isList(value, (option) => !isObject(option) && !Array.isArray(option)),
+  required: (value) => isList(value, isTextValue),
+  properties: (value, level) => isObject(value) && Object.values(value).every((schema) => isCheckable(schema, level)),
+  additionalProperties: (value, level) => typeof value === 'boolean' || isCheckable(value, level),
+  items: (value, level) => isCheckable(value, level),
+  minLength: Number.isInteger,
+  minimum: Number.isFinite,
+  maximum: Number.isFinite,
+});
+
+/**
+ * Tells whether this check can judge every value against a schema.
+ *
+ * @param {unknown} schema - The schema, also one that somebody else wrote.
+ * @param {number} [level] - How deep the schema lies in another one.
+ * @returns {boolean} False for an unknown keyword, for a keyword with a value that it cannot have, and for a schema that is nested too deeply.
+ */
+export const isCheckable = (schema, level = 0) =>
+  level < MOST_LEVELS && isObject(schema) && Object.entries(schema).every(([keyword, value]) => ANNOTATIONS.has(keyword) || (Object.hasOwn(FORMS, keyword) && FORMS[keyword](value, level + 1)));
+
 const keywordErrors = (schema, path) =>
   Object.keys(schema)
     .filter((keyword) => !ANNOTATIONS.has(keyword) && !CHECKED.has(keyword))

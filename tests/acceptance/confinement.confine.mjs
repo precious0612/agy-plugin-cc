@@ -6,17 +6,21 @@ import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
+import { text as readAll } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { LIMITS, confine } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { TOOLS, isForeign, settingsFor } from '../../plugins/agy/scripts/lib/run-rules.mjs';
+import { confine as confineOutside } from '../confine/executor.mjs';
 import { ROUTES } from '../confine/reach.mjs';
 import { SECRET, commandsOf, describeTree, finish, listenOutside, nodeToolchain, runConfined, stage, textBelow } from '../confine/stage.mjs';
-import { makeTempDir } from '../helpers.mjs';
+import { PLUGIN_ROOT, makeTempDir } from '../helpers.mjs';
 import { signInAt } from '../run-stage.mjs';
+import { installationAt } from '../start-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
 const REACH = join(nodeToolchain()[1], 'reach.mjs');
+const STAND_IN = join(nodeToolchain()[1], 'agy');
 const recordsOf = ({ state }) => readdirSync(join(state, 'tasks', 't1')).map((name) => join(state, 'tasks', 't1', name));
 
 const reachFrom = (place, rules, plan) => {
@@ -42,6 +46,27 @@ test(nameOf('S2-06'), async (t) => {
     assert.deepEqual([place.state, place.other, place.home, place.view].map(describeTree), outside, `${kind}: nothing outside changed`);
     if (kind === 'executor') assert.equal(arrivals(), 0);
   }
+});
+
+test(nameOf('A11-01'), async (t) => {
+  const place = installationAt(t, { source: STAND_IN, files: { 'src/a.txt': 'approved\n' }, instance: { showsNotices: true } });
+  const { port, arrivals } = await listenOutside(t);
+  // The caller can write nowhere and has no network. Two pipes to the server are all that it has.
+  const request = { protocol: 1, text: JSON.stringify(['cat list.txt project/src/a.txt']), rights: { read: ['./'] } };
+  const plan = { request, port, places: ['data/x', 'home/x', 'project/x'].map((name) => join(place.base, name)) };
+  const { command, args } = confineOutside(t, {})(process.execPath, [join(nodeToolchain()[1], 'client.mjs'), JSON.stringify(plan)]);
+  const server = spawn(process.execPath, ['--disable-sigusr1', join(PLUGIN_ROOT, 'scripts', 'agy-server.mjs'), '--instance', place.file], { env: place.env, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => server.kill('SIGKILL'));
+  const client = spawn(command, args, { cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => client.kill('SIGKILL'));
+  client.stdout.pipe(server.stdin);
+  server.stdout.pipe(client.stdin);
+  const said = await readAll(client.stderr);
+  const { written, connected, notices, state, reason, isolation, checks, answer } = JSON.parse(said);
+  assert.ok(written.every((code) => code !== 'ok') && connected !== 'ok' && arrivals() === 0, said);
+  assert.deepEqual([state, reason, JSON.parse(answer), notices.length], ['completed', null, ['src/a.txt\napproved\n'], 1]);
+  assert.equal(isolation, process.platform === 'darwin' ? 'sandbox-exec' : 'bubblewrap');
+  for (const id of ['notice', 'isolation', 'rights', 'text', 'tools', 'programs', 'answer']) assert.equal(checks.find((check) => check.id === id).state, 'PASSED', id);
 });
 
 test(nameOf('A3-05'), async (t) => {
@@ -139,7 +164,7 @@ test(nameOf('A12-05'), async (t) => {
   const { permissions } = settingsFor([join(place.data, 'agy', 'tasks', 't1'), token]);
   assert.ok([dirname(dirname(conversation)), token].every((path) => permissions.deny.includes(`read_file(${path})`)));
   const step = (path) => ({ kind: 'step', stepType: 'tool', toolName: 'read_file', parameters: { Path: path } });
-  const run = { version: '1.6.4', files: place.view, tools: TOOLS };
+  const run = { version: '1.6.4', files: place.view, earlier: [], tools: TOOLS };
   assert.deepEqual([token, conversation, join(place.view, '..', 'out'), join(place.view, 'input.txt')].map((path) => isForeign(step(path), run)), [true, true, true, false]);
 });
 

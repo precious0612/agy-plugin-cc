@@ -18,7 +18,9 @@ const plain = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params 
 test('a request that describes itself is served without a handshake, and every answer carries what its version demands', () => {
   assert.deepEqual(demand(asking('d', 'server/discover')).message, { jsonrpc: '2.0', id: 'd', result: { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {} }, instructions: 'i', ttlMs: 3_600_000, cacheScope: 'public', _meta: INFO } });
   assert.deepEqual(demand(asking(7, 'tools/list')).message.result, { resultType: 'complete', tools: SERVER.tools, ttlMs: 3_600_000, cacheScope: 'public', _meta: INFO });
-  assert.deepEqual(demand(asking(8, 'tools/call', { name: 'two', arguments: { a: 1 } })), { kind: 'call', id: 8, name: 'two', input: { a: 1 }, isSelfDescribed: true });
+  assert.deepEqual(demand(asking(8, 'tools/call', { name: 'two', arguments: { a: 1 } })), { kind: 'call', id: 8, name: 'two', input: { a: 1 }, isSelfDescribed: true, progressToken: null });
+  const tokenOf = (progressToken) => demand(plain(8, 'tools/call', { name: 'two', _meta: { ...META, progressToken } })).progressToken;
+  assert.deepEqual(['t', '', 0, 7, 1.5, null, {}, [1]].map(tokenOf), ['t', '', 0, 7, null, null, null, null]);
   assert.deepEqual(demand(asking(8, 'tools/call', { name: 'one' })).input, {});
   // The connection of an earlier version changes nothing for such a request.
   assert.equal(demand(asking(9, 'tools/list'), { isOpen: true }).message.result.resultType, 'complete');
@@ -85,7 +87,7 @@ test('calls run side by side, a refusal is an answer, and a failure inside the s
 
 test('a cancelled call is told to stop and gets no answer, and its id is free only when it has ended', async () => {
   const stops = [];
-  const client = connected((name, input, signal) => new Promise((done) => {
+  const client = connected((name, input, { signal }) => new Promise((done) => {
     if (input.quick) return done({ ok: true });
     return signal.addEventListener('abort', () => { stops.push(name); setImmediate(() => done({ ok: true, late: true })); });
   }));
@@ -100,9 +102,44 @@ test('a cancelled call is told to stop and gets no answer, and its id is free on
   assert.deepEqual([stops, answers.map(({ id, error }) => [id, error?.code])], [['one'], [[undefined, -32600], [1, undefined]]]);
 });
 
+test('a call can send messages for the user while it runs, only when the client asked for them, and none after its end', async () => {
+  const [said, sayers] = [[], {}];
+  const client = connected(async (name, input, { say }) => {
+    sayers[input.as] = say;
+    if (say === null) return { ok: true, isSilent: true };
+    for (const text of ['one', 'two']) said.push(await say(text));
+    if (input.waits) await new Promise(() => {});
+    return { ok: true };
+  });
+  const withToken = (id, progressToken, args) => plain(id, 'tools/call', { name: 'one', arguments: args, _meta: { ...META, progressToken } });
+  client.say(withToken(1, 'token-1', { as: 'first' }), asking(2, 'tools/call', { name: 'one', arguments: { as: 'silent' } }), withToken(3, 7, { as: 'given up', waits: true }));
+  await until(() => said.length === 4 && client.answers().some(({ id }) => id === 1));
+  client.say({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } });
+  await turn();
+  await turn();
+  assert.deepEqual([said, await sayers.first('late'), await sayers['given up']('late'), sayers.silent], [[true, true, true, true], false, false, null]);
+  const messages = client.answers().filter(({ method }) => method === 'notifications/progress').map(({ params }) => params);
+  assert.deepEqual(messages.filter(({ progressToken }) => progressToken === 'token-1'), [{ progressToken: 'token-1', progress: 1, message: 'one' }, { progressToken: 'token-1', progress: 2, message: 'two' }]);
+  assert.deepEqual(messages.filter(({ progressToken }) => progressToken === 7).map(({ progress }) => progress), [1, 2]);
+  const answers = client.answers();
+  assert.ok(answers.findIndex(({ id }) => id === 1) > answers.findLastIndex(({ params }) => params?.progressToken === 'token-1'), 'the answer comes after the last message');
+});
+
+test('a message to a client that is gone did not go out', async () => {
+  const sent = Promise.withResolvers();
+  const client = connected(async (name, input, { say }) => {
+    client.output.destroy();
+    sent.resolve(await say('notice'));
+    return { ok: true };
+  });
+  client.say(plain(1, 'tools/call', { name: 'one', _meta: { ...META, progressToken: 1 } }));
+  assert.equal(await sent.promise, false);
+  await client.end;
+});
+
 test('the end of the input stops all calls, and a message that was not finished is not carried out', async () => {
   const seen = [];
-  const client = connected((name, input, signal) => new Promise((done) => {
+  const client = connected((name, input, { signal }) => new Promise((done) => {
     seen.push(name);
     signal.addEventListener('abort', () => done({ ok: true }));
   }));
@@ -177,7 +214,7 @@ test('nothing more is read while the client does not take the answers', async ()
 
 test('a client that closes its side ends the server, and an input that breaks off is named', async () => {
   const stopped = [];
-  const client = connected((name, input, signal) => new Promise((done) => signal.addEventListener('abort', () => { stopped.push(name); done({ ok: true }); })));
+  const client = connected((name, input, { signal }) => new Promise((done) => signal.addEventListener('abort', () => { stopped.push(name); done({ ok: true }); })));
   client.say(asking(1, 'tools/call', { name: 'one' }));
   await turn();
   client.output.destroy(Object.assign(new Error('gone'), { code: 'EPIPE' }));

@@ -48,13 +48,11 @@ test('review rule 5a: a DONE or open fan-out step with a valid ReviewResult answ
   assert.ok(matchSlot('gate', '5a', input('gate', { runFacts: { ...RUN, ...open }, jobFacts: { validReviewResult: true } })));
 });
 
-for (const kind of ['review', 'gate', 'task', 'seed']) {
+for (const kind of ['review', 'gate', 'seed']) {
   test(`${kind} rule 6 (supervision slot): cancel.json answers cancelled; a fan-out match becomes a qualification`, () => {
     const decided = classifyJob(input(kind, { runFacts: { ...RUN, ...fanout }, jobFacts: { cancelRequested: true, validReviewResult: true } }));
     assert.deepEqual([decided.slot, decided.outcome.state, decided.outcome.failureClass], ['6', 'cancelled', null]);
-    // WHY: review and gate fan-out (rule 5a) and seed fan-out (seed rule 4) are safety findings; the task table has no fan-out rule.
-    const fanoutKind = kind !== 'task';
-    assert.deepEqual(decided.outcome.qualifications ?? [], fanoutKind ? ['fanout_unverified'] : []);
+    assert.deepEqual(decided.outcome.qualifications ?? [], ['fanout_unverified']);
     const beforeAgy = classifyJob(input(kind, { runFacts: null, supervisionFacts: waited(kind === 'gate' ? 'gate_slot' : 'queue'), jobFacts: { cancelRequested: true } }));
     assert.deepEqual([beforeAgy.slot, beforeAgy.outcome.state], ['6', 'cancelled'], 'a cancel during a lease wait ends cancelled');
   });
@@ -79,7 +77,7 @@ test('the notices name a result-to-exit stop and drain survivors and never chang
     { id: 'result_wait_stop' },
     { id: 'drain_survivors', params: { count: 2 } },
   ]);
-  assert.deepEqual(notices('task', input('task'), outcome), []);
+  assert.deepEqual(notices('review', input('review'), outcome), []);
 });
 
 test('across generated fact combinations the supervision slots match only as their rules say', () => {
@@ -87,7 +85,7 @@ test('across generated fact combinations the supervision slots match only as the
   const phases = ['before_prompt', 'after_prompt', 'after_result'];
   forAll(1500, 61, (random) => {
     const pick = (values) => values[Math.floor(random() * values.length)];
-    const kind = pick(['review', 'gate', 'task', 'seed']);
+    const kind = pick(['review', 'gate', 'seed']);
     const cancel = random() < 0.3;
     const withRun = random() < 0.6;
     const bound = pick(['queue', 'gate_slot', null]);

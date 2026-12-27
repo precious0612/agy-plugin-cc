@@ -31,9 +31,9 @@ const SIGNED_IN = 'agy is signed in once to the folder that the plugin keeps for
 const APPROVED = 'A person approves it, or a protected policy of the installation allows it.';
 const NO_PAUSE = 'agy cannot hold such a step until it was announced, so it stays off.';
 
-const ability = (name, { tools = [], conditions = [], limits = [], proof = [], untested = [] }) => Object.freeze({
+const ability = (name, { built = false, tools = [], conditions = [], limits = [], proof = [], untested = [] }) => Object.freeze({
   name,
-  built: false,
+  built,
   tools: Object.freeze(tools),
   conditions: Object.freeze([CONFINED, SIGNED_IN, ...conditions]),
   limits: Object.freeze(limits),
@@ -44,10 +44,12 @@ const ability = (name, { tools = [], conditions = [], limits = [], proof = [], u
 /** @type {readonly Ability[]} */
 export const ABILITIES = Object.freeze([
   ability('text', {
+    built: true,
     limits: [everywhere('agy reaches its model service without a limit on the address.')],
     proof: [shown('agy answered inside the confinement, also after its sign-in had run out.')],
   }),
   ability('read', {
+    built: true,
     tools: ['read_file'],
     limits: [everywhere('A task sees a copy of the approved files. Secrets, links, what git ignores and what your own rules of agy deny or ask about stay out; an ignored file comes in when the request names it.')],
     proof: [shown('agy read a file that it was given, and the folders of the user stayed out of reach.')],
@@ -79,10 +81,33 @@ export const ABILITIES = Object.freeze([
     untested: ['An approved extension inside the confinement.'],
   }),
   ability('resume', {
-    limits: [everywhere('A task goes on only with the rights that it had, never with more.')],
-    untested: ['A second turn of a conversation inside the confinement.'],
+    built: true,
+    limits: [everywhere('A conversation goes on only inside its own task, with no more rights than it had and only while everything that it was offered is still open.')],
+    untested: ['A second turn of a conversation inside the confinement.', 'A conversation that goes on in another folder than the one where it began.'],
   }),
 ]);
+
+/**
+ * The options of agy that a request can choose, each with its values or with the form of a value.
+ *
+ * @type {import('./request.mjs').Options}
+ */
+export const OPTIONS = Object.freeze({
+  model: /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/,
+  effort: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']),
+});
+
+const OPTION_NOTES = Object.freeze({
+  model: 'A name as the command `agy models` lists it. Without one agy decides.',
+  effort: 'Which values a model takes is a matter of agy. Without one agy decides.',
+});
+
+/**
+ * Describes the options for a caller.
+ *
+ * @returns {{name: string, values: readonly string[] | null, note: string}[]} The options; without values where only the form of a value is known here.
+ */
+export const optionsFor = () => Object.entries(OPTIONS).map(([name, accepted]) => ({ name, values: Array.isArray(accepted) ? accepted : null, note: OPTION_NOTES[name] }));
 
 /** What the plugin enforces for every task, so that a request can demand it. */
 export const GUARANTEES = Object.freeze(['confined', 'private_view']);

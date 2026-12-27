@@ -36,7 +36,7 @@ test('nothing is created before the first record, and then only private folders 
   assert.deepEqual([journal.look().records, journal.look().head, journal.look().folders], [[], EMPTY_HEAD, []]);
   assert.deepEqual(journal.append(() => ({ ok: false, code: 'no' })), { ok: false, code: 'no' });
   assert.equal(existsSync(join(state.folder, 'tasks')), false);
-  assert.equal(keepForm(state, journal, form, { requestId: null, now: clock }).ok, true);
+  assert.equal(keepForm(journal, form, { now: clock }).ok, true);
   const folder = folderOf(state, form.task.key);
   assert.deepEqual(readdirSync(folder), ['000001.json']);
   assert.deepEqual([statSync(join(state.folder, 'tasks')), statSync(join(folder, '..')), statSync(folder), statSync(join(folder, '000001.json'))].map(({ mode }) => mode & 0o777), [0o700, 0o700, 0o700, 0o600]);
@@ -229,10 +229,9 @@ test('a sealed form that was read from a file is whole only with every field in 
     protocol: [2, '1', null], operation: ['import', null], instance: [1, null], caller: [['user-1'], null], workspace: [null, 7],
     task: [null, 'task-1', { ...form.task, id: 'task-2' }, { ...form.task, id: '../x' }, { ...form.task, attempt: 0 }, { ...form.task, attempt: '1' }, { ...form.task, extra: 1 }, { ...form.task, key: 'a'.repeat(64) }],
     effective: [null, {}, { ...form.effective, commands: 'yes' }, { ...form.effective, read: ['/etc'] }], named: [null, 'dist/', ['./'], ['../x'], [1]], omitted: [null, ['all'], 'read'], needsApproval: [null, [1], {}],
-    require: [null, [1], 'confined'], options: [null, [], { model: 1 }], limits: [null, [], { seconds: '5' }, { minutes: 5 }], resume: ['job', {}, { job: 1 }, { job: 'job-1', x: 1 }],
+    require: [null, [1], 'confined'], options: [null, [], { model: 1 }], limits: [null, [], { seconds: '5' }, { minutes: 5 }], resume: ['job', {}, 1, { attempt: 1 }, { attempt: 1, conversation: '--x' }, { attempt: 1, conversation: '../x' }, { attempt: 0, conversation: 'c' }, { attempt: 1, conversation: 'c', x: 1 }, { attempt: 1, conversation: 'c' }],
     input: [
-      null, {}, { text }, { text: null, context: null }, { text, context: null, x: 1 }, { text, context: 'c' }, { text: { ...text, bytes: -1 }, context: null }, { text: { ...text, bytes: 1.5 }, context: null },
-      { text: { ...text, sha256: [text.sha256] }, context: null }, { text: { ...text, sha256: { toString: 1, valueOf: 1 } }, context: null }, { text: { ...text, sha256: 'A'.repeat(64) }, context: null }, { text: { ...text, x: 1 }, context: null },
+      null, {}, { text }, { text, context: null }, ...[{ text: null }, { x: 1 }, { context: 'c' }, { outputSchema: {} }, ...[{ bytes: -1 }, { bytes: 1.5 }, { sha256: [text.sha256] }, { sha256: { toString: 1, valueOf: 1 } }, { sha256: 'A'.repeat(64) }, { x: 1 }].map((part) => ({ text: { ...text, ...part } }))].map((part) => ({ text, context: null, outputSchema: null, ...part })),
     ],
   };
   assert.deepEqual(Object.keys(wrong).sort(), Object.keys(form).filter((name) => name !== 'digest').sort());
@@ -310,33 +309,36 @@ test('an attempt is cancelled once, and only one that was prepared', (t) => {
   assert.equal(add(journal, { ...cancelOf(second), task: key }).ok, true);
 });
 
-test('ids that differ only in letter case do not share a task, and a refused form does not use up the request id', (t) => {
+test('a task takes one attempt after the other: with the next number, never beside a running one, and never twice for the same finished work', (t) => {
   const state = stateOf(t);
-  const { journal } = taskIn(state);
-  const other = formFor(state, { task: { id: 'TASK-1' } });
-  const keep = (form) => keepForm(state, journal, form, { requestId: 'request-1', now: clock });
-  assert.equal(keep(other).code, 'invalid_request');
-  assert.equal(existsSync(join(state.folder, 'requests')), false);
-  assert.equal(keep(formFor(state, { text: 'Another text.' })).ok, true);
+  const { journal, form, key } = taskIn(state);
+  const keep = (fields, more) => { const { ok, code } = keepForm(journal, formFor(state, fields), { now: clock, ...more }); return ok ? 'ok' : code; };
+  assert.equal(keep({ task: { id: 'TASK-1' } }), 'invalid_request', 'ids that differ only in letter case do not share a task');
+  assert.equal(keep({ text: 'Another text.' }), 'request_conflict', 'another request for the same attempt');
+  assert.equal(keep({ task: { id: 'task-1', attempt: 3 } }), 'record_conflict', 'a number was left out');
+  const second = { task: { id: 'task-1', attempt: 2 } };
+  const noted = (kind, more = {}) => add(journal, { kind, form: form.digest, task: key, attempt: 1, at: NOW, ...more });
+  assert.equal(noted('release', { action: 'run' }).ok, true);
+  assert.equal(keep(second), 'task_busy');
+  assert.equal(noted('begun', { pid: 7 }).ok, true);
+  assert.equal(keep(second), 'task_busy');
+  assert.equal(noted('ended', { outcome: 'completed', code: 'ok' }).ok, true);
+  assert.equal(keep(second), 'already_answered');
+  for (const other of [{ text: 'Another text.' }, { rights: { read: ['src/'] } }, { options: { model: 'model-a' } }, { context: 'c' }]) {
+    const fresh = stateOf(t);
+    const task = taskIn(fresh);
+    const own = (kind, more = {}) => add(task.journal, { kind, form: task.form.digest, task: task.key, attempt: 1, at: NOW, ...more });
+    for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7 }], ['ended', { outcome: 'completed', code: 'ok' }]]) assert.equal(own(kind, more).ok, true);
+    assert.equal(keepForm(task.journal, formFor(fresh, { ...second, ...other }), { now: clock }).ok, true, JSON.stringify(other));
+  }
 });
 
-test('a request id whose entry was damaged serves nobody, and their number is limited', (t) => {
+test('an attempt that failed can be repeated with the same request', (t) => {
   const state = stateOf(t);
-  const submit = (id, requestId, limits) => {
-    const form = formFor(state, { task: { id } });
-    return keepForm(state, openJournal(state, form.task.key), form, { requestId, now: clock, ...(limits ? { limits } : {}) });
-  };
-  assert.equal(submit('task-1', 'one').ok, true);
-  const folder = join(state.folder, 'requests');
-  const path = join(folder, readdirSync(folder)[0]);
-  const text = readFileSync(path, 'utf8');
-  for (const wrong of ['', '{}', 'null', text.replace('"version": 1', '"version": 2'), text.replace('{', '{"x":1,')]) {
-    writeFileSync(path, wrong);
-    assert.equal(submit('task-1', 'one').code, 'state_integrity_unproven', wrong);
-  }
-  assert.equal(submit('task-2', 'two', limitsWith({ requests: 1 })).code, 'quota_exceeded');
-  assert.equal(submit('task-2', 'two', limitsWith({ requests: 2 })).ok, true);
-  assert.equal(submit('task-3', null, limitsWith({ requests: 0 })).ok, true, 'a request without an id needs no entry');
+  const { journal, form, key } = taskIn(state);
+  for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7 }], ['ended', { outcome: 'failed', code: 'network_error' }]]) assert.equal(add(journal, { kind, form: form.digest, task: key, attempt: 1, at: NOW, ...more }).ok, true);
+  const kept = keepForm(journal, formFor(state, { task: { id: 'task-1', attempt: 2 } }), { now: clock });
+  assert.deepEqual([kept.ok, kept.repeated, kept.form.input], [true, false, form.input]);
 });
 
 test('the number of tasks with records is limited, also for programs at the same moment, and a refused one leaves nothing', async (t) => {
@@ -348,9 +350,9 @@ test('the number of tasks with records is limited, also for programs at the same
   assert.ok(kept <= 3, `${kept} tasks`);
   assert.ok(answers.every(({ ok, code }) => ok || code === 'quota_exceeded' || code === 'state_unavailable'));
   assert.equal(readdirSync(join(state.folder, 'tasks')).length, kept);
-  for (const form of forms) if (readdirSync(join(state.folder, 'tasks')).length < 3) assert.equal(keepForm(state, openJournal(state, form.task.key, { limits }), form, { requestId: null, limits, now: clock }).ok, true);
+  for (const form of forms) if (readdirSync(join(state.folder, 'tasks')).length < 3) assert.equal(keepForm(openJournal(state, form.task.key, { limits }), form, { now: clock }).ok, true);
   const last = formFor(state, { task: { id: 'one-more' } });
-  assert.equal(keepForm(state, openJournal(state, last.task.key, { limits }), last, { requestId: null, limits, now: clock }).code, 'quota_exceeded');
+  assert.equal(keepForm(openJournal(state, last.task.key, { limits }), last, { now: clock }).code, 'quota_exceeded');
   assert.equal(readdirSync(join(state.folder, 'tasks')).length, 3);
 });
 
@@ -441,7 +443,7 @@ test('a limit that was lowered later still lets a task close what is open', (t) 
 test('a folder that others can enter or that cannot be written gives a refusal without a path', (t) => {
   const state = stateOf(t);
   const form = formFor(state);
-  const keep = () => keepForm(state, openJournal(state, form.task.key), form, { requestId: null, now: clock });
+  const keep = () => keepForm(openJournal(state, form.task.key), form, { now: clock });
   mkdirSync(join(state.folder, 'tasks'));
   chmodSync(join(state.folder, 'tasks'), 0o755);
   assert.equal(keep().code, 'state_unavailable');
@@ -466,13 +468,13 @@ test('a record of another program that came first is never trusted, although thi
   assert.deepEqual([journal.look().trusted, journal.look().foreign], [new Set([0, 2]), 1]);
 });
 
-test('a request id belongs to one caller of one installation', (t) => {
+test('the id of a task belongs to one caller of one installation', (t) => {
   const [state, second] = [stateOf(t), stateOf(t)];
   const submit = (at, caller, text) => {
     const form = formFor(at, { text }, caller);
-    return keepForm(at, openJournal(at, form.task.key), form, { requestId: 'one', now: clock });
+    return keepForm(openJournal(at, form.task.key), form, { now: clock });
   };
   assert.deepEqual([submit(state, 'user-1', 'a').ok, submit(state, 'user-2', 'b').ok, submit(second, 'user-1', 'c').ok], [true, true, true]);
   assert.equal(submit(state, 'user-2', 'c').code, 'request_conflict');
-  assert.equal(new Set(readdirSync(join(state.folder, 'requests')).concat(readdirSync(join(second.folder, 'requests')))).size, 3);
+  assert.equal(new Set(readdirSync(join(state.folder, 'tasks')).concat(readdirSync(join(second.folder, 'tasks')))).size, 3);
 });

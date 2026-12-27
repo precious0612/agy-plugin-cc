@@ -37,8 +37,9 @@ test('what this version cannot do, and what does not fit any more, is refused be
     assert.deepEqual([ok, place.kinds()], [false, ['prepared', 'notice']], code);
     return code;
   };
-  const unfit = { resume: { job: 'j' }, options: { model: 'x' }, input: { ...form.input, context: { bytes: 1, sha256: 'x' } } };
-  for (const [name, value] of Object.entries(unfit)) assert.equal(await without({ form: { ...form, [name]: value } }), 'capability_unavailable', name);
+  assert.equal(await without({ situation: { ...place.situation, isGuarded: false } }), 'instance_unbound', 'a server into which somebody could load code');
+  assert.equal(await without({ situation: { ...place.situation, confinement: refuse('confinement_unavailable', 'r') } }), 'confinement_unavailable');
+  for (const texts of [{ context: 'added' }, { outputSchema: '{}' }]) assert.equal(await without({ texts: { text: place.text, context: null, outputSchema: null, ...texts } }), 'request_changed');
   assert.equal(await without({ form: { ...form, effective: { ...form.effective, read: ['./'] } } }), 'view_unavailable', 'a task with files needs a project');
   assert.equal(await without({}, { env: { ...place.env, AGYCC_DELEGATED: '1' } }), 'right_not_granted');
   const proxied = await place.start({}, { env: { ...place.env, HTTPS_PROXY: 'http://u:synthetic@proxy.example' } });
@@ -162,8 +163,11 @@ test('a cancel or damaged records during a run end it', async (t) => {
 });
 
 test('an end is named by what decided it, and a stop after the result does not take the result back', () => {
-  const fine = { exit: { code: 0, signal: null }, resultStatus: 'success', finishedReason: null, agyError: null, denials: [], structuredOutput: null };
-  const ran = (fields = {}) => ({ state: 'ran', stop: null, foreign: null, facts: fine, ...fields });
+  const fine = { exit: { code: 0, signal: null }, resultStatus: 'success', finishedReason: null, agyError: null, denials: [], structuredOutput: null, response: 'An answer.' };
+  const ran = (fields = {}) => ({ state: 'ran', stop: null, foreign: null, facts: fine, startup: { matches: [] }, billing: { failureClass: null }, ...fields });
+  const signedOut = { startup: { matches: [{ failureClass: 'auth_required' }] } };
+  const spent = { billing: { failureClass: 'quota_exhausted' } };
+  const failing = { ...fine, exit: { code: 1, signal: null }, resultStatus: null };
   const stopped = (trigger, phase = 'after_prompt') => ran({ stop: { trigger, phase } });
   const rows = [
     [{ state: 'cancelled', code: 'cancelled' }, 'cancelled', 'cancelled'], [{ state: 'lost', code: 'records_lost' }, 'refused', 'records_lost'], [{ state: 'refused', code: 'binary_changed' }, 'refused', 'binary_changed'],
@@ -173,7 +177,15 @@ test('an end is named by what decided it, and a stop after the result does not t
     [ran({ facts: { ...fine, pluginStop: { reason: 'cancelled' } } }), 'cancelled', 'cancelled'], [ran({ facts: { ...fine, pluginStop: { reason: 'binary_changed' } } }), 'refused', 'binary_changed'],
     [ran(), 'completed', 'ok'], [ran({ facts: { ...fine, exit: { code: 3, signal: null } } }), 'failed', 'agent_error'],
   ];
-  for (const [report, outcome, code] of rows) assert.deepEqual(endOf(report), { outcome, code }, JSON.stringify(report));
+  // What agy says about its account names the cause where the end has none of its own, and only there.
+  const caused = [
+    [ran({ facts: failing, ...signedOut }), 'failed', 'auth_required'], [ran({ facts: failing, ...signedOut, ...spent }), 'failed', 'quota_exhausted'], [{ ...stopped('startup', 'before_prompt'), ...signedOut }, 'stopped', 'auth_required'],
+    [{ ...stopped('stalled'), ...spent }, 'stopped', 'stalled'], [{ ...stopped('cancel'), ...spent }, 'cancelled', 'cancelled'], [ran(spent), 'completed', 'ok'], [ran({ foreign: 'run_command', ...spent }), 'stopped', 'foreign_step'],
+    [ran({ facts: { ...failing, conversationNotFound: true }, ...signedOut }), 'failed', 'conversation_not_found'], [ran({ facts: { ...fine, response: ' \n' } }), 'failed', 'no_answer'], [ran({ facts: { ...fine, response: null }, ...spent }), 'failed', 'quota_exhausted'], [ran({ facts: { ...fine, response: '', structuredOutput: { a: 1 } } }), 'completed', 'ok'],
+  ];
+  for (const [report, outcome, code] of [...rows, ...caused]) assert.deepEqual(endOf(report), { outcome, code }, JSON.stringify(report));
+  const schema = { type: 'object', required: ['a'], properties: { a: { type: 'string' } } };
+  assert.deepEqual([{ a: 'x' }, { a: 1 }, null].map((structuredOutput) => endOf(ran({ facts: { ...fine, structuredOutput } }), schema).code), ['ok', 'schema_invalid', 'schema_invalid']);
 });
 
 test('a caller can make the time of a run shorter, never longer', () => {

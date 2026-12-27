@@ -6,7 +6,6 @@ import * as reviewRules from './outcome-review.mjs';
 import * as seedRules from './outcome-seed.mjs';
 import * as startupRules from './outcome-startup.mjs';
 import * as supervisionRules from './outcome-supervision.mjs';
-import * as taskRules from './outcome-task.mjs';
 import { validate } from './schema-check.mjs';
 
 /**
@@ -39,7 +38,7 @@ import { validate } from './schema-check.mjs';
  * Everything that the rule slots read about one finished job.
  *
  * @typedef {object} ClassifyInput
- * @property {'review' | 'task' | 'gate' | 'seed'} kind - The job kind.
+ * @property {'review' | 'gate' | 'seed'} kind - The job kind.
  * @property {object} request - The request of the job.
  * @property {import('./agy-events.mjs').RunFacts | null} runFacts - The facts of the agy run, or null when no agy process started.
  * @property {object | null} supervisionFacts - The facts of the supervision loop: stops with their reasons, lease and slot waits.
@@ -131,7 +130,6 @@ export const classify = (facts, expectation) => {
 };
 
 const REVIEW = reviewRules;
-const TASK = taskRules;
 const SEED = seedRules;
 const GATE = gateRules;
 const STARTUP = startupRules;
@@ -139,15 +137,14 @@ const SUPERVISION = supervisionRules;
 
 // INVARIANT: the cancel slot follows the pre-prompt rules 1 to 3 and precedes the safety rules, so a
 // cancelled job shows cancelled at once and a safety finding becomes a qualification.
-const PRE_PROMPT_SLOTS = (kindModule, profileOwner) => [
+const PRE_PROMPT_SLOTS = [
   ['2:interrupted', REVIEW],
   ['2:usage_error', REVIEW],
   ['2:config_error', REVIEW],
   ['2:startup', STARTUP],
-  ...(kindModule === TASK ? [['2:conversation_not_found', TASK]] : []),
   ['2:agent_error', REVIEW],
   ['3:startup', STARTUP],
-  ['3:profile_unconfirmed', profileOwner],
+  ['3:profile_unconfirmed', REVIEW],
   ['6', SUPERVISION],
 ];
 
@@ -169,7 +166,7 @@ const reviewTable = (gate) => [
   ['1b', SUPERVISION],
   ['1:agy_unavailable', STARTUP],
   ['1', REVIEW],
-  ...PRE_PROMPT_SLOTS(REVIEW, REVIEW),
+  ...PRE_PROMPT_SLOTS,
   ['4', REVIEW],
   ['5', REVIEW],
   ...STOP_SLOTS(gate),
@@ -190,27 +187,11 @@ const reviewTable = (gate) => [
 export const RULE_TABLES = Object.freeze({
   review: Object.freeze(reviewTable(false)),
   gate: Object.freeze(reviewTable(true)),
-  task: Object.freeze([
-    ['1:agy_unavailable', STARTUP],
-    ['1', TASK],
-    ...PRE_PROMPT_SLOTS(TASK, TASK),
-    ['4', TASK],
-    ['4a', TASK],
-    ['5', TASK],
-    ...STOP_SLOTS(false),
-    ['9', TASK],
-    ['10', TASK],
-    ['11', TASK],
-    ['12:billing', STARTUP],
-    ['12', TASK],
-    ['13', TASK],
-    ['14', TASK],
-  ]),
   seed: Object.freeze([
     ['0', SEED],
     ['1:agy_unavailable', STARTUP],
     ['1', SEED],
-    ...PRE_PROMPT_SLOTS(SEED, REVIEW),
+    ...PRE_PROMPT_SLOTS,
     ['4', SEED],
     ['5', SEED],
     ...STOP_SLOTS(false),
@@ -222,7 +203,7 @@ export const RULE_TABLES = Object.freeze({
 });
 
 /** The kind module that decides the job state of a match without one. */
-export const KIND_MODULES = Object.freeze({ review: REVIEW, gate: GATE, task: TASK, seed: SEED });
+export const KIND_MODULES = Object.freeze({ review: REVIEW, gate: GATE, seed: SEED });
 
 /** The safety slots whose matches become qualifications when the cancel slot decides. */
 export const SAFETY_SLOTS = Object.freeze(new Set(['4', '4a', '5', '5a']));

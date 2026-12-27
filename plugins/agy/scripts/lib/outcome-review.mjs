@@ -21,7 +21,7 @@ export const ACTIVE = true;
  * @property {string | null} [contextDir] - The context folder of the run, or null in inline mode.
  * @property {{stubs?: object[], skipped?: object[]}} [manifest] -The input record: input mode, stubs and skipped files.
  * @property {{stepIndex: number | null, path: string, resolved: string | null, inside: boolean}[]} [readPaths] - The path of each read step that reached DONE or stayed open, resolved as the operating system resolves it after the run; `inside` is true within the repository root or the context folder. Review and gate jobs both record it.
- * @property {{before: import('./task-result.mjs').TaskDriftRecord, after: import('./task-result.mjs').TaskDriftRecord | null, change: {changed: boolean, partial?: boolean, added: string[], removed: string[], modified: string[]} | null}} [drift] - The drift records before the git facts and after the drain, and their difference.
+ * @property {{before: object, after: object | null, change: {changed: boolean, partial?: boolean, added: string[], removed: string[], modified: string[]} | null}} [drift] - What was noted about the project before the git facts and after the drain, and the difference.
  * @property {string[]} [missingGitProtections] - The labels of the git protections that the installed git lacks.
  * @property {boolean} [dirtyBranchReview] - Whether a branch review found a dirty working tree in its first drift record.
  * @property {string[]} [knownPaths] - The repository and diff paths that the location check of the review result accepts.

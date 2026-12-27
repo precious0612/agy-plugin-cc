@@ -138,7 +138,7 @@ test(nameOf('A10-02'), async (t) => {
   const head = forge({ kind: 'release', form: form.digest, task: form.task.key, attempt: 1, action: 'run', at: Date.now() });
   assert.equal((await place.start()).code, 'already_released');
   // Nor does the supervisor start anything without a grant from the pipe.
-  const grant = writeGrant({ args: ['--instance', place.file], form, text: place.text, program: { path: 'p', identity: { size: 1, mtimeMs: 1, dev: 1, ino: 1 } }, memory: { count: 3, head } });
+  const grant = writeGrant({ args: ['--instance', place.file], form, texts: { text: place.text, context: null, outputSchema: null }, program: { path: 'p', identity: { size: 1, mtimeMs: 1, dev: 1, ino: 1 } }, memory: { count: 3, head } });
   for (const [input, args] of [[null, []], ['', []], [grant.slice(0, -1), []], [`${grant}x`, []], ['{}\n', [grant]]]) assert.equal(await supervisorWith(input, place.env, args), 2);
   assert.deepEqual([countsOf(place), place.kinds()], [nothing, ['prepared', 'notice', 'release']]);
 });

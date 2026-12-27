@@ -78,7 +78,7 @@ export const sealedOf = (fields, around) => {
   const request = requestOf(fields);
   const decision = authorize(request, circumstances(around));
   if (!decision.ok) throw new Error(`the request of the test is not authorized: ${decision.code}, ${decision.reason}`);
-  return seal(ORIGIN, request, decision);
+  return seal(ORIGIN, request, decision, request.resume === null ? null : 'conversation-1');
 };
 
 /**

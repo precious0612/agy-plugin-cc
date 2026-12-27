@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CLAIM_MS, GRANT_BYTES, isSealedText, isStale, presentProblem, readGrant, writeGrant } from '../plugins/agy/scripts/lib/grant.mjs';
+import { CLAIM_MS, GRANT_BYTES, isStale, presentProblem, readGrant, writeGrant } from '../plugins/agy/scripts/lib/grant.mjs';
+import { areSealed } from '../plugins/agy/scripts/lib/submission.mjs';
 import { openJournal } from '../plugins/agy/scripts/lib/journal.mjs';
 import { rememberLimits, rememberedLimits } from '../plugins/agy/scripts/lib/remembered-limits.mjs';
 import { NO_RIGHTS } from '../plugins/agy/scripts/lib/rights.mjs';
@@ -110,7 +111,7 @@ test('a journal goes on with the memory of another program, and sees what was ch
 
 const grantFor = (state, fields = {}) => {
   const { text = 'Summarize this text.', ...rest } = fields;
-  return { args: ['--host', 'claude'], form: formFor(state, { text }), text, program: PROGRAM, memory: { count: 2, head: DIGEST }, ...rest };
+  return { args: ['--host', 'claude'], form: formFor(state, { text }), texts: { text, context: null, outputSchema: null }, program: PROGRAM, memory: { count: 2, head: DIGEST }, ...rest };
 };
 const bytesOf = (content) => Buffer.from(writeGrant(content));
 
@@ -119,13 +120,14 @@ test('a grant arrives with exactly the text that was sealed, whatever it holds',
   forAll(300, 421, (random) => {
     const text = `${randomString(random, ' \t\r\n"\'\\中文é😀{}\u0000\u2028a', 40)}x${randomString(random, ' \r\n中', 5)}`;
     const grant = readGrant(bytesOf(grantFor(state, { text })));
-    assert.equal(grant?.text, text);
+    assert.equal(grant?.texts.text, text);
     assert.equal(grant.form.input.text.bytes, Buffer.byteLength(text));
   });
   const largest = `x${'\u0001'.repeat(64 * 1024 - 1)}`;
-  const bytes = bytesOf(grantFor(state, { text: largest }));
+  const outputSchema = JSON.stringify({ description: '\u0001'.repeat(10_000) });
+  const bytes = bytesOf(grantFor(state, { form: formFor(state, { text: largest, context: largest, outputSchema: JSON.parse(outputSchema) }), texts: { text: largest, context: largest, outputSchema } }));
   assert.ok(bytes.length < GRANT_BYTES);
-  assert.equal(readGrant(bytes).text, largest);
+  assert.deepEqual(readGrant(bytes).texts, { text: largest, context: largest, outputSchema });
 });
 
 test('a grant that is cut, changed, has another form or another text is none', (t) => {
@@ -137,7 +139,7 @@ test('a grant that is cut, changed, has another form or another text is none', (
   for (const added of [Buffer.concat([bytes, bytes]), Buffer.concat([bytes, Buffer.from('\n')]), Buffer.concat([Buffer.from([0xff]), bytes]), Buffer.concat([Buffer.from('\ufeff'), bytes]), Buffer.from('null\n'), Buffer.from('[]\n')]) assert.equal(readGrant(added), null);
   assert.equal(readGrant(Buffer.concat([Buffer.alloc(GRANT_BYTES, ' '), bytes])), null, 'too long');
   const wrong = {
-    args: [null, 'x', [1]], form: [null, {}, { ...whole.form, digest: DIGEST }, { ...whole.form, caller: 'other' }], text: [null, 1, 'Summarize this text. ', 'Summarize this text'],
+    args: [null, 'x', [1]], form: [null, {}, { ...whole.form, digest: DIGEST }, { ...whole.form, caller: 'other' }], texts: [null, 1, [], { text: whole.texts.text }, ...[{ text: 'Summarize this text. ' }, { text: 'Summarize this text' }, { text: null }, { context: '' }, { outputSchema: '{}' }, { more: null }].map((part) => ({ ...whole.texts, ...part }))],
     program: [null, {}, { ...PROGRAM, path: 1 }, { ...PROGRAM, identity: null }, { ...PROGRAM, identity: { ...PROGRAM.identity, ino: '3' } }, { ...PROGRAM, extra: 1 }],
     memory: [null, {}, { count: 0, head: DIGEST }, { count: 1, head: 'x' }, { count: 1.5, head: DIGEST }],
   };
@@ -148,12 +150,14 @@ test('a grant that is cut, changed, has another form or another text is none', (
   assert.equal(readGrant(Buffer.from(`${JSON.stringify({ ...whole, version: 2 })}\n`)), null);
 });
 
-test('only the sealed text counts as sealed, and half of a character pair never does', (t) => {
+test('only the sealed texts count as sealed, and half of a character pair never does', (t) => {
   const state = stateOf(t);
-  const form = formFor(state, { text: 'a\r\n ' });
-  assert.deepEqual(['a\r\n ', 'a\n ', 'a\r\n', 'a\r\n  '].map((text) => isSealedText(form, text)), [true, false, false, false]);
+  const form = formFor(state, { text: 'a\r\n ', context: 'c' });
+  const isSealed = (one, text, context = 'c') => areSealed(one, { text, context, outputSchema: null });
+  assert.deepEqual(['a\r\n ', 'a\n ', 'a\r\n', 'a\r\n  '].map((text) => isSealed(form, text)), [true, false, false, false]);
+  assert.deepEqual([isSealed(form, 'a\r\n ', 'C'), isSealed(form, 'a\r\n ', null), isSealed(formFor(state, { text: 'a' }), 'a')], [false, false, false]);
   const replaced = formFor(state, { text: '\ufffd' });
-  assert.deepEqual([isSealedText(replaced, '\ufffd'), isSealedText(replaced, '\ud800')], [true, false], 'both have the same bytes');
+  assert.deepEqual([isSealed(replaced, '\ufffd', null), isSealed(replaced, '\ud800', null)], [true, false], 'both have the same bytes');
 });
 
 test('a claim holds for a minute and not before its time', () => {
@@ -178,7 +182,7 @@ test('what was granted must still agree with the installation, the caller, the w
 test('an installation keeps every limit that it once declared, and only a protected file or the host needs no memory', (t) => {
   const state = stateOf(t);
   const wide = instanceWith({ read: ['./'], commands: true });
-  assert.deepEqual([rememberedLimits(null, wide), rememberedLimits(state, wide)], [{ ok: true, limits: null }, { ok: true, limits: null }]);
+  assert.deepEqual(rememberedLimits(state, wide), { ok: true, limits: null });
   assert.deepEqual(rememberLimits(state, wide).limits, wide.limits);
   assert.deepEqual(rememberLimits(state, instanceWith({ read: ['src/'], webSearch: true })).limits, { ...NO_RIGHTS, read: ['src/'] });
   // The declaration is wide again, or lost: what was declared in between still counts.

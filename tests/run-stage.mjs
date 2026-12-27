@@ -2,6 +2,7 @@
 /** @file Runs the stand-in agy through the module that alone may start it, with short bounds, and counts from outside what was started and what text arrived. */
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -19,6 +20,14 @@ export const FAST = Object.freeze({
   cancelWatchMs: 100, 'census.otherMs': 1000, 'census.commandWorkMs': 400, 'census.survivorRecheckMs': 300,
   interruptGraceMs: 1000, terminateGraceMs: 800, descendantGraceMs: 800, containmentWaitMs: 1500, pipeDrainMs: 1000,
 });
+
+/**
+ * The condition of a test that needs a list of all programs.
+ *
+ * WHY: some hosts give none, and then nobody can tell which programs a run started and whether they
+ * have ended. The checks of the project run where there is one.
+ */
+export const NEEDS_LIST = Object.freeze({ skip: process.env.CI === undefined && spawnSync('ps', ['-A']).status !== 0 && 'this host gives no list of programs' });
 
 /** An isolation that isolates nothing, so that the stand-in runs on every host. */
 export const OPEN = Object.freeze({ ok: true, provider: 'none', limits: [], setup: spawnDetached, run: spawnDetached });
@@ -139,7 +148,7 @@ export const runHere = async (place, { text = 'Say hello.', shorter = {}, progra
   const told = [];
   mkdirSync(place.folder, { mode: 0o700 });
   const folders = layOut(place.folder);
-  const agent = agentOf({ attempt: 1, files: folders.files, hasProject: false });
+  const agent = agentOf({ conversation: 1, files: folders.files, hasProject: false, hasContext: false });
   const { home } = openHome({ folder: join(place.data, 'state') }, 'conversation', agent);
   const limits = bounds('task', 'task-read-only', { platform: process.platform, shorter: { ...FAST, ...shorter } });
   const report = await runAgent({ program, text, folders, home, agent: agent.name, tools, limits }, {

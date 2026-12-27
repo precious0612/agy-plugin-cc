@@ -2,7 +2,7 @@
 /** @file Keeps the reservations as empty files whose names hold the sizes, so that programs at the same moment can never reserve more than the limits together. */
 
 import { readdirSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { onDisk, privateFolder } from './private-folder.mjs';
 import { refuse } from './refusal.mjs';
 import { LIMITS, counted, hintsOf, judge, nameOf, rankOf, reservationOf, usageOf } from './space-rule.mjs';
@@ -25,7 +25,8 @@ const parsed = (name) => {
 };
 
 const freeBytes = (state) => {
-  const { bavail, bsize } = statfsSync(state.folder);
+  // The data folder above is there before the first task, too.
+  const { bavail, bsize } = statfsSync(dirname(state.folder));
   return bavail * bsize;
 };
 

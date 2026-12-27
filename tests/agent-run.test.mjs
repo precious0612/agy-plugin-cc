@@ -2,7 +2,6 @@
 /** @file Checks one run of agy with a stand-in: that exactly the text arrives, and only after agy has shown its rules, that nothing starts twice or as another program, that each rule stops a run in time, and that nothing of it is left. */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -11,10 +10,7 @@ import { askAgent, versionIn } from '../plugins/agy/scripts/lib/agent-questions.
 import { endOf } from '../plugins/agy/scripts/lib/job-supervisor.mjs';
 import { spawnDetached } from '../plugins/agy/scripts/lib/process.mjs';
 import { FIXTURES, makeTempDir } from './helpers.mjs';
-import { OPEN, answering, leftIn, placeOf, runHere, seenBy } from './run-stage.mjs';
-
-// WHY: some hosts give no list of all programs, and then nobody can tell which ones a run started. The checks of the project run where there is one.
-const NEEDS_LIST = { skip: process.env.CI === undefined && spawnSync('ps', ['-A']).status !== 0 && 'this host gives no list of programs' };
+import { NEEDS_LIST, OPEN, answering, leftIn, placeOf, runHere, seenBy } from './run-stage.mjs';
 
 const SCRIPTED = (name) => ({ fixture: `1.5.25/${name}`, mode: 'B-script' });
 // The recordings use tools that no task gets today. The rules for a working and a hanging tool stay the same for the ones that later tasks get.

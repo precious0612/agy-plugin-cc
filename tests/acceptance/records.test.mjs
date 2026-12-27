@@ -19,7 +19,8 @@ const fileOf = (path, bytes, fields = {}) => ({ area: 'work', path, class: 'exch
 test(nameOf('A8-15'), (t) => {
   const state = stateOf(t);
   const form = formFor(state);
-  const submit = () => keepForm(state, openJournal(state, form.task.key), formFor(state), { requestId: 'request-1', now: clock });
+  // The task and its attempt are what marks a request.
+  const submit = () => keepForm(openJournal(state, form.task.key), formFor(state), { now: clock });
   const first = submit();
   assert.deepEqual([first.ok, first.repeated, first.form.digest], [true, false, form.digest]);
   const records = () => openJournal(state, form.task.key).look().records;
@@ -27,24 +28,24 @@ test(nameOf('A8-15'), (t) => {
   const second = submit();
   assert.deepEqual([second.ok, second.repeated, second.form], [true, true, first.form]);
   assert.deepEqual(records(), before);
-  // A crash between the request id and the first record leaves only the id; the repeated request then completes it.
-  rmSync(join(state.folder, 'tasks'), { recursive: true });
+  // A crash right after the folders of the task leaves no record; the repeated request then completes it.
+  rmSync(join(state.folder, 'tasks', form.task.key, 'journal', '000001.json'));
   assert.deepEqual([submit().ok, records().length], [true, 1]);
 });
 
 test(nameOf('A8-16'), (t) => {
   const state = stateOf(t);
-  const submit = (fields, requestId = 'request-1') => {
+  const submit = (fields) => {
     const form = formFor(state, fields);
-    return keepForm(state, openJournal(state, form.task.key), form, { requestId, now: clock });
+    return keepForm(openJournal(state, form.task.key), form, { now: clock });
   };
   assert.equal(submit().ok, true);
   const before = readdirSync(state.folder, { recursive: true }).length;
-  for (const fields of [{ text: 'Another text.' }, { rights: { write: ['src/'] } }, { task: { id: 'task-2' } }, { task: { id: 'task-1', attempt: 2 } }]) {
+  for (const fields of [{ text: 'Another text.' }, { rights: { write: ['src/'] } }, { rights: { read: ['./'] } }, { context: 'c' }, { options: { effort: 'high' } }, { limits: { seconds: 5 } }]) {
     assert.equal(submit(fields).code, 'request_conflict', JSON.stringify(fields));
   }
   assert.equal(readdirSync(state.folder, { recursive: true }).length, before, 'a refused request leaves nothing');
-  assert.equal(submit({ task: { id: 'task-2' } }, 'request-2').ok, true);
+  assert.equal(submit({ task: { id: 'task-2' }, text: 'Another text.' }).ok, true);
 });
 
 test(nameOf('A9-10'), (t) => {

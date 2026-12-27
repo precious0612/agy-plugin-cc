@@ -19,7 +19,6 @@ export const MOST = 999_999_999_999_999;
  * @property {Size} installation - The material of all tasks together.
  * @property {{records: number, bytes: number}} journal - The records of one task, apart from its material.
  * @property {number} tasks - The number of tasks with records.
- * @property {number} requests - The number of remembered request ids.
  */
 
 /** @typedef {{bytes: number, entries: number}} Size */
@@ -30,7 +29,6 @@ export const LIMITS = Object.freeze({
   installation: Object.freeze({ bytes: 1024 * MIB, entries: 25_000 }),
   journal: Object.freeze({ records: 400, bytes: MIB }),
   tasks: 1000,
-  requests: 10_000,
 });
 
 /**

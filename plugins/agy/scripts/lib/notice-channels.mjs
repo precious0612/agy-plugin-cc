@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Defines the channels through which a notice can reach the user of a host, when a notice of each counts, and on which hosts each was observed to work. */
+/** @file Defines the channels through which a notice can reach the user of a host: how each shows it, when a notice of each counts, and on which hosts each was observed to work. */
+
+/**
+ * What a channel needs to show a notice.
+ *
+ * @typedef {object} Showing
+ * @property {(text: string) => Promise<boolean>} say - Sends a text for the user and tells whether it went out.
+ * @property {() => number} now - The clock in milliseconds.
+ * @property {(ms: number) => Promise<void>} pause - Waits.
+ */
 
 /**
  * A way to show a notice before an action starts.
@@ -10,9 +19,12 @@
  *
  * @typedef {object} NoticeChannel
  * @property {'channel_emitted' | 'host_receipt'} level - What a notice of the channel proves: that it was sent where the user can see it, or that the host confirmed its display. Neither proves that anybody read it.
+ * @property {(lines: readonly string[], showing: Showing) => Promise<{at: number, evidence: Record<string, number>} | null>} show - Shows a notice and gives the moment when it was complete with the evidence of the channel, or null when it did not go out as a whole.
  * @property {(notice: {at: number, evidence: Record<string, number>}, moment: number) => boolean} wasGiven - Tells whether the notice was completely shown by then, so that a person could decide with it. How long the person takes does not matter.
  * @property {(notice: {at: number, evidence: Record<string, number>}, moment: number) => boolean} isCurrent - Tells whether the action may start on this notice then.
  */
+
+const BETWEEN_MS = 1000;
 
 /**
  * Progress messages of a running call, repeated until the action starts.
@@ -34,25 +46,51 @@ export const REPEATED_PROGRESS = Object.freeze({
   leadMs: 3000,
   /** How old the last message may be when the action starts. */
   freshMs: 10_000,
+  show: async (lines, { say, now, pause }) => {
+    const text = lines.join('\n');
+    if ((await say(text)) !== true) return null;
+    const firstAt = now();
+    for (let sent = 1; sent < REPEATED_PROGRESS.messages; sent += 1) {
+      await pause(BETWEEN_MS);
+      if ((await say(text)) !== true) return null;
+    }
+    const lastAt = now();
+    // The last message stays on the screen until the call goes on. A timer can end a moment before its time.
+    for (let left = firstAt + REPEATED_PROGRESS.leadMs - now(); left > 0; left = firstAt + REPEATED_PROGRESS.leadMs - now()) await pause(left);
+    return { at: lastAt, evidence: { firstAt, lastAt, messages: REPEATED_PROGRESS.messages } };
+  },
   wasGiven: ({ at, evidence: { firstAt, lastAt, messages } }) => messages >= REPEATED_PROGRESS.messages && lastAt - firstAt >= REPEATED_PROGRESS.spreadMs && lastAt <= at,
   isCurrent: (notice, moment) =>
     REPEATED_PROGRESS.wasGiven(notice, moment) && moment - notice.evidence.firstAt >= REPEATED_PROGRESS.leadMs && moment - notice.evidence.lastAt <= REPEATED_PROGRESS.freshMs,
 });
 
+/**
+ * One progress message to a program whose installation says that it shows each of them at once.
+ *
+ * @type {Readonly<NoticeChannel>}
+ */
+export const DECLARED_PROGRESS = Object.freeze({
+  level: 'channel_emitted',
+  show: async (lines, { say, now }) => ((await say(lines.join('\n'))) === true ? { at: now(), evidence: {} } : null),
+  wasGiven: () => true,
+  isCurrent: () => true,
+});
+
 const NONE = Object.freeze({});
 
-// WHY: a channel is listed for a host only after a person saw the notice there before the action started. Without that, nothing starts from the host.
-const OBSERVED = Object.freeze([
+// WHY: a channel is listed for a host only after a person saw the notice there before the action started, or when the owner of the installation answers for the display. Without that, nothing starts from the host.
+const KNOWN = Object.freeze([
   Object.freeze({ client: 'claude-code', surface: 'terminal', channels: Object.freeze({ repeated_progress: REPEATED_PROGRESS }) }),
+  Object.freeze({ client: null, surface: 'declared', channels: Object.freeze({ declared_progress: DECLARED_PROGRESS }) }),
 ]);
 
 /**
- * Finds the channels that were observed to work on a host.
+ * Finds the channels that work on a host.
  *
  * The facts about the host come from the component itself, which knows by whom and where it was
- * started. They never come from a request, a label or a text of a task.
+ * started, and from its installation. They never come from a request, a label or a text of a task.
  *
- * @param {{client?: string, surface?: string}} host - The program that shows the notices, and the kind of its display.
+ * @param {{client?: string | null, surface?: string}} host - The program that shows the notices, and the kind of its display.
  * @returns {Readonly<Record<string, NoticeChannel>>} The channels by their names; none for a host that was not observed.
  */
-export const channelsOf = ({ client, surface }) => OBSERVED.find((known) => known.client === client && known.surface === surface)?.channels ?? NONE;
+export const channelsOf = ({ client, surface }) => KNOWN.find((known) => known.client === client && known.surface === surface)?.channels ?? NONE;

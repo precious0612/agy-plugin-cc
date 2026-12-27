@@ -96,12 +96,13 @@ test('a wish within a limit never allows more than the limit, and a wish beyond 
 // What a host mode without changes leaves of every right that could change something.
 const UNCHANGING = { write: [], commands: false, connectors: false, subagents: false, extensions: false };
 const anyPolicy = (random) => ({ trusted: random() < 0.7, standing: anyRights(random), narrower: random() < 0.5 });
+const RESUMING = Object.freeze({ task: { id: 'task-1', attempt: 2 }, resume: 1 });
 const anyCall = (random) => {
   const asked = Object.fromEntries(Object.entries(anyRights(random)).filter(() => random() < 0.5));
   const fields = {
     rights: asked,
     optional: some(random, RIGHT_NAMES.filter((name) => name !== 'write')),
-    ...(random() < 0.4 ? { resume: { job: 'job-1' } } : {}),
+    ...(random() < 0.4 ? RESUMING : {}),
   };
   const wide = () => (random() < 0.5 ? ALL_RIGHTS : anyRights(random));
   const around = circumstances({
@@ -184,9 +185,8 @@ test('damage to anything around a request never turns a refusal into a grant and
 });
 
 test('a conversation that saw more than the task may see now cannot go on, and one that only changed less can', () => {
-  const resume = { job: 'job-1' };
   const earlier = { rights: { ...NO_RIGHTS, read: ['src/'], write: ['src/'], domains: ['docs.example.com'], commands: true } };
-  const decide = (fields, around) => codeOf(authorize(requestOf({ resume, ...fields }), circumstances({ predecessor: earlier, ...around })));
+  const decide = (fields, around) => codeOf(authorize(requestOf({ ...RESUMING, ...fields }), circumstances({ predecessor: earlier, ...around })));
   assert.equal(decide({}), 'ok');
   assert.equal(decide({ rights: { write: [], commands: false } }), 'ok');
   assert.equal(decide({}, { hostMode: 'plan' }), 'ok');
@@ -249,13 +249,18 @@ test('a request outside the form is refused with a reason that repeats nothing o
   assert.equal(codeFor({ context: '' }), 'ok');
   const refused = [
     { text: `${'x'.repeat(TEXT_LIMIT)}y` }, { text: `${'é'.repeat(TEXT_LIMIT / 2)}y` }, { context: 'x'.repeat(TEXT_LIMIT + 1) }, { text: '' }, { text: ' \n\t' }, { text: 'a\uD800' }, { context: '\uDC00' }, { text: 7 },
-    { task: 'task-1' }, { task: {} }, { task: { id: 'task-1', attempt: 0 } }, { task: { id: 'task-1', attempt: 1001 } }, { resume: { job: 'job-1', session: 'x' } }, { task: { id: 'task-1', owner: 'x' } }, { limits: { seconds: 0 } }, { limits: { seconds: 86_401 } },
-    { labels: { role: 'x'.repeat(101) } }, { labels: { admin: 'x' } }, { require: ['Not A Name'] }, { optional: ['write'] }, { optional: ['everything'] }, { resume: { job: '../job' } }, { resume: {} }, { protocol: '1' },
+    { task: 'task-1' }, { task: { id: null } }, { task: { id: '../x' } }, { task: { attempt: 2 } }, { task: { id: 'task-1', attempt: 0 } }, { task: { id: 'task-1', attempt: 1001 } }, { task: { id: 'task-1', owner: 'x' } }, { limits: { seconds: 0 } }, { limits: { seconds: 86_401 } },
+    { labels: { role: 'x'.repeat(101) } }, { labels: { admin: 'x' } }, { require: ['Not A Name'] }, { optional: ['write'] }, { optional: ['everything'] }, { protocol: '1' }, { requestId: 'x' },
+    { resume: 1 }, { ...RESUMING, resume: 0 }, { ...RESUMING, resume: 2 }, { ...RESUMING, resume: '1' }, { ...RESUMING, resume: { attempt: 1 } },
+    { workspace: '' }, { workspace: '/a/b' }, { workspace: '../b' }, { workspace: 7 },
+    { outputSchema: 'x' }, { outputSchema: { pattern: 'x' } }, { outputSchema: { properties: { a: { oneOf: [] } } } }, { outputSchema: { description: 'x'.repeat(TEXT_LIMIT) } },
   ];
   for (const fields of refused) assert.equal(codeFor(fields), 'invalid_request', JSON.stringify(fields).slice(0, 80));
+  assert.deepEqual(parseRequest({ protocol: 1, text: 'x' }, OPTIONS).request.task, { id: null, attempt: 1 });
+  for (const fields of [{ task: {} }, { task: { attempt: 1 } }, RESUMING, { workspace: 'project one' }, { outputSchema: { type: 'object', properties: { a: { type: ['string', 'null'], minLength: 1 } }, additionalProperties: false } }]) assert.equal(codeFor(fields), 'ok', JSON.stringify(fields));
   for (const value of [null, 'text', [], 7, {}]) assert.equal(codeOf(parseRequest(value, OPTIONS)), 'invalid_request');
   const secret = 'SECRET-value 42';
-  for (const fields of [{ [secret]: 1 }, { rights: { [secret]: true } }, { options: { [secret]: 'x' } }, { options: { model: secret } }, { require: [secret] }, { task: { id: secret } }, { labels: { [secret]: 'x' } }]) {
+  for (const fields of [{ [secret]: 1 }, { rights: { [secret]: true } }, { options: { [secret]: 'x' } }, { options: { model: secret } }, { require: [secret] }, { task: { id: secret } }, { labels: { [secret]: 'x' } }, { workspace: `/${secret}` }, { outputSchema: { [secret]: 1 } }]) {
     const answer = parseRequest(rawRequest(fields), OPTIONS);
     assert.equal(answer.ok, false);
     assert.doesNotMatch(JSON.stringify(answer), /SECRET/, JSON.stringify(fields));
@@ -507,8 +512,8 @@ test('a verdict counts from its first to before its last moment, and only from a
   const endless = verdictOn(form, { expiresAt: null });
   assert.equal(problem({ ...endless, payload: { ...endless.payload, expiresAt: Infinity } }), 'precondition_untrusted');
   const fresh = verdictOn(form);
-  const resumed = sealedOf({ resume: { job: 'job-1' } }, { predecessor: { rights: NO_RIGHTS } });
-  for (const other of [resumed, sealedOf({ options: { model: 'model-b' } }), sealedOf({ context: '' })]) assert.equal(verdictProblem(other, fresh, [publicKey], NOW).code, 'precondition_mismatch');
+  const resumed = sealedOf(RESUMING, { predecessor: { rights: NO_RIGHTS } });
+  for (const other of [resumed, sealedOf({ options: { model: 'model-b' } }), sealedOf({ context: '' }), sealedOf({ outputSchema: { type: 'object' } })]) assert.equal(verdictProblem(other, fresh, [publicKey], NOW).code, 'precondition_mismatch');
   assert.equal(verdictProblem(sealedOf({ task: { id: 'task-1', attempt: 2 } }), fresh, [publicKey], NOW), null);
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const { payload } = verdictOn(form);

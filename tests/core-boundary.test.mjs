@@ -12,7 +12,6 @@ const LIB = join(PLUGIN_ROOT, 'scripts', 'lib');
 const PURE_MODULES = [
   'outcome',
   'outcome-review',
-  'outcome-task',
   'outcome-seed',
   'outcome-gate',
   'outcome-startup',
@@ -27,7 +26,6 @@ const PURE_MODULES = [
   'review-target',
   'review-input',
   'review-result',
-  'task-result',
   'supervision',
   'transcript',
   'handoff',
@@ -59,6 +57,9 @@ const PURE_MODULES = [
   'abilities',
   'discovery',
   'notice-channels',
+  'notice-text',
+  'attempt-rule',
+  'task-report',
 ];
 // WHY: a digest, the check of a signature and the arithmetic of a path depend on their input alone; everything else of these modules, such as a random number, stays forbidden.
 const PURE_PARTS = {

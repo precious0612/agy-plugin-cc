@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Writes the notice of a start: two lines for a person, and the same facts as fields for a program. */
+
+import { ABILITIES } from './abilities.mjs';
+
+/** The most columns of one line of a notice. A longer line was never observed to be shown as a whole. */
+export const MOST_COLUMNS = 100;
+
+// How many letters of a task id and of any other name a line shows. Shorter ones are tried when the line does not fit, and the id gives way first.
+const LENGTHS = Object.freeze([{ id: 24, name: 24 }, { id: 12, name: 24 }, { id: 12, name: 16 }, { id: 10, name: 10 }, { id: 6, name: 6 }]);
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
+
+/**
+ * Counts the columns that a line takes on a screen.
+ *
+ * @param {string} line - The line.
+ * @returns {number} The columns; a letter of Chinese, Japanese or Korean takes two.
+ */
+export const columnsOf = (line) => Array.from(line).reduce((sum, letter) => sum + (WIDE.test(letter) ? 2 : 1), 0);
+
+const fitted = (write) => LENGTHS.map(write).find((line) => columnsOf(line) <= MOST_COLUMNS) ?? write(LENGTHS.at(-1));
+
+/**
+ * Finds the language of the person from the settings of the system.
+ *
+ * @param {Record<string, string | undefined>} env - The environment.
+ * @returns {'en' | 'zh'} Chinese where the system says so, English everywhere else.
+ */
+export const languageIn = ({ LC_ALL, LC_MESSAGES, LANG }) => (/^zh/i.test([LC_ALL, LC_MESSAGES, LANG].find((value) => value) ?? '') ? 'zh' : 'en');
+
+const isGranted = (right) => (Array.isArray(right) ? right.length > 0 : right);
+
+/**
+ * Describes who gets what when a request runs.
+ *
+ * @param {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @returns {object} The rights, the tools, the network and the recipients.
+ */
+export const grantOf = ({ effective, omitted, needsApproval, input }) => {
+  const reads = isGranted(effective.read);
+  const opens = isGranted(effective.domains);
+  return {
+    rights: { effective, omitted, needsApproval },
+    tools: ABILITIES.filter(({ name }) => Object.hasOwn(effective, name) && isGranted(effective[name])).flatMap(({ tools }) => tools),
+    network: { model: 'agy reaches its model service.', addresses: effective.domains, enforcedBy: 'agy' },
+    recipients: [
+      { service: 'the model service of agy', receives: ['the task text', ...(input.context === null ? [] : ['the context']), ...(reads ? ['the approved files that the agent reads'] : [])] },
+      ...(opens ? [{ service: 'the named web addresses', receives: ['the addresses that the agent opens'] }] : []),
+    ],
+    excluded: reads ? ['secrets', 'links', 'files that git ignores, unless the request names them', 'files that your own rules of agy deny or ask about'] : ['every file'],
+  };
+};
+
+// A name comes from the project or from the caller. In a notice it must look like a name and never like a sentence of the plugin.
+const named = (text, most) => {
+  const letters = Array.from(text.replaceAll(/[^\p{L}\p{N}._-]+/gu, '_'));
+  return letters.length > most ? `${letters.slice(0, most - 1).join('')}…` : letters.join('');
+};
+
+const PHRASES = Object.freeze({
+  en: Object.freeze({
+    files: (project) => `agy reads a copy of ${project}: no changes, web or commands; no secrets or ignored files.`,
+    text: 'agy answers a text task: no files, no web, no commands.',
+    more: ({ task, role, model, effort, minutes, goesOn }) => `Goes to its model service. Task ${task}${role ? ` (${role})` : ''}, ${model ?? 'default model'}${effort ? `, ${effort}` : ''}, ${goesOn ? 'resumed, ' : ''}${minutes} min. Starts now.`,
+  }),
+  zh: Object.freeze({
+    files: (project) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。`,
+    text: 'agy 将处理一段文字：不读文件，不联网查资料，不执行命令。',
+    more: ({ task, role, model, effort, minutes, goesOn }) => `内容会发给它的模型服务。任务 ${task}${role ? `（${role}）` : ''}，${model ?? '默认模型'}${effort ? `，${effort}` : ''}，${goesOn ? '续接，' : ''}最长 ${minutes} 分钟。即将开始。`,
+  }),
+});
+
+/**
+ * Writes the notice of a start.
+ *
+ * @param {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @param {{language: 'en' | 'zh', labels: {role?: string, client?: string}, seconds: number}} around - The language, the names for display and the time limit that holds.
+ * @returns {{lines: string[], facts: object}} The two lines, and the facts, in which nothing that agy has not said yet is given as known.
+ */
+export const noticeFor = (form, { language, labels, seconds }) => {
+  const { task, effective, options, resume, caller, workspace, digest } = form;
+  const project = workspace === '' ? null : workspace.slice(workspace.lastIndexOf('/') + 1);
+  const phrases = PHRASES[language];
+  const details = (length) => ({
+    task: `${named(task.id, length.id)}.${task.attempt}`,
+    role: labels.role === undefined ? null : named(labels.role, length.name),
+    model: options.model === undefined ? null : named(options.model, length.name),
+    effort: options.effort ?? null,
+    minutes: Math.ceil(seconds / 60),
+    goesOn: resume !== null,
+  });
+  return {
+    lines: [isGranted(effective.read) ? fitted(({ name }) => phrases.files(named(project, name))) : phrases.text, fitted((length) => phrases.more(details(length)))],
+    facts: {
+      executor: 'agy',
+      action: 'run',
+      purpose: 'one task of the caller',
+      task: { id: task.id, attempt: task.attempt },
+      caller,
+      version: digest,
+      role: labels.role ?? null,
+      target: isGranted(effective.read) ? { project, read: effective.read, as: 'a read-only copy' } : null,
+      ...grantOf(form),
+      effect: 'Nothing in the project changes.',
+      conversation: resume === null ? 'new' : `goes on from attempt ${resume.attempt}`,
+      requested: { model: options.model ?? null, effort: options.effort ?? null },
+      observed: null,
+      unknown: ['the version of agy', 'the model that answers', 'which files the agent will read'],
+      commands: 'none',
+      limitSeconds: seconds,
+      continuation: 'It starts by itself after this notice.',
+    },
+  };
+};

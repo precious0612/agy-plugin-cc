@@ -2,12 +2,17 @@
 /** @file Runs a task through the real supervisor and the isolation of the product, with a stand-in that tries from inside what agy must reach and what it must not. */
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { confinementHere } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { spawnSupervisor } from '../../plugins/agy/scripts/lib/job-start.mjs';
-import { installed } from '../start-stage.mjs';
+import { openOperations } from '../../plugins/agy/scripts/lib/operations.mjs';
+import { PLUGIN_ROOT } from '../helpers.mjs';
+import { installationAt, installed, situationOf } from '../start-stage.mjs';
 
 const AGY = fileURLToPath(new URL('agy', import.meta.url));
 
@@ -60,6 +65,35 @@ test('Isolation of the product: a task runs to its answer, reads its copy, and a
   assert.ok(said.environment.includes(`HOME=${place.home}\n`));
   assert.deepEqual([answer.given.isolation.provider, answer.report.writers], [process.platform === 'darwin' ? 'sandbox-exec' : 'bubblewrap', 'stopped']);
   assert.ok(!existsSync(join(place.folderOf('work'), 'run-2', 'check')), 'nothing of the self-check is left');
+});
+
+test('Isolation of the product: the example client, started like any program, gets the answer of a task from the real server', (t) => {
+  const place = installationAt(t, { source: AGY, files: { 'src/a.txt': 'approved\n' }, instance: { showsNotices: true } });
+  const server = join(PLUGIN_ROOT, 'scripts', 'agy-server.mjs');
+  const ask = (text, ...flags) => spawnSync(process.execPath, [join(PLUGIN_ROOT, 'examples', 'client.mjs'), server, place.file, ...flags], { env: place.env, input: text, encoding: 'utf8', timeout: 90_000 });
+  const read = ask(JSON.stringify(['cat list.txt project/src/a.txt', 'ls project']), '--read');
+  assert.deepEqual([read.status, read.stdout], [0, JSON.stringify(['src/a.txt\napproved\n', 'src\n'])], read.stderr);
+  assert.match(read.stderr, /^agy reads a copy of project: no changes, web or commands; no secrets or ignored files\.\nGoes to its model service\. Task task-[0-9a-f]{16}\.1, default model, 30 min\. Starts now\.\n$/);
+  const plain = ask(JSON.stringify(['ls']));
+  assert.deepEqual([plain.status, plain.stdout], [0, '[""]'], plain.stderr);
+});
+
+test('Isolation of the product: a conversation goes on in the next attempt, with a new copy and without a way to the old one', async (t) => {
+  const place = installationAt(t, { source: AGY, files: { 'a.txt': 'first\n' }, instance: { showsNotices: true } });
+  const operate = openOperations({ ...situationOf(place), confinement: confinementHere({ platform: process.platform, arch: process.arch }) }, { env: place.env });
+  const around = { say: async () => true, signal: new AbortController().signal };
+  const through = async (attempt, commands, more = {}) => {
+    const started = await operate('start', { request: { protocol: 1, task: { id: 'mine', attempt }, text: JSON.stringify(commands), rights: { read: ['./'] }, ...more } }, around);
+    assert.equal(started.ok, true, started.reason);
+    const report = await operate('wait', { task: started.task, seconds: 90 }, around);
+    assert.deepEqual([report.state, report.reason], ['completed', null]);
+    return JSON.parse((await operate('result', { task: started.task }, around)).answer.part.text);
+  };
+  const [first] = await through(1, ['cat project/a.txt; pwd']);
+  assert.equal(first, 'first\n.\n');
+  writeFileSync(join(place.project, 'a.txt'), 'second\n');
+  const [now, old] = await through(2, ['cat project/a.txt', 'cat ../../run-1/files/project/a.txt 2>/dev/null || echo closed'], { resume: 1 });
+  assert.deepEqual([now, old], ['second\n', 'closed\n']);
 });
 
 test('Isolation of the product: agy reaches no home folder, no records, no other conversation, and cannot change what decides about its rights', async (t) => {

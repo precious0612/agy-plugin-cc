@@ -23,14 +23,24 @@ import { parseTaskId, taskKey } from './task-identity.mjs';
  * @property {string[]} require - The guarantees without which the task must not start.
  * @property {Record<string, string>} options - The options of the backend.
  * @property {{seconds?: number}} limits - The limits of the caller.
- * @property {{job: string} | null} resume - The job whose conversation goes on.
- * @property {{text: InputPart, context: InputPart | null}} input - What the backend will receive.
+ * @property {{attempt: number, conversation: string} | null} resume - The earlier attempt whose conversation goes on, and the id that agy gave to it.
+ * @property {{text: InputPart, context: InputPart | null, outputSchema: InputPart | null}} input - What the backend will receive.
  * @property {string} digest - The digest over all other fields.
  */
 
 /** @typedef {{sha256: string, bytes: number}} InputPart */
 
-const partOf = (text) => ({ sha256: textDigest(text), bytes: Buffer.byteLength(text) });
+const INPUTS = Object.freeze(['text', 'context', 'outputSchema']);
+
+const partOf = (text) => (text === null ? null : { sha256: textDigest(text), bytes: Buffer.byteLength(text) });
+
+/**
+ * Tells whether a value is an id of a conversation that can be handed to agy as an argument.
+ *
+ * @param {unknown} value - The value.
+ * @returns {boolean} False for anything that could be read as an option or as a path.
+ */
+export const isConversation = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
 
 /**
  * Seals an authorized request.
@@ -38,9 +48,10 @@ const partOf = (text) => ({ sha256: textDigest(text), bytes: Buffer.byteLength(t
  * @param {{instance: string, caller: string, workspace: string}} origin - Who submits from where, as the installation has checked it.
  * @param {import('./request.mjs').TaskRequest} request - The checked request.
  * @param {import('./authorize.mjs').Decision} decision - The decision on exactly this request.
+ * @param {string | null} [conversation] - The id of the conversation that goes on, for a request that resumes one.
  * @returns {Readonly<SealedForm>} The sealed form.
  */
-export const seal = ({ instance, caller, workspace }, request, { effective, named, omitted, needsApproval }) => {
+export const seal = ({ instance, caller, workspace }, request, { effective, named, omitted, needsApproval }, conversation = null) => {
   const content = {
     protocol: PROTOCOL,
     operation: 'task',
@@ -55,8 +66,8 @@ export const seal = ({ instance, caller, workspace }, request, { effective, name
     require: request.require,
     options: request.options,
     limits: request.limits,
-    resume: request.resume,
-    input: { text: partOf(request.text), context: request.context === null ? null : partOf(request.context) },
+    resume: request.resume === null ? null : { attempt: request.resume, conversation },
+    input: Object.fromEntries(INPUTS.map((name) => [name, partOf(request[name])])),
   };
   return Object.freeze({ ...content, digest: digestOf(content) });
 };
@@ -90,8 +101,8 @@ const FORM_FIELDS = Object.freeze({
   require: (value) => Array.isArray(value) && value.every(isText),
   options: (value) => isPlain(value) && Object.values(value).every(isText),
   limits: (value) => isPlain(value) && Object.entries(value).every(([name, seconds]) => name === 'seconds' && Number.isSafeInteger(seconds)),
-  resume: (value) => value === null || (isPlain(value) && Object.keys(value).length === 1 && isText(value.job)),
-  input: (value) => isPlain(value) && Object.keys(value).length === 2 && isPart(value.text) && (value.context === null || isPart(value.context)),
+  resume: (value) => value === null || (isPlain(value) && Object.keys(value).length === 2 && Number.isSafeInteger(value.attempt) && value.attempt >= 1 && isConversation(value.conversation)),
+  input: (value) => isPlain(value) && Object.keys(value).length === INPUTS.length && isPart(value.text) && INPUTS.every((name) => value[name] === null || isPart(value[name])),
   digest: isText,
 });
 
@@ -104,7 +115,21 @@ const FORM_FIELDS = Object.freeze({
  * @returns {boolean} False for a missing, additional or unfit field, a foreign key of the task or a wrong digest.
  */
 export const isSealedForm = (value) =>
-  isPlain(value) && Object.keys(value).length === Object.keys(FORM_FIELDS).length && Object.entries(FORM_FIELDS).every(([name, fits]) => fits(value[name])) && isTaskOf(value) && isIntact(value);
+  isPlain(value) && Object.keys(value).length === Object.keys(FORM_FIELDS).length && Object.entries(FORM_FIELDS).every(([name, fits]) => fits(value[name])) && isTaskOf(value) && (value.resume === null || value.resume.attempt < value.task.attempt) && isIntact(value);
+
+/**
+ * Tells whether texts are exactly the ones that were sealed.
+ *
+ * @param {SealedForm} form - The sealed form.
+ * @param {{text: string, context: string | null, outputSchema: string | null}} texts - The texts.
+ * @returns {boolean} False for another, a missing or an additional text, and for one with half of a character pair, which would change on its way.
+ */
+export const areSealed = ({ input }, texts) =>
+  isPlain(texts) && Object.keys(texts).length === INPUTS.length && INPUTS.every((name) => {
+    const [text, sealed] = [texts[name], input[name]];
+    if (sealed === null || typeof text !== 'string') return text === sealed;
+    return text.isWellFormed() && Buffer.byteLength(text) === sealed.bytes && textDigest(text) === sealed.sha256;
+  });
 
 /**
  * Names the version of the content and of the rights, to which an independent verdict is bound.

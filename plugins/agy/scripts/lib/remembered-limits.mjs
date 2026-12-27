@@ -35,12 +35,12 @@ const damaged = () => refuse('state_integrity_unproven', 'What the installation 
  * Each declaration is a file of its own, named by its content. So two programs at the same moment
  * can lose none, and the order does not matter: what counts is what all of them allow.
  *
- * @param {import('./state-root.mjs').OpenState | null} state - The open state, or null when nothing was prepared yet.
+ * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./instance.mjs').Instance} instance - The installation.
  * @returns {{ok: true, limits: import('./rights.mjs').Rights | null} | import('./refusal.mjs').Refusal} The limits, or null when nothing is remembered; the refusal when a declaration cannot be read.
  */
 export const rememberedLimits = (state, instance) => {
-  if (state === null || !isRemembering(instance)) return { ok: true, limits: null };
+  if (!isRemembering(instance)) return { ok: true, limits: null };
   return onDisk(() => {
     const entries = namesIn(state).map((name) => ({ name, read: readChecked(join(folderOf(state), name), { maxBytes: ENTRY_BYTES, validate: isEntry }) }));
     if (!entries.every(({ name, read }) => read.status === 'valid' && name === `${digestOf(read.value)}.json`)) return damaged();

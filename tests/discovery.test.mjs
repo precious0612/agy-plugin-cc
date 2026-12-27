@@ -5,17 +5,19 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ABILITIES, BACKEND_RIGHTS, GUARANTEES, abilitiesFor } from '../plugins/agy/scripts/lib/abilities.mjs';
+import { ABILITIES, BACKEND_RIGHTS, GUARANTEES, abilitiesFor, optionsFor } from '../plugins/agy/scripts/lib/abilities.mjs';
 import { confinementHere } from '../plugins/agy/scripts/lib/confine.mjs';
 import { describe } from '../plugins/agy/scripts/lib/discovery.mjs';
-import { TOOLS, operate } from '../plugins/agy/scripts/lib/operations.mjs';
+import { TOOLS, openOperations } from '../plugins/agy/scripts/lib/operations.mjs';
 import { rememberLimits } from '../plugins/agy/scripts/lib/remembered-limits.mjs';
 import { NO_RIGHTS, RIGHT_NAMES, rightsProblem } from '../plugins/agy/scripts/lib/rights.mjs';
 import { situationAt } from '../plugins/agy/scripts/lib/server-start.mjs';
 import { openState } from '../plugins/agy/scripts/lib/state-root.mjs';
-import { rawRequest, signer } from './authorization-stage.mjs';
-import { PLUGIN_ROOT } from './helpers.mjs';
+import { openTasks } from '../plugins/agy/scripts/lib/task-operations.mjs';
+import { CHANNELS, rawRequest, signer } from './authorization-stage.mjs';
+import { PLUGIN_ROOT, installFakeAgy } from './helpers.mjs';
 import { USER, stageOf } from './instance-stage.mjs';
+import { signInAt } from './run-stage.mjs';
 import { everythingIn } from './view-stage.mjs';
 
 const MAC = Object.freeze({ platform: 'darwin', arch: 'arm64' });
@@ -31,8 +33,14 @@ const hostOf = (t) => {
   writeFileSync(join(pluginRoot, '.claude-plugin/plugin.json'), '{"version":"9.8.7"}');
   const env = { CLAUDE_PLUGIN_DATA: dataRoot, CLAUDE_PROJECT_DIR: project };
   // WHY: the machine of the test need not have the tool that confines a program, so the tests that depend on it name the answer.
-  const start = ({ confinement = CONFINED, ...fields } = {}) => ({ ...situationAt({ args: ['--host', 'claude'], env, pluginRoot, user: USER, system: MAC, ...fields }), confinement });
-  return { base, dataRoot, pluginRoot, project, env, start };
+  const start = ({ confinement = CONFINED, ...fields } = {}) => ({ ...situationAt({ args: ['--host', 'claude'], env, pluginRoot, user: USER, system: MAC, execArgv: ['--disable-sigusr1'], ...fields }), confinement });
+  const bin = join(base, 'bin');
+  mkdirSync(bin);
+  installFakeAgy(bin);
+  signInAt(dataRoot);
+  // What a start would find: an agy, and no settings of a user.
+  const port = { env: { PATH: bin, HOME: join(base, 'user') }, channels: CHANNELS };
+  return { base, dataRoot, pluginRoot, project, env, start, port };
 };
 
 const fileOf = (base, fields = {}) => {
@@ -60,6 +68,21 @@ test('the installation comes from the start alone, and nothing else is tried', (
   assert.equal(start({ pluginRoot: join(base, 'nothing-there') }).version, 'unknown');
 });
 
+test('only a surface where a notice was seen, or an owner who answers for the display, gives a way to show one', (t) => {
+  const { base, start, env } = hostOf(t);
+  const on = (CLAUDE_CODE_ENTRYPOINT) => { const { host, channels } = start({ env: { ...env, CLAUDE_CODE_ENTRYPOINT } }); return [host.surface, channels]; };
+  assert.deepEqual(['cli', 'claude-vscode', 'sdk-cli', 'CLI', '', undefined].map(on), [['terminal', ['repeated_progress']], ['vscode', []], ['unknown', []], ['unknown', []], ['unknown', []], ['unknown', []]]);
+  const declared = start({ args: ['--instance', fileOf(base, { showsNotices: true })], env: { CLAUDE_CODE_ENTRYPOINT: 'cli' } });
+  assert.deepEqual([declared.host, declared.channels], [{ client: null, surface: 'declared' }, ['declared_progress']]);
+});
+
+test('a server into which another program could load code is known as such, and the language of the system is taken over', (t) => {
+  const { start, env } = hostOf(t);
+  assert.deepEqual([start().isGuarded, start({ execArgv: [] }).isGuarded, start({ env: { ...env, NODE_OPTIONS: '--inspect' } }).isGuarded, start({ env: { ...env, NODE_OPTIONS: '' } }).isGuarded], [true, false, false, true]);
+  const spoken = [[{ LANG: 'zh_CN.UTF-8' }, 'zh'], [{ LANG: 'zh_CN.UTF-8', LC_ALL: 'en_US.UTF-8' }, 'en'], [{ LC_MESSAGES: 'zh_TW' }, 'zh'], [{ LC_ALL: '', LANG: 'zh_CN' }, 'zh'], [{ LANG: 'de_DE.UTF-8' }, 'en'], [{}, 'en']];
+  for (const [names, language] of spoken) assert.equal(start({ env: { ...env, ...names } }).language, language, JSON.stringify(names));
+});
+
 test('a preinstalled copy keeps its data in the folder that the host names', (t) => {
   const { base, start, env } = hostOf(t);
   const seed = join(base, 'seed');
@@ -85,10 +108,12 @@ test('each ability tells four facts apart, and what holds on one kind of system 
   assert.ok(abilitiesFor({ instance: null, system: MAC, isConfinable: true }).every((one) => one.authorized === 'unknown'));
 });
 
-test('the list of abilities covers every right once, says something about each, and nothing of it can be used yet', () => {
+test('the list of abilities covers every right once, says something about each, and names what can be used', () => {
   assert.deepEqual(ABILITIES.map(({ name }) => name), ['text', ...RIGHT_NAMES, 'resume']);
-  for (const { name, conditions, limits, built } of ABILITIES) assert.ok(conditions.length >= 2 && limits.length > 0 && !built, name);
+  for (const { name, conditions, limits } of ABILITIES) assert.ok(conditions.length >= 2 && limits.length > 0, name);
+  assert.deepEqual(ABILITIES.filter(({ built }) => built).map(({ name }) => name), ['text', 'read', 'resume']);
   assert.equal(rightsProblem(BACKEND_RIGHTS), null);
+  assert.deepEqual(optionsFor().map(({ name, values, note }) => [name, values, note.length > 0]), [['model', null, true], ['effort', ['low', 'medium', 'high', 'xhigh', 'max'], true]]);
 });
 
 test('a description names every part of the installation and no place of the machine', (t) => {
@@ -96,7 +121,7 @@ test('a description names every part of the installation and no place of the mac
   const answer = describe(start(), [{ name: 'o', effect: 'none', title: 'x' }]);
   assert.deepEqual([answer.ok, answer.grants, answer.plugin, answer.operations, answer.guarantees], [true, 'nothing', { name: 'agy', version: '9.8.7' }, [{ name: 'o', effect: 'none' }], GUARANTEES]);
   const { limits, ...installation } = answer.installation;
-  assert.deepEqual([installation, rightsProblem(limits)], [{ bound: true, kind: 'host', id: 'agy-agy-plugins', caller: `user-${USER}`, workspaces: 1, policyIsProtected: false, verdictDemanded: false }, null]);
+  assert.deepEqual([installation, rightsProblem(limits)], [{ bound: true, kind: 'host', id: 'agy-agy-plugins', caller: `user-${USER}`, workspaces: ['project'], policyIsProtected: false, verdictDemanded: false }, null]);
   assert.ok(!JSON.stringify(answer).includes(base));
   // The terminal of this host is the one place where a notice was observed.
   const observed = describe({ ...start(), channels: ['repeated_progress'] }, []);
@@ -115,88 +140,123 @@ test('the known hole of a confinement is named on its system only', () => {
   assert.equal(confinementHere({ platform: 'linux', arch: 'mips', exists: () => true }).ok, false);
 });
 
-const checked = (situation, fields) => operate(situation, 'check', { request: rawRequest(fields) });
+const operate = (situation, name, input, port) => openOperations(situation, port)(name, input, { signal: new AbortController().signal, say: null });
+const checker = (port) => (situation, fields, more = {}) => operate(situation, 'check', { request: rawRequest(fields) }, { ...port, ...more });
 
-test('a check tells what a request would get, who receives what, and what is missing', (t) => {
-  const { start, dataRoot } = hostOf(t);
-  const before = everythingIn(dataRoot);
-  const plain = checked(start());
-  assert.deepEqual([plain.ok, plain.wouldStart, plain.refusal, plain.grant.rights, plain.grant.tools], [true, false, null, { effective: NO_RIGHTS, omitted: [], needsApproval: [] }, []]);
+test('a check tells what a request would get and who receives what, and that it would start', async (t) => {
+  const { base, start, dataRoot, port } = hostOf(t);
+  const checked = checker(port);
+  const before = everythingIn(base);
+  const plain = await checked(start({ env: { ...hostEnv(dataRoot), CLAUDE_CODE_ENTRYPOINT: 'cli' } }));
+  assert.deepEqual([plain.ok, plain.wouldStart, plain.wasStarted, plain.refusal, plain.grant.rights, plain.grant.tools], [true, true, false, null, { effective: NO_RIGHTS, omitted: [], needsApproval: [] }, []]);
   assert.deepEqual(plain.grant.recipients, [{ service: 'the model service of agy', receives: ['the task text'] }]);
-  assert.deepEqual([plain.state.status, plain.state.write, plain.state.isPrepared, plain.state.protectedSince, plain.budget.space], ['PASSED', 'NOT_RUN', false, null, null]);
-  assert.deepEqual([plain.backend.status, plain.execution.status, plain.execution.confinement.status], ['NOT_RUN', 'BLOCKED', 'NOT_RUN']);
+  assert.deepEqual([plain.state.status, plain.state.write, plain.state.isPrepared, plain.state.protectedSince, plain.budget.space.used], ['PASSED', 'NOT_RUN', false, null, { bytes: 0, entries: 0 }]);
+  assert.deepEqual([plain.backend.status, plain.execution.status, plain.execution.confinement.status, plain.gaps], ['NOT_RUN', 'NOT_RUN', 'NOT_RUN', ['No project folder is known, so only a task without files can be meant.']]);
   assert.match(plain.conversation, /^A new one/);
-  const wide = checked(start(), { context: 'c', rights: { read: ['./'], write: ['src/'], commands: true } });
-  assert.deepEqual([wide.grant.rights.needsApproval, wide.grant.tools], [['write', 'commands'], ['read_file', 'write_file', 'run_command']]);
+  const wide = await checked(start(), { context: 'c', rights: { read: ['./'], write: ['src/'], commands: true } });
+  assert.deepEqual([wide.wouldStart, wide.grant.rights.needsApproval, wide.grant.tools], [false, ['write', 'commands'], ['read_file', 'write_file', 'run_command']]);
   assert.deepEqual(wide.grant.recipients[0].receives, ['the task text', 'the context', 'the approved files that the agent reads']);
-  assert.ok(wide.gaps.includes('An approval is needed, and this version has no operation that takes one.') && !plain.gaps.includes('An approval is needed, and this version has no operation that takes one.'));
-  assert.deepEqual(everythingIn(dataRoot), before);
+  assert.ok(wide.gaps.includes('An approval is needed, and this version has no operation that takes one.'));
+  assert.deepEqual(everythingIn(base), before);
 });
+const hostEnv = (dataRoot) => ({ CLAUDE_PLUGIN_DATA: dataRoot });
 
-test('a check of a request that would be refused says why, and one without the form is refused itself', (t) => {
-  const { start } = hostOf(t);
-  const refused = (fields) => checked(start(), fields);
-  assert.deepEqual([refused({ rights: { webSearch: true } }).refusal.code, refused({ rights: { webSearch: true } }).grant], ['capability_unavailable', null]);
-  assert.ok(refused({ rights: { webSearch: true } }).gaps.includes('The request is refused as it is.'));
-  assert.equal(refused({ require: ['something'] }).refusal.code, 'capability_unavailable');
-  assert.equal(refused({ require: ['confined', 'private_view'] }).refusal, null);
-  assert.deepEqual([refused({ resume: { job: 'j' } }).refusal.code, refused({ resume: { job: 'j' } }).conversation], ['resume_unavailable', 'The named job was not looked up, so whether its conversation can go on is not known.']);
+test('a check of a request that would be refused says why, and one without the form is refused itself', async (t) => {
+  const { base, start, port } = hostOf(t);
+  const checked = checker(port);
+  const refused = (fields, more) => checked(start(), fields, more);
+  const codeOf = async (fields, more) => (await refused(fields, more)).refusal?.code ?? null;
+  const search = await refused({ rights: { webSearch: true } });
+  assert.deepEqual([search.refusal.code, search.grant, search.wouldStart, search.gaps.includes('The request would be refused as it is.')], ['capability_unavailable', null, false, true]);
+  assert.deepEqual([await codeOf({ require: ['something'] }), await codeOf({ require: ['confined', 'private_view'] })], ['capability_unavailable', null]);
+  const resumed = await refused({ task: { id: 'task-1', attempt: 2 }, resume: 1 });
+  assert.deepEqual([resumed.refusal.code, resumed.conversation], ['resume_unavailable', 'The one of attempt 1 cannot go on.']);
+  // What a start needs from the machine is judged alike: the program, the sign-in, the way to show a notice, the start of this server.
+  assert.equal(await codeOf({}, { env: { PATH: '', HOME: join(base, 'user') } }), 'capability_unavailable');
+  assert.equal(await codeOf({}, { channels: {} }), 'notice_missing');
+  assert.equal((await checked(start({ execArgv: [] }))).refusal.code, 'instance_unbound');
   // Where nothing confines a program, nothing is granted, exactly as at a start.
-  const open = checked(start({ confinement: confinementHere({ platform: 'linux', arch: 'x64', exists: () => false }) }), { rights: { read: ['./'] } });
+  const open = await checked(start({ confinement: confinementHere({ platform: 'linux', arch: 'x64', exists: () => false }) }), { rights: { read: ['./'] } });
   assert.deepEqual([open.refusal.code, open.grant, open.execution.confinement.status, open.gaps.includes('No confinement is there, so nothing can start.')], ['confinement_unavailable', null, 'BLOCKED', true]);
-  assert.ok(!open.assumptions.includes('The confinement passes its self-check.') && refused({}).assumptions.includes('The confinement passes its self-check.'));
-  assert.deepEqual([refused({ options: { model: 'x' } }).ok, refused({ options: { model: 'x' } }).code], [false, 'unsupported_option']);
-  assert.equal(operate(start(), 'check', { request: { ...rawRequest(), secretField: 'secret text' } }).code, 'invalid_request');
-  assert.ok(!JSON.stringify([refused({ text: 'secret text', context: 'secret text' }), operate(start(), 'check', { request: { ...rawRequest(), 'secret text': 1 } })]).includes('secret text'), 'no answer repeats a text of the caller');
+  assert.ok(!open.assumptions.includes('The confinement passes its self-check.') && search.assumptions.includes('The confinement passes its self-check.'));
+  const unfit = await refused({ options: { effort: 'enormous' } });
+  assert.deepEqual([unfit.ok, unfit.code], [false, 'unsupported_option']);
+  const unknown = await operate(start(), 'check', { request: { ...rawRequest(), 'secret text': 1 } }, port);
+  assert.equal(unknown.code, 'invalid_request');
+  assert.ok(!JSON.stringify([await refused({ text: 'secret text', context: 'secret text' }), unknown]).includes('secret text'), 'no answer repeats a text of the caller');
 });
 
-test('a check looks at the state folder as it is, and reports its use', (t) => {
-  const { base, start, project } = hostOf(t);
+test('a check looks at the state folder as it is, and reports its use', async (t) => {
+  const { base, start, port } = hostOf(t);
+  const checked = checker(port);
   const situation = start({ args: ['--instance', fileOf(base)] });
-  assert.equal(checked(situation).state.isPrepared, false);
+  signInAt(join(base, 'data'));
+  assert.equal((await checked(situation)).state.isPrepared, false);
   const { state } = openState(situation.binding.instance, { workspaces: [], create: true, user: USER });
-  const used = checked(situation);
+  const used = await checked(situation);
   assert.deepEqual([used.state.isPrepared, used.budget.space.used, used.budget.space.hints, used.budget.space.freeOnDisk > 0], [true, { bytes: 0, entries: 0 }, [], true]);
-  assert.deepEqual(used.gaps, ['This version has no operation that starts a task.', 'No way to show a notice is known on this host.']);
+  assert.deepEqual([used.wouldStart, used.gaps], [true, ['No way to show a notice is known on this host.']]);
   // A damaged part of the state is no passed check.
   mkdirSync(join(state.folder, 'space'), { mode: 0o700 });
   writeFileSync(join(state.folder, 'space', 'junk'), '');
-  const damaged = checked(situation);
+  const damaged = await checked(situation);
   assert.deepEqual([damaged.state.status, damaged.state.code, damaged.budget.space, damaged.gaps.includes('The state folder cannot be used.')], ['BLOCKED', 'state_unavailable', null, true]);
-  const broken = checked({ ...situation, workspaces: [join(base, 'data')] });
-  assert.deepEqual([broken.state.status, broken.state.code, broken.refusal, broken.gaps.includes('The state folder cannot be used.')], ['BLOCKED', 'instance_unbound', null, true]);
-  assert.ok(checked({ ...situation, channels: ['repeated_progress'] }).gaps.every((gap) => !gap.startsWith('No way to show a notice')));
-  assert.ok(checked({ ...situation, workspaces: [project, base] }).gaps.some((gap) => gap.startsWith('The installation serves 2 workspaces')));
-  const nobody = checked(start({ args: [] }));
-  assert.deepEqual([nobody.ok, nobody.state.status, nobody.refusal.code, nobody.gaps.at(-1)], [true, 'BLOCKED', 'instance_unbound', 'No workspace is known, so only a task without files can be meant.']);
+  const broken = await checked({ ...situation, workspaces: [join(base, 'data')] });
+  assert.deepEqual([broken.state.status, broken.state.code, broken.refusal.code, broken.gaps.includes('The state folder cannot be used.')], ['BLOCKED', 'instance_unbound', 'instance_unbound', true]);
+  const nobody = await checked(start({ args: [] }));
+  assert.deepEqual([nobody.ok, nobody.state.status, nobody.refusal.code, nobody.gaps.includes('No project folder is known, so only a task without files can be meant.')], [true, 'BLOCKED', 'instance_unbound', true]);
 });
 
-test('a check counts what the installation declared at an earlier start, as a start does', (t) => {
-  const { base, start } = hostOf(t);
+test('of several projects the request names one, by a name and never by a path', async (t) => {
+  const { base, start, port } = hostOf(t);
+  const folders = ['one', 'two', 'other/two', 'three'].map((name) => join(base, 'projects', name));
+  for (const folder of folders) mkdirSync(folder, { recursive: true });
+  signInAt(join(base, 'data'));
+  const codeOf = async (count, fields) => (await checker(port)(start({ args: ['--instance', fileOf(base, { workspaces: folders.slice(0, count) })] }), fields)).refusal?.code ?? null;
+  const reading = { rights: { read: ['./'] } };
+  assert.deepEqual([await codeOf(1, reading), await codeOf(2, {}), await codeOf(2, reading)], [null, null, 'invalid_request'], 'only a task with files has to name one');
+  assert.deepEqual([await codeOf(2, { ...reading, workspace: 'two' }), await codeOf(1, { ...reading, workspace: 'two' }), await codeOf(3, { ...reading, workspace: 'two' })], [null, 'right_not_granted', 'invalid_request']);
+});
+
+test('a check counts what the installation declared at an earlier start, as a start does', async (t) => {
+  const { base, start, port } = hostOf(t);
+  const checked = checker(port);
   const situationWith = (limits) => start({ args: ['--instance', fileOf(base, { limits })] });
   const before = situationWith({ read: ['src/'] });
+  signInAt(join(base, 'data'));
   const { state } = openState(before.binding.instance, { workspaces: [], create: true, user: USER });
   assert.equal(rememberLimits(state, before.binding.instance).ok, true);
   const widened = situationWith({ read: ['./'] });
   const wish = { rights: { read: ['docs/'] } };
-  assert.equal(checked(widened, wish).refusal.code, checked(before, wish).refusal.code);
-  assert.equal(checked(widened, { rights: { read: ['src/'] } }).refusal, null);
+  assert.deepEqual([(await checked(widened, wish)).refusal.code, (await checked(before, wish)).refusal.code], ['right_not_granted', 'right_not_granted']);
+  assert.equal((await checked(widened, { rights: { read: ['src/'] } })).refusal, null);
   writeFileSync(join(state.folder, 'limits', 'strange'), '');
-  assert.equal(checked(widened).refusal.code, 'state_integrity_unproven');
+  assert.equal((await checked(widened)).refusal.code, 'state_integrity_unproven');
 });
 
-test('a verdict that the installation demands is named as missing', (t) => {
-  const { base, start } = hostOf(t);
-  const isNamed = (fields) => checked(start({ args: ['--instance', fileOf(base, fields)] })).gaps.some((gap) => gap.startsWith('The installation demands a signed verdict'));
-  assert.deepEqual([isNamed({ verdictKeys: [signer().publicKey] }), isNamed({})], [true, false]);
+test('a verdict that the installation demands is named as missing, and a fitting one opens the way', async (t) => {
+  const { base, start, port } = hostOf(t);
+  const { publicKey, verdictOn } = signer();
+  signInAt(join(base, 'data'));
+  const demanding = start({ args: ['--instance', fileOf(base, { verdictKeys: [publicKey] })] });
+  assert.equal((await checker(port)(demanding)).refusal.code, 'precondition_missing');
+  assert.equal((await checker(port)(start({ args: ['--instance', fileOf(base)] }))).refusal, null);
+  const input = { request: rawRequest() };
+  const { form } = openTasks(demanding, port).plan(input);
+  const verdict = verdictOn(form, { issuedAt: Date.now() - 1000, expiresAt: Date.now() + 60_000 });
+  assert.equal((await operate(demanding, 'check', { ...input, verdict }, port)).refusal, null);
 });
 
-test('an operation takes exactly its form', (t) => {
-  const { start } = hostOf(t);
-  assert.deepEqual(TOOLS.map(({ name, annotations }) => [name, annotations]), ['describe', 'check'].map((name) => [name, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }]));
-  for (const input of [{ path: '/etc' }, [], null, 'x']) assert.deepEqual([operate(start(), 'describe', input).code, operate(start(), 'describe', input).reason], ['invalid_request', 'This operation takes no input.'], JSON.stringify(input));
-  for (const input of [{}, { request: rawRequest(), path: '/etc' }, null]) assert.equal(operate(start(), 'check', input).reason, 'This operation takes exactly: request.');
-  assert.equal(operate(start(), 'check', { request: null }).code, 'invalid_request');
+test('an operation takes exactly its form, and says for a host whether it changes something', async (t) => {
+  const { start, port } = hostOf(t);
+  const hints = Object.fromEntries(TOOLS.map(({ name, annotations }) => [name, [annotations.readOnlyHint, annotations.openWorldHint]]));
+  assert.deepEqual(hints, { describe: [true, false], check: [true, false], start: [false, true], wait: [true, false], status: [true, false], result: [true, false], cancel: [false, false] });
+  assert.ok(TOOLS.every(({ annotations }) => annotations.destructiveHint === false && annotations.idempotentHint));
+  const refusalOf = async (name, input) => { const { code, reason } = await operate(start(), name, input, port); return [code, reason]; };
+  for (const input of [{ path: '/etc' }, [], null, 'x']) assert.deepEqual(await refusalOf('describe', input), ['invalid_request', 'This operation takes no input.'], JSON.stringify(input));
+  for (const input of [{}, { request: rawRequest(), path: '/etc' }, null, { request: rawRequest(), verdict: 'passed' }]) assert.match((await refusalOf('check', input))[1], /^This operation takes only: request, verdict,/, JSON.stringify(input));
+  const task = { id: 'task-1' };
+  for (const [name, input] of [['check', { request: null }], ['wait', {}], ['wait', { task, seconds: 601 }], ['wait', { task, seconds: -1 }], ['wait', { task, seconds: 0.5 }], ['result', { task, part: 0 }], ['cancel', {}], ['cancel', { task: 'task-1' }], ['status', { task: { id: 7 } }], ['status', { task: { ...task, caller: 'x' } }]]) assert.equal((await refusalOf(name, input))[0], 'invalid_request', `${name} ${JSON.stringify(input)}`);
 });
 
 test('the version of the plugin is the one of its manifest', () => {

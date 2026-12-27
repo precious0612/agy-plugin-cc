@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Serves one client over a pair of streams, one message for each line, and keeps no more in memory than a fixed amount, whatever the client sends or fails to read. */
 
-import { answerTo, demandIn, errorOf } from './mcp-rule.mjs';
+import { answerTo, demandIn, errorOf, progressOf } from './mcp-rule.mjs';
 
 /** The longest message in bytes. The largest request with every character written in its longest form stays below it. */
 export const MOST_BYTES = 2 * 1024 * 1024;
@@ -49,9 +49,9 @@ const linesOf = async function* (input) {
   }
 };
 
-// Sends one message after the other. `settled` tells when the client has taken all of them, or is gone.
+// Sends one message after the other, and tells for each whether the system took it for the client. `settled` tells when it took all of them, or that the client is gone.
 const writerTo = (output, whenGone) => {
-  let [isGone, last] = [false, Promise.resolve()];
+  let [isGone, last] = [false, Promise.resolve(true)];
   const gone = new Promise((done) => {
     const end = () => {
       isGone = true;
@@ -61,12 +61,16 @@ const writerTo = (output, whenGone) => {
     output.on('error', end);
     output.on('close', end);
   });
-  const write = async (message) => {
-    if (isGone || output.write(`${JSON.stringify(message)}\n`)) return;
-    await Promise.race([gone, new Promise((done) => output.once('drain', done))]);
+  const write = (message) => {
+    if (isGone) return false;
+    const taken = new Promise((done) => {
+      output.write(`${JSON.stringify(message)}\n`, (error) => done(!error));
+    });
+    return Promise.race([gone.then(() => false), taken]);
   };
   const send = (message) => {
     last = last.then(() => write(message));
+    return last;
   };
   return { isGone: () => isGone, send, settled: () => last };
 };
@@ -80,6 +84,14 @@ const parsed = (text) => {
 };
 
 /**
+ * What an operation can use while its call runs.
+ *
+ * @typedef {object} Call
+ * @property {AbortSignal} signal - Tells that nobody waits for the answer any more.
+ * @property {((text: string) => Promise<boolean>) | null} say - Sends a text for the user of the client and tells whether the system took it; null when the client asked for no messages about the call.
+ */
+
+/**
  * Serves a client until it closes the connection.
  *
  * Nothing more is read while the client does not take the answers, not even the end of the input; a
@@ -90,7 +102,7 @@ const parsed = (text) => {
  * @param {import('node:stream').Readable} connection.input - What the client writes.
  * @param {import('node:stream').Writable} connection.output - What the client reads. Nothing else may write there.
  * @param {import('./mcp-rule.mjs').ServerFacts} connection.server - The server.
- * @param {(name: string, input: unknown, signal: AbortSignal) => Promise<{ok: boolean}>} connection.call - Carries out an operation.
+ * @param {(name: string, input: unknown, call: Call) => Promise<{ok: boolean}>} connection.call - Carries out an operation.
  * @param {(sentence: string) => void} connection.report - Takes a sentence for the person who runs the server.
  * @returns {Promise<void>} When all calls have ended.
  */
@@ -100,9 +112,20 @@ export const serve = async ({ input, output, server, call, report }) => {
   const running = new Map();
   let isOpen = false;
 
-  const outcomeOf = async (demand, signal) => {
+  // No message about a call may follow its answer, and a client that gave up a call wants none.
+  const sayerFor = ({ progressToken }, signal) => {
+    let [count, isAnswered] = [0, false];
+    const say = async (text) => {
+      if (signal.aborted || isAnswered) return false;
+      count += 1;
+      return writer.send(progressOf(progressToken, count, text));
+    };
+    return { say: progressToken === null ? null : say, end: () => { isAnswered = true; } };
+  };
+
+  const outcomeOf = async (demand, around) => {
     try {
-      return answerTo(demand, await call(demand.name, demand.input, signal), server);
+      return answerTo(demand, await call(demand.name, demand.input, around), server);
     } catch (error) {
       report(`The operation ${demand.name} failed (${error.code ?? error.name}).`);
       return errorOf(demand.id, 'internal', 'The operation failed inside the server. Whether it had an effect is not known.');
@@ -110,7 +133,9 @@ export const serve = async ({ input, output, server, call, report }) => {
   };
 
   const run = async (demand, signal) => {
-    const outcome = await outcomeOf(demand, signal);
+    const { say, end } = sayerFor(demand, signal);
+    const outcome = await outcomeOf(demand, { signal, say });
+    end();
     // The client can use the id again as soon as it has the answer.
     running.delete(demand.id);
     if (!signal.aborted) writer.send(outcome);

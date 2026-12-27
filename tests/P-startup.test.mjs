@@ -41,7 +41,7 @@ const job = ({ kind = 'review', run = runFacts(), stderr = '', log = '', stop, p
       startup: startupFacts(run?.agyVersion ?? '1.5.25', source),
       billing: billingFacts(run?.agyVersion ?? '1.5.25', source.filter((line) => line.source === 'stderr'), run?.agyError ?? null),
     },
-    expectation: { schema: kind === 'task' ? null : schema },
+    expectation: { schema },
   };
 };
 
@@ -59,8 +59,8 @@ test('S1: bind denial on stderr with exit 1 yields sandbox_blocked under rule 2'
   assert.deepEqual([result.failureClass, result.state, result.slot], ['sandbox_blocked', 'failed', '2:startup']);
 });
 
-test('S5: a task run exits before the prompt with "authentication required": auth_required', () => {
-  const result = outcomeOf(job({ kind: 'task', run: runFacts(EXITED), stderr: 'authentication required\n' }));
+test('S5: a run exits before the prompt with "authentication required": auth_required', () => {
+  const result = outcomeOf(job({ kind: 'review', run: runFacts(EXITED), stderr: 'authentication required\n' }));
   assert.deepEqual([result.failureClass, result.slot], ['auth_required', '2:startup']);
 });
 
@@ -176,11 +176,9 @@ test('AGY_ERROR: generative; only the status, the code and the top-level retryab
   });
 });
 
-test('S17: exit 0, empty response and a quota text: quota_exhausted (review 10, task 12)', () => {
-  const empty = runFacts({ structuredOutput: null, response: '' });
-  const review = outcomeOf(job({ run: empty, stderr: 'Quota exceeded for this plan.' }));
-  const task = outcomeOf(job({ kind: 'task', run: empty, stderr: 'Quota exceeded for this plan.' }));
-  assert.deepEqual([review.failureClass, review.slot, task.failureClass, task.slot], ['quota_exhausted', '10:billing', 'quota_exhausted', '12:billing']);
+test('S17: exit 0, empty response and a quota text: quota_exhausted', () => {
+  const review = outcomeOf(job({ run: runFacts({ structuredOutput: null, response: '' }), stderr: 'Quota exceeded for this plan.' }));
+  assert.deepEqual([review.failureClass, review.slot], ['quota_exhausted', '10:billing']);
   assert.equal(outcomeOf(job({ stderr: 'Quota exceeded for this plan.' })).failureClass, null, 'a valid review keeps its result');
 });
 
@@ -232,18 +230,13 @@ test('rule slot 10:billing: a review quota or credit stop precedes schema_invali
   assert.equal(startup.matchSlot('review', '10:billing', job({ run: runFacts({ structuredOutput: { verdict: 'maybe' } }), stderr: 'AI credits balance is too low' })).failureClass, 'credit_exhausted');
 });
 
-test('rule slot 12:billing: a task quota or credit stop precedes empty_response', () => {
-  assert.equal(startup.matchSlot('task', '12:billing', job({ kind: 'task', run: runFacts({ response: ' ' }), stderr: 'quota exceeded' })).failureClass, 'quota_exhausted');
-  assert.equal(startup.matchSlot('task', '12:billing', job({ kind: 'task', stderr: 'quota exceeded' })), null);
-});
-
 test('IT5 Startup classes: S1 to S19 and S22 yield their rows; one state per fact combination', () => {
   const texts = ['', 'listen tcp 127.0.0.1:0: bind: operation not permitted', 'authentication required', 'secret keyring is locked', 'ECONNRESET', 'quota exceeded', 'AI credits balance is too low'];
   const stops = [undefined, BEFORE, AFTER];
   const runs = [runFacts(), runFacts(EXITED), runFacts(failedTurn), runFacts({ resultStatus: null }), runFacts({ exit: { code: null, signal: 'SIGINT', spawnError: null } })];
   forAll(400, 17, (random) => {
     const pick = (options) => options[Math.floor(random() * options.length)];
-    const input = job({ kind: pick(['review', 'task', 'seed', 'gate']), run: pick(runs), stderr: pick(texts), stop: pick(stops) });
+    const input = job({ kind: pick(['review', 'seed', 'gate']), run: pick(runs), stderr: pick(texts), stop: pick(stops) });
     const first = classifyJob(input);
     assert.deepEqual(classifyJob(input), first);
     // WHY: the kind rules decide the state of an end-signal match: a valid review ends degraded and a response without one partial.

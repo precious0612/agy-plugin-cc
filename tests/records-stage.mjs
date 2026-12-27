@@ -62,7 +62,7 @@ export const stateOf = (t) => {
 export const taskIn = (state, { fields, limits = LIMITS, now = clock } = {}) => {
   const form = formFor(state, fields);
   const journal = openJournal(state, form.task.key, { limits });
-  const kept = keepForm(state, journal, form, { requestId: null, limits, now });
+  const kept = keepForm(journal, form, { now });
   if (!kept.ok) throw new Error(`the form of the test is not kept: ${kept.code}, ${kept.reason}`);
   return { journal, form, key: form.task.key };
 };

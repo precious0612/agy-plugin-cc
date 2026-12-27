@@ -8,5 +8,5 @@ import { keepForm } from '../plugins/agy/scripts/lib/prepared-form.mjs';
 const { state, form } = JSON.parse(process.argv[2]);
 // WHY: without a listener the system ends the program instead of refusing the write.
 process.on('SIGXFSZ', () => {});
-const { ok, code } = keepForm(state, openJournal(state, form.task.key), form, { requestId: null, now: Date.now });
+const { ok, code } = keepForm(openJournal(state, form.task.key), form, { now: Date.now });
 process.stdout.write(JSON.stringify({ ok, code }));

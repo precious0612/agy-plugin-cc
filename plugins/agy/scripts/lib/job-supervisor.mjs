@@ -10,13 +10,15 @@ import { openHome } from './agy-home.mjs';
 import { classify } from './outcome.mjs';
 import { isStale, presentProblem } from './grant.mjs';
 import { openJournal } from './journal.mjs';
+import { conversationOf } from './attempt-rule.mjs';
 import { storedOrNull } from './path-trust.mjs';
 import { ofDisk } from './private-folder.mjs';
 import { VIEW_LIMITS, takeView } from './project-view.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
-import { LIST, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
+import { CONTEXT, LIST, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
 import { openState } from './state-root.mjs';
-import { bounds } from './supervision.mjs';
+import { bounds, capOf } from './supervision.mjs';
+import { answerFileOf, runFolderOf } from './task-answer.mjs';
 import { addObject, sealObject } from './task-objects.mjs';
 import { RUN } from './task-records.mjs';
 import { closedToAgents } from './user-rules.mjs';
@@ -32,18 +34,34 @@ const readsFiles = ({ effective }) => effective.read.length > 0;
 
 const roomFor = (form) => (readsFiles(form) ? { ...RUN_FOLDER, bytes: RUN_FOLDER.bytes + VIEW_LIMITS.bytes, entries: RUN_FOLDER.entries + VIEW_LIMITS.files } : RUN_FOLDER);
 
+const CLASS = Object.freeze(['task', 'task-read-only']);
+
 /**
- * Finds the bounds of a run. The caller of a task can make its time shorter, never longer.
+ * Finds the longest time that a run may take. The caller of a task can make it shorter, never longer.
+ *
+ * @param {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @returns {number} The seconds.
+ */
+export const secondsOf = ({ limits }) => Math.min(limits.seconds ?? Infinity, capOf(...CLASS) / SECOND);
+
+/**
+ * Finds the bounds of a run.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @returns {import('./supervision.mjs').Bounds} The bounds.
  */
-export const boundsOf = ({ limits }) => bounds('task', 'task-read-only', { platform: process.platform, shorter: limits.seconds === undefined ? {} : { classCapMs: limits.seconds * SECOND } });
+export const boundsOf = (form) => bounds(...CLASS, { platform: process.platform, shorter: { classCapMs: secondsOf(form) * SECOND } });
 
 // The time of the claim stands in the journal, below the head that the server handed over. Without a readable journal there is no claim.
 const claimIn = (look, { task }) => (look.ok ? look.records.find(({ kind, action, attempt }) => kind === 'release' && action === RUN && attempt === task.attempt)?.at : undefined) ?? Infinity;
 
 const STOP_CODES = Object.freeze({ startup: 'startup_timeout', root_vanished: 'records_lost', workspace_removed: 'folder_lost' });
+
+// What agy itself says about its account, its network or its limits. It names the cause of an end that otherwise reads as an error without one.
+const causeIn = ({ facts, startup, billing }) => (facts?.conversationNotFound ? 'conversation_not_found' : billing.failureClass ?? startup.matches[0]?.failureClass ?? null);
+const WITHOUT_CAUSE = Object.freeze(['agent_error', 'incomplete_run', 'startup_timeout', 'no_answer']);
+
+const isWithoutAnswer = ({ response, structuredOutput }) => (structuredOutput ?? null) === null && (response ?? '').trim() === '';
 
 /**
  * Names how a run ended, for its last record.
@@ -51,18 +69,21 @@ const STOP_CODES = Object.freeze({ startup: 'startup_timeout', root_vanished: 'r
  * A stop after the result does not take the result back, so such a run ends as its result says.
  *
  * @param {import('./agent-run.mjs').RunReport} report - What became of the run.
+ * @param {object | null} [schema] - The form that the answer must fit.
  * @returns {{outcome: 'completed' | 'failed' | 'cancelled' | 'stopped' | 'refused', code: string}} The end.
  */
-export const endOf = (report) => {
+export const endOf = (report, schema = null) => {
   if (report.state !== 'ran') return { outcome: report.state === 'cancelled' ? 'cancelled' : 'refused', code: report.code };
   const { stop, facts, foreign } = report;
+  const caused = (outcome, code) => ({ outcome, code: WITHOUT_CAUSE.includes(code) ? causeIn(report) ?? code : code });
   // WHY: such a step can be read after agy gave its result or ended, when no stop is noted for it any more.
   if (foreign !== null) return { outcome: 'stopped', code: 'foreign_step' };
-  if (stop && stop.phase !== 'after_result') return stop.trigger === 'cancel' ? { outcome: 'cancelled', code: 'cancelled' } : { outcome: 'stopped', code: STOP_CODES[stop.trigger] ?? stop.trigger };
+  if (stop && stop.phase !== 'after_result') return stop.trigger === 'cancel' ? { outcome: 'cancelled', code: 'cancelled' } : caused('stopped', STOP_CODES[stop.trigger] ?? stop.trigger);
   if (facts.pluginStop) return { outcome: facts.pluginStop.reason === 'cancelled' ? 'cancelled' : 'refused', code: facts.pluginStop.reason };
   // How a stopped agy exits is the work of the stop and says nothing about its result.
-  const { state, failureClass } = classify(stop ? { ...facts, exit: { code: 0, signal: null } } : facts, { schema: null });
-  return state === 'completed' ? { outcome: 'completed', code: 'ok' } : { outcome: 'failed', code: failureClass };
+  const { state, failureClass } = classify(stop ? { ...facts, exit: { code: 0, signal: null } } : facts, { schema });
+  if (state !== 'completed') return caused('failed', failureClass);
+  return isWithoutAnswer(facts) ? caused('failed', 'no_answer') : { outcome: 'completed', code: 'ok' };
 };
 
 /**
@@ -88,13 +109,20 @@ const copyProject = async ({ workspace, effective, named }, files, env) => {
  *
  * @returns {Promise<{ok: true, order: object, isolation: import('./agent-isolation.mjs').Isolation, given: object} | import('./refusal.mjs').Refusal>} The parts of the run, and what the model service can get to see; or the refusal, after which nothing starts.
  */
-const prepareRun = async ({ form, program }, folder, { state, isolate, env }) => {
+const prepareRun = async ({ form, texts, program, attempts }, folder, { state, isolate, env }) => {
   const folders = layOut(folder);
   const { key, attempt } = form.task;
   const hasProject = readsFiles(form);
   const view = hasProject ? await copyProject(form, folders.files, env) : { ok: true, manifest: null };
   if (!view.ok) return view;
-  const agent = agentOf({ attempt, files: folders.files, hasProject });
+  const kept = (path, text) => {
+    if (text !== null) writeFileSync(path, text, { mode: 0o600, flag: 'wx' });
+    return text === null ? null : path;
+  };
+  const context = kept(join(folders.files, CONTEXT), texts.context);
+  const schema = kept(join(folders.settings, 'answer-schema.json'), texts.outputSchema);
+  const agent = agentOf({ conversation: attempts[0], files: folders.files, hasProject, hasContext: context !== null });
+  const earlier = attempts.filter((one) => one < attempt).map((one) => join(dirname(folder), runFolderOf(one), 'files'));
   const opened = openHome(state, key, agent);
   if (!opened.ok) return opened;
   const { home } = opened;
@@ -103,9 +131,9 @@ const prepareRun = async ({ form, program }, folder, { state, isolate, env }) =>
   if (!isolation.ok) return isolation;
   return {
     ok: true,
-    order: { program, folders, home, agent: agent.name, tools: TOOLS },
+    order: { program, folders, home, agent: agent.name, tools: TOOLS, earlier, chosen: { ...form.options, schema, conversation: form.resume?.conversation ?? null } },
     isolation,
-    given: { text: form.input.text, instructions: agent.text, tools: TOOLS, project: view.manifest, isolation: { provider: isolation.provider, limits: isolation.limits } },
+    given: { ...form.input, instructions: agent.text, tools: TOOLS, project: view.manifest, isolation: { provider: isolation.provider, limits: isolation.limits } },
   };
 };
 
@@ -124,7 +152,7 @@ const prepareRun = async ({ form, program }, folder, { state, isolate, env }) =>
  * @param {() => number} [port.now] - The clock in milliseconds.
  * @returns {Promise<{isUsed: boolean, outcome?: string, code: string}>} The end that was noted; or, for a grant that was not used, why not.
  */
-export const supervise = async ({ form, text, program, memory }, { situation, isolate, env, boundsFor = boundsOf, now = Date.now }) => {
+export const supervise = async ({ form, texts, program, memory }, { situation, isolate, env, boundsFor = boundsOf, now = Date.now }) => {
   const unused = ({ code }) => ({ isUsed: false, code });
   if (!situation.binding.ok) return unused(situation.binding);
   const { instance } = situation.binding;
@@ -157,18 +185,19 @@ export const supervise = async ({ form, text, program, memory }, { situation, is
     if (changed) return ended('refused', changed.code);
 
     // WHY: room for the answer is taken first. A shortage then refuses the start, instead of losing what the model has already said.
-    const answer = addObject(state, journal, { ...ANSWER, path: `answer-${attempt}.json` }, { now });
+    const answer = addObject(state, journal, { ...ANSWER, path: answerFileOf(attempt) }, { now });
     if (!answer.ok) return ended('refused', answer.code);
-    const folder = addObject(state, journal, { ...roomFor(form), path: `run-${attempt}` }, { now });
-    const ready = folder.ok ? await prepareRun({ form, program }, folder.path, { state, isolate, env }) : folder;
-    const report = ready.ok ? await runAgent({ ...ready.order, text, limits: boundsFor(form) }, {
+    const folder = addObject(state, journal, { ...roomFor(form), path: runFolderOf(attempt) }, { now });
+    const attempts = conversationOf(journal.look().view, attempt);
+    const ready = folder.ok ? await prepareRun({ form, texts, program, attempts }, folder.path, { state, isolate, env }) : folder;
+    const report = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {
       isolation: ready.isolation,
       env,
       ask,
       whenSpawned: ({ pid, version }) => note('spawned', { pid, version }).ok,
       whenReceived: () => note('received', { bytes: form.input.text.bytes, digest: form.input.text.sha256 }),
     }) : { state: 'refused', code: ready.code, reason: ready.reason, remedy: ready.remedy };
-    const end = endOf(report);
+    const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
     // WHY: a folder in which something may still write has no final content, so it stays open.
     if (folder.ok && (report.state !== 'ran' || report.writers === 'stopped')) sealObject(state, journal, folder.object, { now });
     const kept = keepAnswer(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, now);

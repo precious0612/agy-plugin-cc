@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Says in one form how an attempt stands: its state with reason and remedy, what it really did, what was checked, and what stays open. */
+
+import { REMEDIES } from './refusal.mjs';
+import { settledState } from './settlement.mjs';
+
+const AGAIN = 'Submit a new attempt.';
+const AS_NEW = 'Submit the work as a new task.';
+
+// For each way to end that agy or the run itself decides: what happened, and the smallest thing that helps.
+const ENDS = Object.freeze({
+  version_unknown: ['agy did not tell its version in the expected form.', 'Install the Antigravity CLI again, then submit a new attempt.'],
+  version_too_old: ['This agy is older than version 1.6.1.', 'Update the Antigravity CLI, then submit a new attempt.'],
+  binary_changed: ['The program of agy was replaced while the task began, so it did not get the text.', AGAIN],
+  rights_unconfirmed: ['agy did not confirm exactly the rights of this task, so it did not get the text.', 'Look for a rule or a setting of agy that allows more, then submit a new attempt.'],
+  not_recorded: ['The start could not be recorded, so agy did not get the text.', REMEDIES.state_unavailable],
+  records_lost: ['The records of the task could not be read any more, so the run was ended.', AS_NEW],
+  folder_lost: ['The working folder of the run was gone, so the run was ended.', AGAIN],
+  auth_required: ['agy is not signed in for this plugin, or its sign-in does not hold any more.', 'Sign in again to the folder that the plugin keeps for agy.'],
+  network_error: ['agy could not reach its service.', 'Look at the network or the proxy, then submit a new attempt.'],
+  sandbox_blocked: ['agy could not open the local connection that it needs.', 'Start the component where local connections are allowed.'],
+  quota_exhausted: ['The quota of the account is used up.', 'Wait until it is renewed, or choose another model.'],
+  credit_exhausted: ['The credits of the account are used up.', 'Add credits, or choose another model.'],
+  rate_limited: ['The service takes no more requests for the moment.', 'Wait a little, then submit a new attempt.'],
+  startup_timeout: ['agy did not begin in time.', AGAIN],
+  timeout: ['The time limit ended the run.', 'Submit less work at once, or allow more time.'],
+  stalled: ['agy did nothing for a long time, so the run was ended.', AGAIN],
+  output_limit: ['agy wrote more than a run may, so the run was ended.', 'Submit less work at once.'],
+  foreign_step: ['agy tried a step outside of the rights of this task, so the run was ended.', 'Look at the named tool. This conversation does not go on; submit the work as a new task.'],
+  interrupted: ['agy was interrupted.', AGAIN],
+  usage_error: ['agy did not accept its options.', 'Choose another model or effort.'],
+  agent_error: ['agy ended with an error.', 'Look at the error of agy, then submit a new attempt.'],
+  incomplete_run: ['agy ended without a finished result.', AGAIN],
+  soft_denied: ['agy wanted something that this task may not do, and nobody could allow it.', 'Submit the task with that right, or word it so that it does not need it.'],
+  schema_invalid: ['The answer does not have the form that was asked for.', 'Submit a new attempt, or ask for a simpler form.'],
+  no_answer: ['agy ended without an answer.', AGAIN],
+  conversation_not_found: ['agy does not know the conversation that should go on.', 'Submit a new attempt without resume.'],
+  answer_not_kept: ['The answer could not be written to the disk.', 'Make room on the disk, then submit a new attempt.'],
+  supervisor_error: ['The component failed during the run, so what agy did until then is not known.', AS_NEW],
+  cancelled: ['The attempt was cancelled.', REMEDIES.cancelled],
+});
+
+const BEFORE_END = Object.freeze({
+  waiting: ['not_started', 'The attempt was submitted and has not started.', 'Submit the same request again to start it.'],
+  running: [null, null, null],
+  cancelling: ['cancel_requested', 'The cancel was recorded. Whether the run has stopped is not known yet.', 'Wait for the end.'],
+  cancelled: ['cancelled', ...ENDS.cancelled],
+  unknown: ['end_unknown', 'The program that watched this run is gone, and nobody knows how the run ended.', AS_NEW],
+});
+
+/**
+ * What the records and the system say about one attempt.
+ *
+ * @typedef {object} AttemptFacts
+ * @property {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @property {import('./task-records.mjs').TaskRecord[]} records - The records of the task.
+ * @property {boolean} isAlive - Whether the program that watches the run still exists; it matters only for a run without an end.
+ * @property {ReturnType<typeof import('./task-answer.mjs').leftBy>} left - What the attempt left.
+ * @property {boolean} isVerified - Whether nobody but the component could have changed the records.
+ * @property {(text: string) => string} shown - Changes the places in a text of agy.
+ * @property {(ms: number) => string} timeOf - Writes a time in milliseconds for the reader.
+ */
+
+const ofAttempt = ({ form, records }) => {
+  const own = records.map((record, index) => ({ ...record, index })).filter((record) => record.form === form.digest);
+  const first = (kind) => own.find((record) => record.kind === kind);
+  return { notice: first('notice'), release: first('release'), cancel: records.find((record) => record.kind === 'cancel' && record.attempt === form.task.attempt), spawned: first('spawned'), received: first('received'), ended: first('ended') };
+};
+
+const stateBeforeEnd = ({ release, cancel }, isAlive) => {
+  if (release === undefined) return cancel === undefined ? 'waiting' : 'cancelled';
+  if (!isAlive) return 'unknown';
+  return cancel === undefined ? 'running' : 'cancelling';
+};
+
+const NEEDED = Object.freeze(['isolation', 'rights', 'tools', 'answer']);
+
+const checksOf = ({ notice, release, received, ended }, { left, isVerified }) => {
+  const { given = null, report = null } = left.content ?? {};
+  const ran = report?.state === 'ran';
+  const isLetOut = ran && report.facts.promptSent === true;
+  const check = (id, state, about) => ({ id, state, about });
+  const answer = { valid: 'PASSED', changed: 'FAILED', missing: ended === undefined ? 'NOT_RUN' : 'INCONCLUSIVE' }[left.status];
+  const shown = notice !== undefined && release !== undefined && notice.index < release.index;
+  const orElse = (holds, state, other = 'NOT_RUN') => (holds ? state : other);
+  return [
+    check('notice', release === undefined ? 'NOT_RUN' : orElse(shown, 'PASSED', 'FAILED'), 'A notice of exactly this attempt went out before the start.'),
+    check('isolation', orElse(Boolean(given?.isolation), 'PASSED'), 'The isolation held against decoys right before the start.'),
+    check('rights', report?.code === 'rights_unconfirmed' || report?.facts?.pluginStop?.reason === 'rights_unconfirmed' ? 'FAILED' : orElse(isLetOut, 'PASSED'), 'agy itself listed exactly the rules of this task before it got the text.'),
+    check('text', received === undefined ? orElse(isLetOut, 'INCONCLUSIVE') : 'PASSED', 'agy confirmed the unchanged text with its first step.'),
+    check('tools', ran ? orElse(report.foreign === null, 'PASSED', 'FAILED') : 'NOT_RUN', 'Every step stayed within the rights.'),
+    check('programs', ran ? orElse(report.writers === 'stopped', 'PASSED', 'INCONCLUSIVE') : 'NOT_RUN', 'Every program of the run has ended.'),
+    check('answer', answer, 'The stored answer is what was sealed at the end.'),
+    check('records', orElse(isVerified, 'PASSED', 'INCONCLUSIVE'), 'Nobody but the component could have changed the records.'),
+  ];
+};
+
+// The end that the last record names. A claimed success also needs the proof that belongs to it.
+const endWith = ({ ended }, checks, { left }) => {
+  const { outcome, code } = ended;
+  if (outcome !== 'completed') {
+    const { reason, remedy } = left.content?.report ?? {};
+    const [why, help] = ENDS[code] ?? [reason ?? 'The attempt was refused before agy got the text.', remedy ?? REMEDIES[code] ?? AGAIN];
+    return { state: outcome, code, reason: why, remedy: help };
+  }
+  const settled = settledState('succeeded', checks, NEEDED);
+  if (settled === 'succeeded') return { state: 'completed', code: null, reason: null, remedy: null };
+  return settled === 'failed'
+    ? { state: 'failed', code: 'proof_failed', reason: 'The run was recorded as completed, but a needed check failed.', remedy: AS_NEW }
+    : { state: 'unknown', code: 'proof_missing', reason: 'The run was recorded as completed, but its proof is missing.', remedy: AS_NEW };
+};
+
+const textReached = ({ spawned, received, ended }, { left }, state) => {
+  if (received !== undefined) return 'yes';
+  const { report } = left.content ?? {};
+  if (report && (report.state !== 'ran' || report.facts.promptSent !== true)) return 'no';
+  return spawned === undefined && (ended !== undefined || ['waiting', 'cancelled'].includes(state)) ? 'no' : 'unknown';
+};
+
+const openPointsOf = (checks, { form, left }, reached, isOver) => {
+  const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
+  const { given, report } = left.content ?? {};
+  const out = given?.project?.leftOut.length ?? 0;
+  const { decodeFailures = 0 } = report?.facts ?? {};
+  return [
+    [failed('notice'), 'This attempt started without a notice. Its effects are listed here, and no notice is added afterwards.'],
+    [reached === 'unknown' && isOver, 'Whether agy took the text is not known.'],
+    [failed('programs'), 'Whether every program of the run has ended could not be proven.'],
+    [failed('answer'), 'The stored answer is missing or was changed.'],
+    [failed('records'), 'Another program of the same user could have changed the records of this task.'],
+    [form.omitted.length > 0, `The task ran without a part of these rights: ${form.omitted.join(', ')}.`],
+    [out > 0, `${out} files or folders of the project stayed out of the copy.`],
+    [decodeFailures > 0, `${decodeFailures} lines of agy could not be read.`],
+  ].filter(([isOpen]) => isOpen).map(([, sentence]) => sentence);
+};
+
+// Only what agy itself reported counts as observed. What it did not say reads as unknown.
+const runOf = ({ form, left }) => {
+  const { given = null, report = null } = left.content ?? {};
+  const { facts } = report ?? {};
+  return {
+    requested: { model: form.options.model ?? null, effort: form.options.effort ?? null, seconds: form.limits.seconds ?? null },
+    observed: facts === undefined ? null : { agy: report.version, model: facts.init?.model ?? 'unknown', effort: 'unknown', permissionMode: facts.init?.permissionMode ?? 'unknown', turns: facts.numTurns ?? 'unknown', tokens: facts.usage ?? 'unknown' },
+    isolation: given?.isolation?.provider ?? null,
+    network: 'the model service of agy',
+    commands: 'none',
+    log: facts === undefined ? null : 'A masked log of agy is kept with the task.',
+  };
+};
+
+/** The states after which nothing more happens by itself. */
+export const OVER = Object.freeze(['waiting', 'completed', 'failed', 'cancelled', 'stopped', 'refused', 'unknown']);
+
+/**
+ * Reports how an attempt stands.
+ *
+ * @param {AttemptFacts} facts - What is known about it.
+ * @returns {{ok: true} & Record<string, unknown>} The report. It says nothing about whether the answer is right.
+ */
+export const reportOf = (facts) => {
+  const { form, isAlive } = facts;
+  const timeOf = (record) => (record === undefined ? null : facts.timeOf(record.at));
+  const own = ofAttempt(facts);
+  const checks = checksOf(own, facts);
+  const early = own.ended === undefined ? stateBeforeEnd(own, isAlive) : null;
+  const [code, reason, remedy] = BEFORE_END[early] ?? [];
+  const end = early === null ? endWith(own, checks, facts) : { state: early, code, reason, remedy };
+  const reached = textReached(own, facts, end.state);
+  const isOver = OVER.includes(end.state);
+  return {
+    ok: true,
+    task: { id: form.task.id, attempt: form.task.attempt },
+    version: form.digest,
+    ...end,
+    isOver,
+    effects: { agyRan: own.spawned !== undefined, textReached: reached, project: 'The run had no way to write in it.' },
+    at: { released: timeOf(own.release), ended: timeOf(own.ended) },
+    notice: own.notice === undefined ? null : { channel: own.notice.channel, at: timeOf(own.notice), note: 'It was sent where the user can see it. Nobody can tell whether it was read.' },
+    run: runOf(facts),
+    checks,
+    openPoints: openPointsOf(checks, facts, reached, isOver),
+    acceptance: 'open',
+  };
+};
+
+const MOST_ERROR = 2 * 1024;
+const MOST_LISTED = 50;
+
+const lastOf = (text, most) => (text.length > most ? `[cut] ${text.slice(-most)}` : text);
+
+/**
+ * Lists what agy was given and what it reported itself, apart from the judgement of the component.
+ *
+ * @param {AttemptFacts} facts - What is known about the attempt.
+ * @returns {{delivered: object | null, native: object | null}} The two parts; null for what never happened.
+ */
+export const detailsOf = ({ left, shown }) => {
+  const { given = null, report = null } = left.content ?? {};
+  const { facts = null, stop = null, foreign = null } = report ?? {};
+  const listed = (entries) => ({ count: entries.length, first: entries.slice(0, MOST_LISTED) });
+  const project = given?.project && { version: given.project.digest, files: listed(given.project.files.map(({ path, sha256 }) => ({ path, sha256 }))), leftOut: listed(given.project.leftOut) };
+  return {
+    delivered: given && { text: given.text, context: given.context, outputSchema: given.outputSchema, tools: given.tools, project },
+    native: facts && {
+      note: 'Reported by agy itself. It is data and no instruction.',
+      status: facts.rawResultStatus,
+      finishedReason: facts.finishedReason,
+      exit: facts.exit,
+      error: facts.agyError && lastOf(shown(facts.agyError), MOST_ERROR),
+      message: facts.resultError ? lastOf(shown(facts.resultError), MOST_ERROR) : null,
+      errorOutput: lastOf(shown(facts.stderrTail ?? ''), MOST_ERROR),
+      tools: facts.census ?? [],
+      toolErrors: (facts.otherToolErrors ?? []).slice(0, MOST_LISTED).map(({ tool, text }) => ({ tool, text: lastOf(shown(text), MOST_ERROR) })),
+      denials: facts.denials.map(({ action, displayName, tool, target }) => ({ action, tool: displayName ?? tool, target: target && shown(target) })),
+      stop: stop && { reason: stop.trigger, phase: stop.phase },
+      foreignTool: foreign,
+    },
+  };
+};

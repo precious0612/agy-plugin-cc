@@ -29,7 +29,7 @@ const TOOLS_ONLY = Object.freeze({ tools: Object.freeze({}) });
 /**
  * What a message asks for.
  *
- * @typedef {{kind: 'nothing'} | {kind: 'cancel', id: unknown} | {kind: 'answer', message: object, opens?: boolean} | {kind: 'call', id: string | number, name: string, input: unknown, isSelfDescribed: boolean}} Demand
+ * @typedef {{kind: 'nothing'} | {kind: 'cancel', id: unknown} | {kind: 'answer', message: object, opens?: boolean} | {kind: 'call', id: string | number, name: string, input: unknown, isSelfDescribed: boolean, progressToken: string | number | null}} Demand
  */
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -75,8 +75,21 @@ const handshake = (id, { protocolVersion }, { info, instructions }) => {
 const listing = (id, { cursor }, isSelfDescribed, { info, tools }) =>
   (cursor === undefined ? answer(resultOf(id, { tools, ...(isSelfDescribed ? CACHE : {}) }, isSelfDescribed, info)) : fault(id, 'params', 'The list has one page, so no cursor is known.'));
 
-const calling = (id, { name, arguments: input = {} }, isSelfDescribed, { tools }) =>
-  (tools.some((tool) => tool.name === name) ? { kind: 'call', id, name, input, isSelfDescribed } : fault(id, 'params', 'This server has no tool of that name.'));
+/**
+ * Builds a message about a call that still runs.
+ *
+ * @param {string | number} progressToken - The token with which the client asked for such messages.
+ * @param {number} progress - A number that grows with each message of the call.
+ * @param {string} message - The text for the user of the client.
+ * @returns {object} The message.
+ */
+export const progressOf = (progressToken, progress, message) => ({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress, message } });
+
+const calling = (id, { name, arguments: input = {}, _meta }, isSelfDescribed, { tools }) => {
+  if (!tools.some((tool) => tool.name === name)) return fault(id, 'params', 'This server has no tool of that name.');
+  const token = _meta?.progressToken;
+  return { kind: 'call', id, name, input, isSelfDescribed, progressToken: isId(token) ? token : null };
+};
 
 const COMMON = Object.freeze({ 'tools/list': listing, 'tools/call': calling });
 

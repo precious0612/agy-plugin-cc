@@ -8,14 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { DELEGATION_MARKER, proxiesOutOfReach, proxiesWithPassword } from './agy-env.mjs';
 import { isSignedIn, notSignedIn } from './agy-home.mjs';
 import { binaryIdentity, resolve } from './agy-install.mjs';
-import { isSealedText, presentProblem, writeGrant } from './grant.mjs';
+import { presentProblem, writeGrant } from './grant.mjs';
 import { channelsOf } from './notice-channels.mjs';
+import { verdictProblem } from './precondition.mjs';
 import { onDisk } from './private-folder.mjs';
 import { spawnDetached } from './process.mjs';
 import { refuse } from './refusal.mjs';
 import { mayRelease } from './release-rule.mjs';
 import { rememberLimits } from './remembered-limits.mjs';
 import { NO_RIGHTS, exceeding } from './rights.mjs';
+import { areSealed } from './submission.mjs';
 import { RUN } from './task-records.mjs';
 import { closedToAgents } from './user-rules.mjs';
 
@@ -63,14 +65,19 @@ export const spawnSupervisor = (grant, { env, entry = SUPERVISOR }) => new Promi
 
 const BUILT = Object.freeze({ ...NO_RIGHTS, read: Object.freeze(['./']) });
 
+// What this program itself must be before it may give a right to start.
+const unfitServer = ({ binding, confinement, isGuarded }, env) => {
+  if (env[DELEGATION_MARKER]) return refuse('right_not_granted', 'A task of the agent cannot start another one.', 'Start it from outside of the running task.');
+  if (!binding.ok) return binding;
+  if (!isGuarded) return refuse('instance_unbound', 'The server was started in a way in which another program could load code into it.', 'Start it with node --disable-sigusr1 and without the variable NODE_OPTIONS.');
+  return confinement.ok ? null : confinement;
+};
+
 // What a run can do until the later parts are built. Everything else is refused before the right to start is given.
-const unbuilt = ({ effective, workspace, resume, options, input }) => {
+const unbuilt = ({ effective, workspace }) => {
   const [right] = exceeding(effective, BUILT);
   if (right !== undefined) return refuse('capability_unavailable', `This version cannot give a task the right ${right} yet.`);
-  if (effective.read.length > 0 && workspace === '') return refuse('view_unavailable', 'The request names files but no project folder.');
-  if (resume !== null) return refuse('capability_unavailable', 'This version cannot go on with a conversation yet.');
-  if (input.context !== null) return refuse('capability_unavailable', 'This version cannot hand over a context yet.');
-  return Object.keys(options).length > 0 ? refuse('capability_unavailable', 'This version cannot pass options to agy yet.') : null;
+  return effective.read.length > 0 && workspace === '' ? refuse('view_unavailable', 'The request names files but no project folder.') : null;
 };
 
 // What would stop the supervisor later, as far as the files and the environment show it. The supervisor looks at the rules of the user again.
@@ -85,6 +92,27 @@ const obstacleFor = ({ effective, workspace }, state, env) => {
 };
 
 /**
+ * Finds out whether a sealed request could start now. It writes nothing and starts nothing.
+ *
+ * @param {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @param {object} around - What surrounds the start.
+ * @param {import('./discovery.mjs').ServerSituation} around.situation - The installation.
+ * @param {import('./state-root.mjs').OpenState} around.state - The state.
+ * @param {import('./precondition.mjs').Verdict | null} around.verdict - The independent verdict, where the installation demands one.
+ * @param {Record<string, string | undefined>} around.env - The environment.
+ * @param {number} around.moment - The time in milliseconds.
+ * @returns {{ok: true, program: import('./grant.mjs').AgentProgram} | import('./refusal.mjs').Refusal} The program that would run, or the refusal.
+ */
+export const readyFor = (form, { situation, state, verdict, env, moment }) => {
+  const unfit = unfitServer(situation, env) ?? unbuilt(form);
+  if (unfit) return unfit;
+  const { agyPath, verdictKeys } = situation.binding.instance;
+  const program = programIn(env, agyPath);
+  if (program === null) return refuse('capability_unavailable', 'No program of agy was found.', 'Install the Antigravity CLI, or name its file in the installation.');
+  return obstacleFor(form, state, env) ?? verdictProblem(form, verdict, verdictKeys, moment) ?? { ok: true, program };
+};
+
+/**
  * Starts one attempt of a prepared request.
  *
  * Everything that can be checked is checked first. Then the right to start is given by one record,
@@ -96,7 +124,7 @@ const obstacleFor = ({ effective, workspace }, state, env) => {
  * @param {import('./state-root.mjs').OpenState} job.state - The open state.
  * @param {import('./journal.mjs').Journal} job.journal - The journal that this program keeps open for the task.
  * @param {import('./submission.mjs').SealedForm} job.form - The prepared form.
- * @param {string} job.text - The task text.
+ * @param {import('./grant.mjs').Grant['texts']} job.texts - The texts of the task.
  * @param {import('./precondition.mjs').Verdict | null} [job.verdict] - The independent verdict, where the installation demands one.
  * @param {object} [port] - The connections to the outside.
  * @param {Record<string, string | undefined>} [port.env] - The environment.
@@ -105,17 +133,11 @@ const obstacleFor = ({ effective, workspace }, state, env) => {
  * @param {Readonly<Record<string, import('./notice-channels.mjs').NoticeChannel>>} [port.channels] - The channels through which a notice counts.
  * @returns {Promise<{ok: true, pid: number} | import('./refusal.mjs').Refusal>} The number of the supervisor, or the refusal, after which nothing runs.
  */
-export const startJob = async ({ situation, state, journal, form, text, verdict = null }, { env = process.env, now = Date.now, spawn = spawnSupervisor, channels = channelsOf(situation.host) } = {}) => {
-  if (env[DELEGATION_MARKER]) return refuse('right_not_granted', 'A task of the agent cannot start another one.', 'Start it from outside of the running task.');
-  if (!situation.binding.ok) return situation.binding;
+export const startJob = async ({ situation, state, journal, form, texts, verdict = null }, { env = process.env, now = Date.now, spawn = spawnSupervisor, channels = channelsOf(situation.host) } = {}) => {
+  const ready = readyFor(form, { situation, state, verdict, env, moment: now() });
+  if (!ready.ok) return ready;
+  if (!areSealed(form, texts)) return refuse('request_changed', 'The text is not the one that was prepared.');
   const { instance } = situation.binding;
-  const missing = unbuilt(form);
-  if (missing) return missing;
-  if (!isSealedText(form, text)) return refuse('request_changed', 'The text is not the one that was prepared.');
-  const program = programIn(env, instance.agyPath);
-  if (program === null) return refuse('capability_unavailable', 'No program of agy was found.', 'Install the Antigravity CLI, or name its file in the installation.');
-  const obstacle = obstacleFor(form, state, env);
-  if (obstacle) return obstacle;
   const remembered = rememberLimits(state, instance);
   if (!remembered.ok) return remembered;
   const changed = presentProblem(form, { instance, binding: state.instance, workspaces: situation.workspaces, remembered: remembered.limits });
@@ -125,13 +147,15 @@ export const startJob = async ({ situation, state, journal, form, text, verdict 
   const noted = (kind, fields) => ({ record: { kind, form: form.digest, task: form.task.key, attempt: form.task.attempt, at: claimedAt, ...fields } });
   const claimed = onDisk(() => journal.append((look) => {
     if (!look.view.forms.some(({ digest }) => digest === form.digest)) return refuse('request_changed', 'The request was not prepared here.');
+    // WHY: two attempts of one task can use the same conversation, and agy lets nobody else write there.
+    if (look.view.runs.some(({ attempt, stage }) => attempt !== form.task.attempt && stage !== 'ended')) return refuse('task_busy', 'Another attempt of this task is still at work, or nobody knows how it ended.');
     const answer = mayRelease(form, RUN, look, { now: claimedAt, channels, approvalMs: instance.policy.approvalMs, verdict, verdictKeys: instance.verdictKeys });
     return answer.ok ? noted('release', { action: RUN }) : answer;
   }));
   if (!claimed.ok) return claimed;
 
   const { args } = situation;
-  const started = await spawn(writeGrant({ args, form, text, program, memory: journal.memory() }), { env });
+  const started = await spawn(writeGrant({ args, form, texts, program: ready.program, memory: journal.memory() }), { env });
   if (started.error === undefined) return { ok: true, pid: started.pid };
   // Nobody else holds this right, so this program takes it and closes it.
   journal.append(() => noted('begun', { pid: process.pid }));

@@ -196,11 +196,13 @@ const questioned = async ({ program, folders, home, settings, limits, log }, { i
  * @param {import('./agy-home.mjs').AgyHome} order.home - The folder of agy.
  * @param {string} order.agent - The name of the agent file in it.
  * @param {readonly string[]} order.tools - The tools that the agent file names. A step with another one ends the run.
+ * @param {readonly string[]} [order.earlier] - The working folders of the earlier attempts of the same conversation.
+ * @param {{model?: string, effort?: string, schema?: string | null, conversation?: string | null}} [order.chosen] - What the caller chose for agy, as `runArgs` takes it.
  * @param {import('./supervision.mjs').Bounds} order.limits - The bounds.
  * @param {RunPort} port - What surrounds the run.
  * @returns {Promise<RunReport>} What became of it. No program of the run is left, except the ones that the report names.
  */
-export const runAgent = async ({ program, text, folders, home, agent, tools, limits }, { isolation, env: surrounding, ask, whenSpawned, whenReceived }) => {
+export const runAgent = async ({ program, text, folders, home, agent, tools, earlier = [], chosen = {}, limits }, { isolation, env: surrounding, ask, whenSpawned, whenReceived }) => {
   const env = agyEnv(surrounding, folders.temp);
   const settings = settingsFor([home.folder, home.signIn]);
   const homePrefix = surrounding.HOME ?? null;
@@ -216,13 +218,13 @@ export const runAgent = async ({ program, text, folders, home, agent, tools, lim
   const listen = (event) => {
     if (event.kind === 'notice' && heard.notices.length < NOTICE_BYTES) heard.notices += `${event.text}\n`;
     if (event.kind === 'ledger' && heard.processes.length < MOST_PROCESSES) heard.processes.push(event.entry);
-    if (heard.foreign === null && isForeign(event, { version, files: folders.files, tools })) {
+    if (heard.foreign === null && isForeign(event, { version, files: folders.files, earlier, tools })) {
       heard.foreign = event.toolName ?? 'unknown';
       heard.look();
     }
   };
   createExclusive(paths.settings, settings);
-  const order = { program, version, args: runArgs({ home: home.folder, ...paths, agent, printTimeout: limits.printTimeout }), cwd: folders.files, env, text, homePrefix, limits };
+  const order = { program, version, args: runArgs({ home: home.folder, ...paths, agent, printTimeout: limits.printTimeout, chosen }), cwd: folders.files, env, text, homePrefix, limits };
   // A cancel can come while agy starts, so the question is asked again when nothing but the text is left to do.
   const heldBack = (first) => (isAsOrdered(first, { agent, cwd: folders.files }) ? NOT_GOING_ON[ask()]?.code ?? null : 'rights_unconfirmed');
   const started = await start(order, listen, { launch: isolation.run, whenSpawned, heldBack, whenReceived }).catch((error) => {

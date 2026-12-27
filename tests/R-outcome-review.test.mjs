@@ -124,7 +124,7 @@ test('rule 2 yields to a worker stop that reached agy before the prompt: a cance
       expectation: { schema: kind === 'review' || kind === 'gate' ? SCHEMA : null },
     });
   const decided = (classification) => [classification.slot, classification.outcome.state, classification.outcome.failureClass];
-  for (const kind of ['review', 'gate', 'task', 'seed']) {
+  for (const kind of ['review', 'gate', 'seed']) {
     for (const exit of [{ code: 1 }, { code: null, signal: 'SIGINT' }]) {
       assert.deepEqual(decided(classify(kind, endedBefore(exit), workerStop('cancel'), { cancelRequested: true })), ['6', 'cancelled', null], `${kind} cancel, exit ${JSON.stringify(exit)}`);
     }
@@ -211,11 +211,11 @@ test('IT3-O9: a fan-out step leaves rule 11, and the review stateFor gives slot 
   assert.equal(reviewRules.matchSlot('review', '11', { runFacts: facts({ toolSteps: [step('invoke_subagent', 'fanout', 'done')] }), jobFacts: {}, expectation: { schema: SCHEMA } }), null);
 });
 
-test('the shared slots of rules 2 and 8 answer task and seed tables and leave their state open', () => {
-  const input = { kind: 'task', runFacts: facts({ exit: { code: 3, signal: null } }), jobFacts: {}, expectation: { schema: null } };
-  assert.deepEqual(reviewRules.matchSlot('task', '8:agent_error', input), { failureClass: 'agent_error' });
-  assert.equal(reviewRules.matchSlot('task', '14', input), null, 'the review slots answer review and gate jobs only');
-  assert.deepEqual(reviewRules.notices('task', input, { state: 'failed' }), []);
+test('the shared slots of rules 2 and 8 answer the seed table and leave its state open', () => {
+  const input = { kind: 'seed', runFacts: facts({ exit: { code: 3, signal: null } }), jobFacts: {}, expectation: { schema: null } };
+  assert.deepEqual(reviewRules.matchSlot('seed', '8:agent_error', input), { failureClass: 'agent_error' });
+  assert.equal(reviewRules.matchSlot('seed', '14', input), null, 'the review slots answer review and gate jobs only');
+  assert.deepEqual(reviewRules.notices('seed', input, { state: 'failed' }), []);
 });
 
 test('notices quote counts, checked tool names and fixed labels only', () => {

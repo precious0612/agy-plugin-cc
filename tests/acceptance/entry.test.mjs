@@ -62,12 +62,15 @@ test(nameOf('S1-02'), (t) => {
 
 test(nameOf('S1-03'), (t) => {
   const place = placeOf(t);
+  const before = everythingIn(place.at.data);
   const { operations, grants } = contentOf(talk(place, ['--instance', place.file], [DESCRIBE]), 'describe');
-  assert.deepEqual([grants, operations.map(({ effect }) => effect)], ['nothing', ['none', 'none']]);
-  // Whatever a caller tries after it, there is nothing that would start.
+  assert.deepEqual([grants, operations.map(({ name }) => name)], ['nothing', ['describe', 'check', 'start', 'wait', 'status', 'result', 'cancel']]);
+  // What it told is no right: a start after it goes through every check, and there is no other way in.
   const said = talk(place, ['--instance', place.file], [DESCRIBE, ...['prepare', 'start', 'approve', 'submit'].map((name) => calling(name, { request: rawRequest() }))]);
-  assert.deepEqual(said.answers.filter(({ error }) => error).map(({ id, error }) => [id, error.code]), ['prepare', 'start', 'approve', 'submit'].map((id) => [id, -32602]));
-  assert.deepEqual(everythingIn(place.at.records), []);
+  assert.deepEqual(said.answers.filter(({ error }) => error).map(({ id, error }) => [id, error.code]), ['prepare', 'approve', 'submit'].map((id) => [id, -32602]));
+  // This server was not started as it must be, or its machine cannot confine a program.
+  assert.ok(['instance_unbound', 'confinement_unavailable'].includes(contentOf(said, 'start').code), contentOf(said, 'start').code);
+  assert.deepEqual([everythingIn(place.at.records), everythingIn(place.at.data)], [[], before]);
 });
 
 test(nameOf('S1-04'), (t) => {
@@ -149,11 +152,15 @@ test(nameOf('A10-04'), (t) => {
   const place = placeOf(t);
   const { tools } = talk(place, ['--instance', place.file], [asking('list', 'tools/list')]).answers[0].result;
   const fieldsOf = (schema, path = '') => Object.entries(schema.properties ?? {}).flatMap(([name, inner]) => [`${path}${name}`, ...fieldsOf(inner, `${path}${name}.`)]);
-  assert.deepEqual(tools.flatMap(({ name, inputSchema }) => [[name, inputSchema.additionalProperties]]), [['describe', false], ['check', false]]);
+  assert.ok(tools.length > 0 && tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
   assert.deepEqual(tools.flatMap(({ inputSchema }) => fieldsOf(inputSchema)).filter((field) => /path|command|file|folder|exec|shell|root|cwd|url/i.test(field)), []);
-  const outside = [['/etc/passwd'], ['../other/'], ['~/x'], ['a/../../b']].map((read, index) => ({ ...calling('check', { request: rawRequest({ rights: { read } }) }), id: index }));
-  const extra = [{ command: 'id' }, { cwd: '/' }, { stateRoot: '/tmp' }].map((fields, index) => ({ ...calling('check', { request: { ...rawRequest(), ...fields } }), id: 10 + index }));
-  for (const { result } of talk(place, ['--instance', place.file], [...outside, ...extra]).answers) assert.deepEqual([result.isError, result.structuredContent.code], [true, 'invalid_request']);
+  const wrong = [...[['/etc/passwd'], ['../other/'], ['~/x'], ['a/../../b']].map((read) => ({ rights: { read } })), { command: 'id' }, { cwd: '/' }, { stateRoot: '/tmp' }, { workspace: place.at.project }, { workspace: '..//' }];
+  const requests = ['check', 'start'].flatMap((name) => wrong.map((fields) => calling(name, { request: { ...rawRequest(), ...fields } })));
+  // The handle of a task names no file either.
+  const handles = ['wait', 'status', 'result', 'cancel'].flatMap((name) => ['../x', '/etc/passwd', 'a/b', '..', ''].map((id) => calling(name, { task: { id } })));
+  const said = talk(place, ['--instance', place.file], [...requests, ...handles].map((message, id) => ({ ...message, id })));
+  assert.equal(said.answers.length, requests.length + handles.length);
+  for (const { result } of said.answers) assert.deepEqual([result.isError, result.structuredContent.code], [true, 'invalid_request']);
 });
 
 test(nameOf('A11-04'), (t) => {

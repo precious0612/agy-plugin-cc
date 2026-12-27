@@ -71,7 +71,7 @@ test(nameOf('A3-04'), async (t) => {
   assert.equal((await plain.finish()).code, 'ok');
   const { given, report } = plain.answer();
   assert.deepEqual([given.text, given.project, given.tools], [{ bytes: 14, sha256: createHash('sha256').update('What is 2 + 2?').digest('hex') }, null, ['read_file']]);
-  assert.match(given.instructions, /This task comes without files\./);
+  assert.match(given.instructions, /This task comes without files of a project\./);
   assert.ok(report.facts.response.length > 0 && settingsOf(plain).every(({ permissions }) => CLOSED_TOOLS.every((rule) => permissions.deny.includes(rule))));
   const reading = installed(t, { files: { 'a.txt': 'x' }, fields: READING });
   assert.equal((await reading.finish()).code, 'ok');

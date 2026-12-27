@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Answers the startup and billing slots that refine rules 1, 2, 3, 7, 8, 10 and 12, without effects. */
+/** @file Answers the startup and billing slots that refine rules 1, 2, 3, 7, 8 and 10, without effects. */
 
 import { validate } from './schema-check.mjs';
 
@@ -22,7 +22,7 @@ export const ACTIVE = true;
  */
 
 /** The rule slots that this module answers, as the rule tables of `outcome.mjs` name them. */
-export const SLOTS = Object.freeze(['1:agy_unavailable', '2:startup', '3:startup', '7:startup', '7:startup_timeout', '8:billing', '10:billing', '12:billing']);
+export const SLOTS = Object.freeze(['1:agy_unavailable', '2:startup', '3:startup', '7:startup', '7:startup_timeout', '8:billing', '10:billing']);
 
 const START_CLASSES = Object.freeze(['sandbox_blocked', 'auth_required', 'network_error']);
 const AFTER_PROMPT_CLASSES = Object.freeze(['auth_required', 'network_error']);
@@ -85,7 +85,6 @@ const SLOT_RULES = Object.freeze({
     return { failureClass: facts.billing.failureClass };
   },
   '10:billing': (facts, input) => (paymentStop(facts) && outputFailsSchema(input) ? { failureClass: facts.billing.failureClass, state: 'failed' } : null),
-  '12:billing': (facts) => (paymentStop(facts) && responseEmpty(facts.runFacts) ? { failureClass: facts.billing.failureClass } : null),
 });
 
 /**
@@ -94,10 +93,10 @@ const SLOT_RULES = Object.freeze({
  * Rule 1 takes a failed version probe before the spawn. Rule 2 takes a run that exits on its own
  * before the prompt with startup evidence, and rule 3 a startup stop before the prompt with such
  * evidence. Rule 7 takes a startup stop after the prompt: sign-in or network evidence first, and
- * `startup_timeout` without evidence after the slow-MCP slot. Rules 8, 10 and 12 take the billing
- * evidence of a failed end signal, of a schema failure and of an empty response.
+ * `startup_timeout` without evidence after the slow-MCP slot. Rules 8 and 10 take the billing
+ * evidence of a failed end signal and of a schema failure.
  *
- * @param {string} kind - The job kind of the table: review, gate, task or seed.
+ * @param {string} kind - The job kind of the table: review, gate or seed.
  * @param {string} slot - One of `SLOTS`.
  * @param {import('./outcome.mjs').ClassifyInput} input - The facts of the job.
  * @returns {import('./outcome.mjs').SlotMatch | null} The match, or null when the slot does not apply.

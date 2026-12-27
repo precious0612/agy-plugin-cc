@@ -47,7 +47,7 @@ export const until = async (holds) => {
 /**
  * Connects a client to a server inside this process.
  *
- * @param {(name: string, input: unknown, signal: AbortSignal) => Promise<object>} [call] - What the server does for a call.
+ * @param {(name: string, input: unknown, call: import('../plugins/agy/scripts/lib/mcp-connection.mjs').Call) => Promise<object>} [call] - What the server does for a call.
  * @returns {object} The streams, the answers so far, the sentences for the person who runs the server, and the end of the server.
  */
 export const connected = (call = async (name, input) => ({ ok: true, name, input })) => {

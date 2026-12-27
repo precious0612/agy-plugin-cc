@@ -8,6 +8,7 @@ import { hostInstance, pathProblem } from './instance.mjs';
 import { openInstanceFile } from './instance-file.mjs';
 import { MOST_BYTES, MOST_CALLS } from './mcp-connection.mjs';
 import { channelsOf } from './notice-channels.mjs';
+import { languageIn } from './notice-text.mjs';
 import { VIEW_LIMITS } from './project-view.mjs';
 import { refuse } from './refusal.mjs';
 import { LIMITS } from './space-rule.mjs';
@@ -26,16 +27,18 @@ const versionOf = (pluginRoot) => {
   }
 };
 
+// The names with which Claude Code tells where it runs. Every other one is a surface on which nobody saw a notice yet.
+const SURFACES = new Map([['cli', 'terminal'], ['claude-vscode', 'vscode']]);
+
 const startedByClaude = ({ env, pluginRoot, user }) => ({
   binding: hostInstance({ dataRoot: env.CLAUDE_PLUGIN_DATA, pluginRoot, user, limits: HOST_LIMITS, seeds: (env.CLAUDE_CODE_PLUGIN_SEED_DIR ?? '').split(delimiter) }),
   workspaces: pathProblem(env.CLAUDE_PROJECT_DIR) === null ? [env.CLAUDE_PROJECT_DIR] : [],
-  // The host names no sign that tells a terminal and an editor apart, so nothing is claimed.
-  host: { client: 'claude-code', surface: 'unknown' },
+  host: { client: 'claude-code', surface: SURFACES.get(env.CLAUDE_CODE_ENTRYPOINT) ?? 'unknown' },
 });
 
 const startedWithFile = (path) => {
   const binding = openInstanceFile(path);
-  return { binding, workspaces: binding.ok ? binding.instance.workspaces : [], host: NO_HOST };
+  return { binding, workspaces: binding.ok ? binding.instance.workspaces : [], host: binding.ok && binding.instance.showsNotices ? { client: null, surface: 'declared' } : NO_HOST };
 };
 
 const startedAs = (args, circumstances) => {
@@ -53,18 +56,22 @@ const startedAs = (args, circumstances) => {
  *
  * @param {object} start - How the component was started.
  * @param {string[]} start.args - The start arguments.
- * @param {Record<string, string | undefined>} start.env - The environment, of which only the names are read that the host sets for a plugin.
+ * @param {Record<string, string | undefined>} start.env - The environment, of which only the names are read that the host sets for a plugin, the language, and the one that could change Node.js.
  * @param {string} start.pluginRoot - The place of this copy of the plugin.
  * @param {number | undefined} start.user - The user of this process.
  * @param {{platform: string, arch: string}} start.system - The system.
+ * @param {string[]} [start.execArgv] - The options with which Node.js itself was started.
  * @returns {import('./discovery.mjs').ServerSituation} The facts.
  */
-export const situationAt = ({ args, env, pluginRoot, user, system }) => {
+export const situationAt = ({ args, env, pluginRoot, user, system, execArgv = [] }) => {
   const started = startedAs(args, { env, pluginRoot, user });
   return Object.freeze({
     args,
     version: versionOf(pluginRoot),
     ...started,
+    // WHY: a signal could otherwise open a debugger in this program, and the variable could load foreign code into it. What it holds in memory would then prove nothing.
+    isGuarded: execArgv.includes('--disable-sigusr1') && !env.NODE_OPTIONS,
+    language: languageIn(env),
     channels: Object.keys(channelsOf(started.host)),
     system,
     confinement: confinementHere(system),

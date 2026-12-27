@@ -35,7 +35,7 @@ test('a record that the disk takes only in part is refused and leaves no record'
   const out = execFileSync('/bin/sh', ['-c', 'ulimit -f 1; exec "$0" "$@"', process.execPath, script, JSON.stringify({ state, form })], { encoding: 'utf8', env });
   assert.deepEqual(JSON.parse(out), { ok: false, code: 'state_unavailable' });
   assert.deepEqual(readdirSync(join(state.folder, 'tasks', form.task.key, 'journal')), []);
-  assert.equal(keepForm(state, openJournal(state, form.task.key), form, { requestId: null, now: clock }).ok, true, 'the task is not blocked');
+  assert.equal(keepForm(openJournal(state, form.task.key), form, { now: clock }).ok, true, 'the task is not blocked');
 });
 
 test('on a disk that is full or knows no hard links no half record appears', (t) => {
@@ -93,14 +93,14 @@ test('a disk that does not answer about space or an object gives a refusal and n
 test('the whole way to the first record is flushed, whoever created it', (t) => {
   const state = stateOf(t);
   const form = formFor(state);
-  const keep = () => keepForm(state, openJournal(state, form.task.key), form, { requestId: 'request-1', now: clock });
+  const keep = () => keepForm(openJournal(state, form.task.key), form, { now: clock });
   const own = join(state.folder, 'tasks', form.task.key);
   // The program stops right behind the creation of a folder, before its name has reached the disk.
   assert.equal(withDisk('openSync', atFirst((path) => path === own, failing('EIO')), keep).code, 'state_unavailable');
   mkdirSync(join(own, 'journal'), { mode: 0o700 });
   const flushed = [];
   assert.equal(withDisk('openSync', (call, path) => { flushed.push(String(path)); return call(); }, keep).ok, true);
-  for (const folder of [join(own, 'journal'), own, join(state.folder, 'tasks'), join(state.folder, 'requests'), state.folder, dirname(state.folder)]) assert.ok(flushed.includes(folder), folder);
+  for (const folder of [join(own, 'journal'), own, join(state.folder, 'tasks'), state.folder, dirname(state.folder)]) assert.ok(flushed.includes(folder), folder);
 });
 
 test('an error that does not come from the disk is no refusal', () => {
@@ -309,8 +309,8 @@ test('a repeated answer is given only when the disk confirms the records, and no
   assert.equal(seal().ok, true);
   const noFlush = (act) => withDisk('fsyncSync', failing('EIO'), act);
   assert.equal(noFlush(seal).code, 'state_unavailable');
-  assert.equal(noFlush(() => keepForm(state, journal, form, { requestId: null, now: clock })).code, 'state_unavailable');
-  assert.deepEqual([seal().ok, keepForm(state, journal, form, { requestId: null, now: clock }).repeated], [true, true]);
+  assert.equal(noFlush(() => keepForm(journal, form, { now: clock })).code, 'state_unavailable');
+  assert.deepEqual([seal().ok, keepForm(journal, form, { now: clock }).repeated], [true, true]);
 });
 
 test('a seal that is recorded is answered like that, also when its reservation cannot be written, and also a second time', (t) => {
@@ -402,38 +402,22 @@ test('giving space back that another program just gave back is no error, and any
   assert.deepEqual(reservationsIn(state), []);
 });
 
-test('at the limit of request ids a repeated request is still answered, and a file that is being written does not count', (t) => {
+test('an id whose first request was refused serves another request', (t) => {
   const state = stateOf(t);
-  const limits = limitsWith({ requests: 1 });
-  const form = formFor(state);
-  const keep = () => keepForm(state, openJournal(state, form.task.key), form, { requestId: 'one', limits, now: clock });
-  let other = null;
-  const folder = join(state.folder, 'requests');
-  mkdirSync(folder, { mode: 0o700 });
-  writeFileSync(join(folder, '.x.tmp'), '');
-  const answer = withDisk('readdirSync', atFirst((path) => path === folder, (call) => { other = keep(); return call(); }), keep);
-  assert.deepEqual([other.ok, other.repeated, answer.ok, answer.repeated], [true, false, true, true]);
-});
-
-test('a request id serves another request when its first one was refused, and a passing error does not use it up', (t) => {
-  const state = stateOf(t);
-  const submit = (id, requestId, limits, text = 'x') => {
+  const submit = (id, limits, text = 'x') => {
     const form = formFor(state, { task: { id }, text });
-    return keepForm(state, openJournal(state, form.task.key, { limits }), form, { requestId, limits, now: clock });
+    return keepForm(openJournal(state, form.task.key, { limits }), form, { now: clock });
   };
-  assert.equal(submit('task-1', null, limitsWith({})).ok, true);
-  for (const limits of [limitsWith({ tasks: 1 }), limitsWith({ journal: { records: 1, bytes: 1_000_000 } })]) assert.equal(submit('task-2', 'one', limits).code, 'quota_exceeded');
-  assert.equal(existsSync(join(state.folder, 'requests')), false);
-  assert.equal(submit('task-2', 'one', limitsWith({}), 'another text').ok, true);
-  const closed = withDisk('openSync', (call, path) => (isIn('/requests/')(path) ? failing('EMFILE')() : call()), () => submit('task-2', 'one', limitsWith({}), 'another text'));
-  assert.equal(closed.code, 'state_unavailable');
+  assert.equal(submit('task-1', limitsWith({})).ok, true);
+  for (const limits of [limitsWith({ tasks: 1 }), limitsWith({ journal: { records: 1, bytes: 1_000_000 } })]) assert.equal(submit('task-2', limits).code, 'quota_exceeded');
+  assert.equal(submit('task-2', limitsWith({}), 'another text').ok, true);
 });
 
 test('a new task that finds the limit reached takes back its empty folder, but not one that another program has filled', (t) => {
   const refusedWith = (atRemoval) => {
     const state = stateOf(t);
     const [one, two] = ['task-1', 'task-2'].map((id) => formFor(state, { task: { id } }));
-    const keep = (form, limits) => keepForm(state, openJournal(state, form.task.key, { limits }), form, { requestId: null, limits, now: clock });
+    const keep = (form, limits) => keepForm(openJournal(state, form.task.key, { limits }), form, { now: clock });
     const own = join(state.folder, 'tasks', two.task.key);
     // The other task appears after the program looked at the limit and before it creates its own folder.
     const appears = atFirst((path) => path === own, (call) => {
