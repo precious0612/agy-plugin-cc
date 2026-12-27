@@ -155,6 +155,12 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
   };
 };
 
+// WHY: the answer is kept before this, and no fault of a command takes it back. Without results the report says that nobody knows what became of the commands.
+const runCommands = async (form, { order, given }, port) => {
+  if (form.commands.length === 0) return;
+  await runBatch(form, { from: join(order.folders.files, PROJECT), manifest: given.project }, port).catch(() => null);
+};
+
 /**
  * Uses a grant.
  *
@@ -222,11 +228,7 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
     if (folder.ok && (report.state !== 'ran' || report.writers === 'stopped')) sealObject(state, journal, folder.object, { now });
     const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
     if (!kept.ok) return ended('failed', 'answer_not_kept');
-    if (end.outcome === 'completed' && form.commands.length > 0) {
-      const shown = { from: join(ready.order.folders.files, PROJECT), manifest: ready.given.project };
-      // WHY: the answer is kept by now, and no fault of a command takes it back. Without results the report says that nobody knows what became of the commands.
-      await runBatch(form, shown, { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch }).catch(() => null);
-    }
+    if (end.outcome === 'completed') await runCommands(form, ready, { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch });
     return ended(end.outcome, end.code);
   } catch (error) {
     ended('failed', 'supervisor_error');
