@@ -65,7 +65,20 @@ const PURE_MODULES = [
   'agy-signatures',
   'agy-conflicts',
   'job-control-status',
+  'canonical',
+  'refusal',
+  'rights',
+  'task-identity',
+  'request',
+  'authorize',
+  'submission',
+  'precondition',
+  'record-chain',
+  'release-rule',
+  'settlement',
 ];
+// WHY: a digest and the check of a signature depend on their input alone; every other function of the module, such as a random number, stays forbidden.
+const PURE_CRYPTO = { canonical: ['createHash'], precondition: ['createPublicKey', 'verify'] };
 const FORBIDDEN = [
   ['process', /\bprocess\b/],
   ['Date', /\bDate\b/],
@@ -127,8 +140,12 @@ const withoutStringText = (code) => {
 test('each pure module imports only other pure modules', () => {
   for (const name of PURE_MODULES) {
     const source = readFileSync(join(LIB, `${name}.mjs`), 'utf8');
-    const specifiers = [...source.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)].map((match) => match[1]);
-    for (const specifier of specifiers) {
+    const imports = [...source.matchAll(/^\s*import\s([^'"]*)['"]([^'"]+)['"]/gm)];
+    for (const [, names, specifier] of imports) {
+      if (specifier === 'node:crypto' && PURE_CRYPTO[name]) {
+        assert.deepEqual(names.match(/\w+/g).filter((word) => word !== 'from'), PURE_CRYPTO[name], `${name}.mjs`);
+        continue;
+      }
       const target = specifier.match(/^\.\/([a-z-]+)\.mjs$/)?.[1];
       assert.ok(target && PURE_MODULES.includes(target), `${name}.mjs imports ${specifier}`);
     }

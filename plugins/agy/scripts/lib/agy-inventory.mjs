@@ -8,6 +8,7 @@ import process from 'node:process';
 import { HOOK_EVENTS } from './agy-conflicts.mjs';
 import { ruleSummary } from './agy-tools.mjs';
 import { AdapterError } from './backend-error.mjs';
+import { digestOf } from './canonical.mjs';
 import { SCHEMA_VERSION } from './state.mjs';
 
 const POSIX = process.platform !== 'win32';
@@ -618,29 +619,12 @@ const readSettings = (bases) => {
 // MARK: - Record
 
 /**
- * Serializes a value with sorted object keys, so equal content always yields equal text.
- *
- * @param {unknown} value - A JSON value.
- * @returns {string} The canonical JSON text.
- */
-export const canonicalJson = (value) => {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (isObject(value)) {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value ?? null);
-};
-
-/**
  * Computes the digest of an inheritance record: the sha256 of its canonical JSON without the digest field.
  *
  * @param {Omit<InheritanceRecord, 'digest'> | InheritanceRecord} record - The record.
  * @returns {string} The hex digest.
  */
-export const recordDigest = ({ digest, ...content }) => createHash('sha256').update(canonicalJson(content)).digest('hex');
+export const recordDigest = ({ digest, ...content }) => digestOf(content);
 
 const present = (value) => typeof value === 'string' && value !== '';
 
