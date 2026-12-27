@@ -120,12 +120,11 @@ const textReached = ({ spawned, received, ended }, { left }, state) => {
   return spawned === undefined && (ended !== undefined || ['waiting', 'cancelled'].includes(state)) ? 'no' : 'unknown';
 };
 
+// The report knows of a start also when its record could not be written.
+const isStarted = ({ spawned }, { left }) => spawned !== undefined || left.content?.report?.reached === 'task';
+
 // Whether agy was started for the task itself. Before that the component may have asked it for its version and its rules, which carries nothing of the task.
-const taskRan = ({ spawned, ended }, { left }, state) => {
-  // The report knows of a start also when its record could not be written.
-  if (spawned !== undefined || left.content?.report?.reached === 'task') return true;
-  return ended === undefined && state === 'unknown' ? 'unknown' : false;
-};
+const taskRan = (own, facts, state) => (own.ended === undefined && state === 'unknown' && !isStarted(own, facts) ? 'unknown' : isStarted(own, facts));
 
 const openPointsOf = (checks, { form, left }, reached, isOver) => {
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));

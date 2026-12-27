@@ -29,8 +29,19 @@ export const FIXTURES = join(REPO_ROOT, 'tests', 'fixtures', 'agy');
  */
 export const makeTempDir = (t, prefix = 'agy-test-') => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-  // WHY: a detached program can still write its last records while the test ends, so the removal retries.
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  // WHY: a detached program can still write its last records while the test ends. The own retries of Node.js 22 do not remove what came in the meantime, so the removal begins anew.
+  const isGone = () => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      if (error.code !== 'ENOTEMPTY') throw error;
+      return false;
+    }
+  };
+  t.after(async () => {
+    if (!(await waitFor(isGone))) throw new Error('A program still writes in the temporary folder of the test.');
+  });
   return dir;
 };
 
