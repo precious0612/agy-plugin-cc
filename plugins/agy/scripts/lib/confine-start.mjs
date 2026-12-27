@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Starts a confined command line, serves the two extra descriptors that the confinement tool of Linux needs, and hands over nothing else. */
 
-import { closeSync, existsSync, openSync, readdirSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnDetached } from './process.mjs';
 
 /** The descriptor on which the tool of Linux reads its system-call filter. */
@@ -10,7 +10,37 @@ export const FILTER_DESCRIPTOR = 3;
 /** The descriptor on which the tool of Linux reports the first process of the namespace. */
 export const REPORT_DESCRIPTOR = 4;
 
-const OWN_DESCRIPTORS = '/proc/self/fd';
+const OWN_DESCRIPTORS = '/proc/self/fdinfo';
+const CLOSED_AT_START = 0o2000000;
+
+/**
+ * Tells from the kernel's description of a descriptor whether a started program would inherit it.
+ *
+ * @param {string} description - The text of `/proc/<pid>/fdinfo/<descriptor>`.
+ * @returns {boolean} False only when the description says that the descriptor closes at a start.
+ */
+export const isInherited = (description) => {
+  const flags = /^flags:\s*([0-7]+)$/m.exec(description)?.[1];
+  return flags === undefined || (Number.parseInt(flags, 8) & CLOSED_AT_START) === 0;
+};
+
+const descriptionOf = (descriptor) => {
+  try {
+    return readFileSync(`${OWN_DESCRIPTORS}/${descriptor}`, 'utf8');
+  } catch (error) {
+    // WHY: the descriptor that listed the folder is closed again by now; any other error must stop the start.
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+};
+
+const inheritedDescriptors = () => {
+  if (!existsSync(OWN_DESCRIPTORS)) return [];
+  return readdirSync(OWN_DESCRIPTORS).filter((descriptor) => {
+    const description = descriptionOf(descriptor);
+    return description !== null && isInherited(description);
+  }).map(Number);
+};
 
 /**
  * Starts a program that gets the named entries and no other open file or connection of this process.
@@ -26,10 +56,10 @@ const OWN_DESCRIPTORS = '/proc/self/fd';
  * @throws {Error} With a `code`, when this process has no descriptor left for the program.
  */
 const spawnSealed = (command, args, { cwd, env, stdio }) => {
-  const open = existsSync(OWN_DESCRIPTORS) ? new Set(readdirSync(OWN_DESCRIPTORS).map(Number)) : new Set();
+  const inherited = new Set(inheritedDescriptors());
   const sink = openSync('/dev/null', 'r+');
   try {
-    const further = Array.from({ length: Math.max(0, Math.max(0, ...open) + 1 - stdio.length) }, (_, index) => (open.has(stdio.length + index) ? sink : 'ignore'));
+    const further = Array.from({ length: Math.max(0, Math.max(0, ...inherited) + 1 - stdio.length) }, (_, index) => (inherited.has(stdio.length + index) ? sink : 'ignore'));
     const child = spawnDetached(command, args, { cwd, env, stdio: [...stdio, ...further] });
     // WHY: an error without a listener ends this process; the callers add their own listener after this one.
     child.once('error', () => {});

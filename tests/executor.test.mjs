@@ -2,7 +2,7 @@
 /** @file Checks when the command executor starts a command, how it stops one and what it reports, with a stand-in for the confinement. */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -71,6 +71,11 @@ test('Executor: a start that fails also uses up the release', async (t) => {
   const release = executor.release({ ...shell(''), command: '/nowhere/program' });
   assert.deepEqual(await executor.run(release), { started: false, code: 'start_failed', reason: 'the program could not start: ENOENT' });
   assert.equal((await executor.run(release)).code, 'not_released');
+});
+
+test('Executor: a start that fails at once is reported with its code', async (t) => {
+  const broken = { ...STAND_IN, provider: (rules, program) => ({ ...STAND_IN.provider(rules, program), cwd: 7 }) };
+  assert.deepEqual(await prepare(t, broken).run('true'), { started: false, code: 'start_failed', reason: 'the program could not start: ERR_INVALID_ARG_TYPE' });
 });
 
 test('Executor: a command of the wrong form is refused with a report, not with an exception', async (t) => {
@@ -236,7 +241,9 @@ test('Executor: only a namespace whose first process is gone proves that every w
     }),
   });
   const gone = spawnSync('/bin/sh', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim();
+  const ending = spawn('/bin/sleep', ['2'], { stdio: 'ignore' });
   const cases = [
+    [`{ "child-pid": ${ending.pid} }\n`, 'stopped'],
     [`{ "child-pid": ${gone}, "net-namespace": 1 }\n{ "exit-code": 0 }\n`, 'stopped'],
     [`{ "child-pid": ${process.pid} }\n`, 'unproven'],
     ['{ "exit-code": 0 }\n', 'unproven'],

@@ -7,6 +7,7 @@ import { closeSync, openSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { isInherited } from '../plugins/agy/scripts/lib/confine-start.mjs';
 import { LEFT_OPEN, LOOK } from './confine/inherited.mjs';
 import { REPO_ROOT, makeTempDir } from './helpers.mjs';
 
@@ -33,6 +34,14 @@ test('Confined start: a file that the host left open does not reach the program'
   assert.equal(await leaveOpen('/bin/sh', ['-c', LOOK]), 'synthetic secret\nend\n', 'the descriptor is open in the process that the host starts');
   const line = { command: '/bin/sh', args: ['-c', LOOK], cwd: root, env: { PATH: '/usr/bin:/bin' }, filter: null };
   assert.equal(await leaveOpen(process.execPath, [HOLDER, JSON.stringify(line)]), 'end\n');
+});
+
+test('Confined start: the description of the kernel tells which descriptor a program inherits', () => {
+  assert.equal(isInherited('pos:\t0\nflags:\t0100000\nmnt_id:\t29\nino:\t7\n'), true, 'a file for reading');
+  assert.equal(isInherited('pos:\t0\nflags:\t02100000\nmnt_id:\t29\n'), false, 'the same file, closed at a start');
+  assert.equal(isInherited('pos:\t0\nflags:\t02004002\nmnt_id:\t10\n'), false, 'a connection of Node.js');
+  assert.equal(isInherited('pos:\t0\nflags:\t04002\n'), true, 'a connection of the host');
+  for (const unknown of ['', 'pos:\t0\n', 'flags:\tnone\n']) assert.equal(isInherited(unknown), true, 'what nobody describes counts as inherited');
 });
 
 test('Confined start: a process without a free descriptor gets an error and stays alive', () => {

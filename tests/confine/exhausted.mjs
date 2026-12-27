@@ -18,7 +18,7 @@ const occupyAll = () => {
 
 const endOfStart = (filter) => {
   try {
-    const { child } = startConfined({ command: '/usr/bin/true', args: [], cwd: '/', env: {}, filter }, ['ignore', 'pipe', 'pipe']);
+    const { child } = startConfined({ command: '/bin/sh', args: ['-c', ':'], cwd: '/', env: {}, filter }, ['ignore', 'pipe', 'pipe']);
     return new Promise((done) => {
       child.once('error', (error) => done(error.code));
       child.once('close', () => done('ran'));
