@@ -7,6 +7,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
   fsyncSync,
   linkSync,
@@ -90,6 +91,8 @@ const serialize = (value) => (typeof value === 'string' ? value : `${JSON.string
 const writeFlushed = (path, value) => {
   const fd = openSync(path, 'wx', 0o600);
   try {
+    // WHY: an unusual umask could take the right to read from the owner, and the record would never open again.
+    if (POSIX) fchmodSync(fd, 0o600);
     writeSync(fd, serialize(value));
     fsyncSync(fd);
   } finally {

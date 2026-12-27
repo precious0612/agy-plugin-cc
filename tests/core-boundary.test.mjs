@@ -74,6 +74,7 @@ const PURE_MODULES = [
   'submission',
   'precondition',
   'record-chain',
+  'instance',
   'release-rule',
   'settlement',
 ];

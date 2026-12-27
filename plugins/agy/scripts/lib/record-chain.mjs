@@ -21,4 +21,4 @@ export const linked = (head, record) => digestOf({ head, record });
  * @param {readonly object[]} records - The records in their order.
  * @returns {string} The head.
  */
-export const headOf = (records) => Array.from(records).reduce(linked, EMPTY_HEAD);
+export const headOf = (records) => Array.from(records).reduce((head, record) => linked(head, record), EMPTY_HEAD);

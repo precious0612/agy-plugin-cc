@@ -6,6 +6,9 @@ export const REMEDIES = Object.freeze({
   invalid_request: 'Correct the named field and submit again.',
   unsupported_protocol: 'Use a protocol version that this installation names.',
   unsupported_option: 'Use an option and a value that this installation names.',
+  instance_unbound: 'Start this installation through its host, or with a complete instance file; no other folder is tried.',
+  instance_mismatch: 'Use the data folder that belongs to exactly this installation.',
+  state_unavailable: 'Let the component write its own data folder, then try again; no other folder is tried.',
   confinement_unavailable: 'Use a system on which the confinement can be proven.',
   capability_unavailable: 'Submit without this ability, or enable it where the installation names its conditions.',
   right_not_granted: 'Ask for less, or have the owner of the named limit grant more.',
@@ -42,6 +45,7 @@ export const REMEDIES = Object.freeze({
  *
  * @param {keyof typeof REMEDIES} code - The code.
  * @param {string} reason - What exactly was refused.
+ * @param {string} [remedy] - A remedy for exactly this reason, where the one of the code would not help.
  * @returns {Refusal} The refusal.
  */
-export const refuse = (code, reason) => ({ ok: false, code, reason, remedy: REMEDIES[code] });
+export const refuse = (code, reason, remedy = REMEDIES[code]) => ({ ok: false, code, reason, remedy });
