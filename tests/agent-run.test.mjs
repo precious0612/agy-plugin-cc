@@ -7,6 +7,7 @@ import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { askAgent, versionIn } from '../plugins/agy/scripts/lib/agent-questions.mjs';
 import { endOf } from '../plugins/agy/scripts/lib/job-supervisor.mjs';
 import { spawnDetached } from '../plugins/agy/scripts/lib/process.mjs';
 import { FIXTURES, makeTempDir } from './helpers.mjs';
@@ -38,7 +39,7 @@ test('agy gets exactly the text, once, after one question for its version and on
   }
 });
 
-test('a program that was exchanged gets no text, whenever that happens', async (t) => {
+test('a program that was exchanged or taken away gets no text, whenever that happens', async (t) => {
   const exchanged = async (at) => {
     const place = placeOf(t);
     const exchange = () => { const text = readFileSync(place.program, 'utf8'); rmSync(place.program); writeFileSync(place.program, `${text}# another one\n`); chmodSync(place.program, 0o755); };
@@ -56,6 +57,13 @@ test('a program that was exchanged gets no text, whenever that happens', async (
     const { report, seen } = await exchanged(at);
     assert.deepEqual([report.facts.promptSent, report.facts.pluginStop.reason, seen], [false, 'binary_changed', [1, 1, 1, []]], String(at));
   }
+  const updater = "if (argv.includes('--version')) (await import('node:fs')).rmSync(process.argv[1].replace('script.mjs', 'bin/agy'));";
+  assert.deepEqual((await runHere(placeOf(t, { script: answering('', updater) }))).report, refused);
+});
+
+test('an answer counts only when agy ended by itself, in time and without an error', async (t) => {
+  const answered = async (rest, limitMs) => versionIn(await askAgent(process.execPath, ['-e', `console.log('1.6.4'); ${rest}`], { launch: spawnDetached, env: {}, cwd: makeTempDir(t), limitMs }));
+  assert.deepEqual([await answered('', 30_000), await answered('process.exitCode = 1;', 30_000), await answered('setInterval(() => {}, 1000);', 2500)], ['1.6.4', null, null]);
 });
 
 test('a program without a plain version, with one that is too old, or that does not start is never run', async (t) => {

@@ -3,25 +3,26 @@
 
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { agyEnv, proxiesOutOfReach, proxiesWithPassword } from '../plugins/agy/scripts/lib/agy-env.mjs';
 import { resolve } from '../plugins/agy/scripts/lib/agy-install.mjs';
 import { installFakeAgy, makeTempDir } from './helpers.mjs';
 
-const POSIX = process.platform !== 'win32';
-
-test('PATH gives the programs with the exact name in absolute folders, then the default folder; the others are skipped with a reason', { skip: !POSIX }, (t) => {
+test('PATH gives the programs with the exact name in absolute folders, then the default folder; the others are skipped with a reason', (t) => {
   const base = makeTempDir(t);
-  const [bin, bundle, gemini, local] = ['bin', 'Antigravity.app/bin', '.gemini/bin', '.local/bin'].map((name) => join(base, name));
-  for (const folder of [bin, bundle, gemini, local]) mkdirSync(folder, { recursive: true });
-  const [onPath, inBundle, , byDefault] = [bin, bundle, gemini, local].map((folder) => installFakeAgy(folder));
-  const env = { PATH: ['relative/bin', bundle, gemini, bin, bin, join(base, 'missing')].join(':'), HOME: base };
-  assert.deepEqual(resolve(env).map(({ path, reason, source }) => [path, reason, source]), [[inBundle, 'ide_folder', 'path'], [onPath, null, 'path'], [byDefault, null, 'default']]);
+  const [bin, bundle, app, gemini, local, folders] = ['bin', 'Antigravity.app/bin', '.antigravity/bin', '.gemini/bin', '.local/bin', 'folders'].map((name) => join(base, name));
+  for (const folder of [bin, bundle, app, gemini, local, join(folders, 'agy')]) mkdirSync(folder, { recursive: true });
+  const [onPath, inBundle, inApp, , byDefault] = [bin, bundle, app, gemini, local].map((folder) => installFakeAgy(folder));
+  // The program lies there too, but such an entry means another place in each folder.
+  const relativeEntry = relative(process.cwd(), bin);
+  const env = { PATH: [relativeEntry, '', bundle, app, gemini, folders, bin, bin, join(base, 'missing')].join(':'), HOME: base };
+  assert.deepEqual(resolve(env).map(({ path, reason, source }) => [path, reason, source]), [[inBundle, 'ide_folder', 'path'], [inApp, 'ide_folder', 'path'], [join(folders, 'agy'), 'not_executable', 'path'], [onPath, null, 'path'], [byDefault, null, 'default']]);
+  assert.deepEqual(resolve({}), []);
 });
 
-test('the path that an installation names is the only one that counts, and its links are followed', { skip: !POSIX }, (t) => {
+test('the path that an installation names is the only one that counts, and its links are followed', (t) => {
   const base = makeTempDir(t);
   const [bin, other] = ['bin', 'other'].map((name) => join(base, name));
   for (const folder of [bin, other]) mkdirSync(folder);

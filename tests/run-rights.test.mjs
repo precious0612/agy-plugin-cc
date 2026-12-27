@@ -8,6 +8,7 @@ import { join, posix } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { openHome } from '../plugins/agy/scripts/lib/agy-home.mjs';
+import { agentOf, isSupported, rulesFault, settingsFor } from '../plugins/agy/scripts/lib/run-rules.mjs';
 import { closedToAgents } from '../plugins/agy/scripts/lib/user-rules.mjs';
 import { isClosedBy } from '../plugins/agy/scripts/lib/view-rule.mjs';
 import { forAll } from './generators.mjs';
@@ -104,14 +105,38 @@ test('whatever agy left in the place of a file of the plugin is replaced, and no
   writeFileSync(outside, 'of the user');
   const { home } = openHome(stateAt(base), 'one', AGENT);
   const [hooks, connectors, next, settings] = ['config/hooks.json', 'config/mcp_config.json', 'config/agents/agy-plugin-2.md', 'antigravity-cli/settings.json'].map((name) => join(home.folder, name));
-  for (const path of [hooks, connectors, settings]) rmSync(path);
+  const signIn = join(home.folder, 'antigravity-cli', 'antigravity-oauth-token-unified');
+  for (const path of [hooks, connectors, settings, signIn]) rmSync(path);
   symlinkSync(outside, hooks);
+  symlinkSync(outside, signIn);
   assert.equal(spawnSync('mkfifo', [connectors]).status, 0);
   linkSync(outside, next);
   mkdirSync(join(settings, 'folder'), { recursive: true });
   assert.equal(openHome(stateAt(base), 'one', { name: 'agy-plugin-2', text: 'new' }).ok, true);
   assert.deepEqual([hooks, connectors, next, settings].map((path) => [lstatSync(path).isFile(), lstatSync(path).nlink, readFileSync(path, 'utf8')]), [[true, 1, '{}\n'], [true, 1, '{"mcpServers":{}}\n'], [true, 1, 'new'], [true, 1, '{}\n']]);
-  assert.equal(readFileSync(outside, 'utf8'), 'of the user');
+  assert.deepEqual([readlinkSync(signIn), readFileSync(outside, 'utf8')], [home.signIn, 'of the user']);
+});
+
+test('a rule of the run holds only when agy lists it as denied, and for every project', () => {
+  const settings = settingsFor(['/agy/home']);
+  const { deny } = settings.permissions;
+  const faultOf = (...permissions) => rulesFault(JSON.stringify({ status: 'SUCCESS', num_turns: 0, conversation_id: '', command: { data: { permissions } } }), settings);
+  assert.equal(faultOf({ scope: 'global', deny }), null);
+  for (const rule of deny) {
+    const others = deny.filter((one) => one !== rule);
+    // Only some accounts know this one, and the agent has no tool for it.
+    const expected = rule === 'unsandboxed(*)' ? null : 'a deny rule of the task does not hold';
+    assert.equal(faultOf({ scope: 'global', deny: others, ask: [rule] }), expected, `only asked: ${rule}`);
+    assert.equal(faultOf({ scope: 'project', deny: [rule] }, { scope: 'global', deny: others }), expected, `only for one project: ${rule}`);
+  }
+});
+
+test('the agent of a run brings nothing of its own, of the user or of the project, and agy knows every option', () => {
+  const { name, text } = agentOf({ attempt: 3, files: '/run/files', hasProject: false });
+  const [, header] = text.split('---\n');
+  const fields = Object.fromEntries(header.trim().split('\n').map((line) => line.split(': ')));
+  assert.deepEqual([name, fields], ['agy-plugin-3', { name, description: 'Runs one task with the rights that it was granted', mainAgent: 'true', subagent: 'false', excludeDefaultComponents: 'true', inheritCustomizations: 'false', inheritMcp: 'false', tools: '[read_file]' }]);
+  assert.deepEqual(['1.6.0', '1.6.1', '1.10.0'].map(isSupported), [false, true, true]);
 });
 
 test('without a sign-in no folder is made, and one that others can enter is refused', (t) => {

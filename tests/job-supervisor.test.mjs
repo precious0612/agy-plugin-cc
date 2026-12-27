@@ -2,7 +2,7 @@
 /** @file Checks what is refused before the right to start is given, what a supervisor does with that right, what it keeps, and how it names an end. */
 
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -109,6 +109,20 @@ test('each attempt stands on its own claim', async (t) => {
   place.prepare(second);
   assert.equal((await use(place, await claimed(place, { form: second }))).outcome, 'completed');
   assert.deepEqual([place.endedOf(1).code, place.endedOf(2).code, seenBy(place).runs], ['start_expired', 'ok', 1]);
+});
+
+test('what changes after the right to start was given still refuses before agy starts', async (t) => {
+  const changes = {
+    limit_unknown: ({ home }) => { mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true }); writeFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), '{'); },
+    view_unavailable: ({ project, home }) => { rmSync(join(project, 'src'), { recursive: true }); symlinkSync(home, join(project, 'src')); },
+    sign_in_needed: ({ token }) => rmSync(token),
+  };
+  for (const [code, change] of Object.entries(changes)) {
+    const place = installed(t, { files: { 'src/a.txt': 'x' }, fields: { rights: { read: ['src/'] } } });
+    const grant = await claimed(place);
+    change(place);
+    assert.deepEqual([await use(place, grant), countsOf(place), place.answer().report.code], [{ isUsed: true, outcome: 'refused', code }, [0, 0, 0, []], code]);
+  }
 });
 
 test('whatever goes wrong around a run is noted as its end', async (t) => {

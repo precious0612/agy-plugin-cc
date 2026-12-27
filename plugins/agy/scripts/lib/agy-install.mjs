@@ -2,11 +2,10 @@
 /** @file Finds the installed agy by the files alone and reads the file identity of its program. It starts nothing. */
 
 import { accessSync, constants, lstatSync, statSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
-import process from 'node:process';
+import { basename, isAbsolute, join } from 'node:path';
 import { storedOrNull } from './path-trust.mjs';
 
-const SCRIPT_EXTENSIONS = Object.freeze(['.cmd', '.bat', '.ps1']);
+const NAME = 'agy';
 
 /**
  * The file identity of a program, which changes when an update replaces the file.
@@ -21,7 +20,7 @@ const SCRIPT_EXTENSIONS = Object.freeze(['.cmd', '.bat', '.ps1']);
  * @property {string} path - The path as the source names it.
  * @property {string | null} realPath - The real path, or null for a broken link.
  * @property {'configured' | 'path' | 'default'} source - Where the path came from.
- * @property {string | null} reason - The skip rule: relative_entry, wrong_name, windows_script, broken_link, not_executable or ide_folder; null for a program that can be used.
+ * @property {string | null} reason - Why it is skipped: wrong_name, broken_link, ide_folder or not_executable; null for a program that can be used.
  */
 
 /**
@@ -53,88 +52,55 @@ export const sameIdentity = (left, right) =>
   left.dev === right.dev &&
   left.ino === right.ino;
 
-const pathApi = (platform) => (platform === 'win32' ? win32 : posix);
-const binaryNames = (platform) => (platform === 'win32' ? ['agy.exe'] : ['agy']);
+// The desktop app brings a program of the same name, which belongs to the app.
+const isOfTheApp = (realPath, home) => realPath.split('/').some((part) => part.endsWith('.app')) || Boolean(home && realPath.startsWith(join(home, '.antigravity/')));
 
-const ideFolder = (realPath, home, platform) => {
-  const parts = realPath.split(/[\\/]+/);
-  const antigravity = home ? pathApi(platform).join(home, '.antigravity') : null;
-  return (
-    parts.some((part) => part.endsWith('.app')) ||
-    Boolean(antigravity && (realPath === antigravity || realPath.startsWith(`${antigravity}${pathApi(platform).sep}`))) ||
-    /[\\/]Programs[\\/]Antigravity[\\/]/i.test(realPath)
-  );
-};
-
-const lstatOrNull = (path) => {
+const isThere = (path) => {
   try {
-    return lstatSync(path);
-  } catch {
-    return null;
-  }
-};
-
-const listed = (env, platform, home) => {
-  const api = pathApi(platform);
-  const names = binaryNames(platform);
-  const ignored = home ? names.map((name) => api.join(home, '.gemini', 'bin', name)) : [];
-  const entries = (env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : ':');
-  const fromPath = entries.flatMap((entry) => {
-    if (!entry || !api.isAbsolute(entry)) {
-      return names.map((name) => api.join(entry || '.', name)).filter((path) => lstatOrNull(api.resolve(path))).map((path) => ({ path, source: 'path', relative: true, script: false }));
-    }
-    const scripts = platform === 'win32' ? SCRIPT_EXTENSIONS.map((extension) => api.join(entry, `agy${extension}`)) : [];
-    return [
-      ...names.map((name) => ({ path: api.join(entry, name), source: 'path', relative: false, script: false })),
-      ...scripts.map((path) => ({ path, source: 'path', relative: false, script: true })),
-    ].filter((candidate) => lstatOrNull(candidate.path));
-  });
-  const defaultFolder = platform === 'win32' ? env.LOCALAPPDATA && api.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe') : home && api.join(home, '.local', 'bin', 'agy');
-  const defaults = [defaultFolder]
-    .filter((path) => path && lstatOrNull(path))
-    .map((path) => ({ path, source: 'default', relative: false, script: false }));
-  const seen = new Set();
-  return [...fromPath, ...defaults].filter((candidate) => {
-    if (ignored.includes(candidate.path) || seen.has(candidate.path)) return false;
-    seen.add(candidate.path);
-    return true;
-  });
-};
-
-const isProgram = (path, platform) => {
-  try {
-    if (!statSync(path).isFile()) return false;
-    if (platform !== 'win32') accessSync(path, constants.X_OK);
+    lstatSync(path);
     return true;
   } catch {
     return false;
   }
 };
 
-const fileVerdict = ({ path, relative, script }, platform, home) => {
-  if (relative) return { reason: 'relative_entry', realPath: null };
-  if (script) return { reason: 'windows_script', realPath: null };
-  if (!binaryNames(platform).includes(pathApi(platform).basename(path))) return { reason: 'wrong_name', realPath: null };
+const listed = ({ PATH = '', HOME: home }) => {
+  // WHY: what a relative or empty entry means depends on the folder of the caller, so it could name a program of a project.
+  const onPath = PATH.split(':').filter((folder) => isAbsolute(folder)).map((folder) => ({ path: join(folder, NAME), source: 'path' }));
+  const places = home ? [...onPath, { path: join(home, '.local', 'bin', NAME), source: 'default' }] : onPath;
+  const ignored = home ? join(home, '.gemini', 'bin', NAME) : null;
+  const isFirst = ({ path }, index) => places.findIndex((place) => place.path === path) === index;
+  return places.filter((place, index) => place.path !== ignored && isFirst(place, index) && isThere(place.path));
+};
+
+const isProgram = (path) => {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+};
+
+const fileVerdict = (path, home) => {
+  if (basename(path) !== NAME) return { reason: 'wrong_name', realPath: null };
   const realPath = storedOrNull(path);
   if (!realPath) return { reason: 'broken_link', realPath: null };
-  if (ideFolder(realPath, home, platform)) return { reason: 'ide_folder', realPath };
-  return { reason: isProgram(realPath, platform) ? null : 'not_executable', realPath };
+  if (isOfTheApp(realPath, home)) return { reason: 'ide_folder', realPath };
+  return { reason: isProgram(realPath) ? null : 'not_executable', realPath };
 };
 
 /**
- * Lists every place where agy could be and applies the skip rules, with a verdict for each.
+ * Lists every place where agy could be, with a verdict for each.
  *
  * A path that the installation names is the only one that counts. Otherwise the order is the absolute
- * PATH entries, then the documented default folder. A relative or empty PATH entry, a wrong name, a
- * Windows script, a broken link, a file that is not executable and a real path inside an IDE folder
- * are skipped with their reason. The copy under `~/.gemini/bin` is ignored.
+ * entries of PATH, then the documented default folder. The copy under `~/.gemini/bin` is ignored.
  *
  * @param {Record<string, string | undefined>} env - The environment to resolve from.
- * @param {{platform?: string, configured?: string | null}} [installation] - The operating system platform, the running one by default; and the path that the installation names, or null.
+ * @param {{configured?: string | null}} [installation] - The path that the installation names, or null.
  * @returns {CandidateVerdict[]} The verdicts in resolution order.
  */
-export const resolve = (env, { platform = process.platform, configured = null } = {}) => {
-  const home = platform === 'win32' ? env.USERPROFILE : env.HOME;
-  const places = configured === null ? listed(env, platform, home) : [{ path: configured, source: 'configured', relative: false, script: false }];
-  return places.map((place) => ({ path: place.path, source: place.source, ...fileVerdict(place, platform, home) }));
+export const resolve = (env, { configured = null } = {}) => {
+  const places = configured === null ? listed(env) : [{ path: configured, source: 'configured' }];
+  return places.map(({ path, source }) => ({ path, source, ...fileVerdict(path, env.HOME) }));
 };

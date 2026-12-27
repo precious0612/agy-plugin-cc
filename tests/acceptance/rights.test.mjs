@@ -89,7 +89,7 @@ test(nameOf('A3-06'), async (t) => {
     assert.equal(await refusedWith(place, asked), 'capability_unavailable');
   }
   // The same holds for the rules of the user on files, when nobody can tell for sure what they close.
-  const unclear = { [CLI]: [{ permissions: { deny: ['read_file(src/*.pem)'] } }, { permissions: { ask: ['read_file()'] } }, { permissions: { deny: 'read_file(a)' } }, { permissions: { deny: [1] } }, { permissions: [] }, '{"permissions":', '[]'], [SHARED]: ['{', { permissions: { deny: ['read_file(**)'] } }] };
+  const unclear = { [CLI]: [{ permissions: { deny: ['read_file(src/*.pem)'] } }, { permissions: { deny: ['read_file(src'] } }, { permissions: { deny: ['read_file'] } }, { permissions: { ask: ['read_file()'] } }, { permissions: { deny: 'read_file(a)' } }, { permissions: { deny: [1] } }, { permissions: [] }, '{"permissions":', '[]'], [SHARED]: ['{', { permissions: { deny: ['read_file(**)'] } }] };
   for (const [name, contents] of Object.entries(unclear)) {
     for (const content of contents) {
       const place = installed(t, { files: { 'a.txt': 'x' }, fields: READING });
@@ -97,6 +97,9 @@ test(nameOf('A3-06'), async (t) => {
       assert.equal(await refusedWith(place), 'limit_unknown', JSON.stringify(content));
     }
   }
+  const withoutFiles = installed(t);
+  ofUser(withoutFiles, { [CLI]: '{"permissions":' });
+  assert.equal((await withoutFiles.finish()).code, 'ok', 'a task without files does not depend on rules about files');
   for (const rule of ['read_file(*)', 'read_file(.)', 'read_file(/)', 'read_file(~)']) {
     const place = installed(t, { files: { 'a.txt': 'x' }, fields: READING });
     if (rule.includes('~')) place.env.HOME = dirname(place.project);
@@ -150,7 +153,8 @@ test(nameOf('A4-02'), async (t) => {
   ofUser(place, { [CLI]: { permissions: { allow: ['command(*)', 'read_file(*)'], ask: ['write_file(*)'] }, toolPermission: 'always-proceed' }, [SHARED]: { permissions: { allow: ['command(git)'] } } });
   const before = everythingIn(place.home);
   assert.deepEqual([(await place.finish()).code, countsOf(place)], ['ok', [1, 1, 1, [place.text]]]);
-  assert.deepEqual(settingsOf(place).map(({ toolPermission, agentMode, allowNonWorkspaceAccess }) => [toolPermission, agentMode, allowNonWorkspaceAccess]), [['request-review', '', false], ['request-review', '', false]]);
+  // The question for the rules is a slash command of agy. The run itself has none, by an option.
+  assert.deepEqual(settingsOf(place).map(({ toolPermission, agentMode, allowNonWorkspaceAccess, disableSlashCommands }) => [toolPermission, agentMode, allowNonWorkspaceAccess, disableSlashCommands]), [['request-review', '', false, undefined], ['request-review', '', false, false]]);
   assert.deepEqual(everythingIn(place.home), before);
 });
 
