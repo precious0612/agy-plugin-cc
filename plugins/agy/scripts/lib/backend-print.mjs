@@ -477,7 +477,7 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
   await new Promise((resolve, reject) => {
     child.once('spawn', resolve);
     child.once('error', reject);
-  }).catch((error) => stop('start_failed', `agy did not start (${error.code ?? 'unknown'}).`));
+  }).catch((error) => stop('agy_start_failed', `agy did not start (${error.code ?? 'unknown'}).`));
   const spawnedAt = iso();
   const isUnchanged = () => sameIdentity(program.identity, binaryIdentity(program.path));
   const agyVersion = isUnchanged() ? version : 'unknown';

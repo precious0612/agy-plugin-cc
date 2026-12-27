@@ -140,8 +140,8 @@ export const openTasks = (situation, port = {}) => {
     return shown === null ? notShown('The notice did not go out as a whole, so nothing started.', 'Submit the same request again.') : { ok: true, name, ...shown };
   };
 
-  // Every refusal of a start says what it left behind. In each case nothing of agy ran.
-  const notStarted = (refusal, recorded = false) => ({ ...refusal, effects: { recorded, taskRan: false, textReached: 'no' } });
+  // A refusal knows only what this call did. An earlier or a faster one can have started the same attempt, which status tells.
+  const notStarted = (refusal, recorded = false) => ({ ...refusal, thisCall: { recorded, taskRan: false, textReached: 'no' } });
 
   const start = async ({ request: raw, verdict = null }, call) => {
     const planned = plan({ request: raw, verdict });
@@ -164,8 +164,10 @@ export const openTasks = (situation, port = {}) => {
     if (!noted.ok) return notStarted(noted, true);
     const { text, context, outputSchema } = request;
     const started = await startJob({ situation, state, journal, form, texts: { text, context, outputSchema }, verdict }, { env, now, spawn, channels });
-    // A second call for the same attempt can have been faster. Then this one started nothing, and the task stands as the other one left it.
-    if (!started.ok && started.code !== 'already_released') return notStarted(started, true);
+    // A second call for the same attempt can have been faster. Then this one started nothing, whatever refused it, and the task stands as the other one left it.
+    const after = journal.look();
+    const isOfOther = started.code !== 'start_failed' && after.ok && after.view.runs.some(({ attempt }) => attempt === form.task.attempt);
+    if (!started.ok && !isOfOther) return notStarted(started, true);
     return { ...reported({ state, journal, form }), isNew: started.ok, announced: { lines, facts } };
   };
 

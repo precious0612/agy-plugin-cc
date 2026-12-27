@@ -59,11 +59,11 @@ export const layOut = (folder) => {
 /**
  * What became of a run. `refused` and `cancelled` say that agy never got the text.
  *
- * After a run, `foreign` names the first tool with which it went beyond its rights, or is null;
- * `writers` tells whether every program of it is known to have ended, and `processes` names the
- * ones that were met.
+ * `reached` tells how far agy came before that, in the words of `REACHED`. After a run, `foreign`
+ * names the first tool with which it went beyond its rights, or is null; `writers` tells whether
+ * every program of it is known to have ended, and `processes` names the ones that were met.
  *
- * @typedef {{state: 'refused' | 'cancelled' | 'lost', code: string} | {state: 'ran', version: string, facts: object, stop: object | null, foreign: string | null, writers: 'stopped' | 'unproven', processes: object[], startup: object, billing: object}} RunReport
+ * @typedef {{state: 'refused' | 'cancelled' | 'lost', code: string, reached: import('./diagnosis.mjs').Reached} | {state: 'ran', reached: 'task', version: string, facts: object, stop: object | null, foreign: string | null, writers: 'stopped' | 'unproven', processes: object[], startup: object, billing: object}} RunReport
  */
 
 const writersAfter = ({ groupAliveAtEnd, survivors, finalCensus }) => (groupAliveAtEnd === false && survivors.length === 0 && finalCensus.isRead ? 'stopped' : 'unproven');
@@ -160,26 +160,27 @@ const refused = (code) => ({ state: 'refused', code });
 /**
  * Asks agy for its version and for the rules that hold for this run. No model is asked, and no word of the task leaves.
  *
- * @returns {Promise<{version: string} | {refusal: RunReport}>} The version, or why the run must not start.
+ * @returns {Promise<{version: string} | {refusal: RunReport}>} The version, or why the run must not start and how far agy came.
  */
 const questioned = async ({ program, folders, home, settings, limits, log }, { isolation, env, ask }) => {
+  const endedAt = (reached, report) => ({ refusal: { ...report, reached } });
   const isUnchanged = () => sameIdentity(program.identity, binaryIdentity(program.path));
   const put = (launch, args, limitMs) => askAgent(program.path, args, { launch, env, cwd: folders.files, limitMs });
   const obstacle = () => (isUnchanged() ? NOT_GOING_ON[ask()] : refused('binary_changed'));
 
   const before = obstacle();
-  if (before) return { refusal: before };
+  if (before) return endedAt('nothing', before);
   const version = versionIn(await put(isolation.run, versionArgs(home.folder), VERSION_MS));
-  if (version === null || !isSupported(version)) return { refusal: refused(version === null ? 'version_unknown' : 'version_too_old') };
+  if (version === null || !isSupported(version)) return endedAt('question', refused(version === null ? 'version_unknown' : 'version_too_old'));
   const between = obstacle();
-  if (between) return { refusal: between };
+  if (between) return endedAt('version', between);
   const path = join(folders.settings, 'rules.json');
   // The command that lists the rules is a slash command, which every run switches off.
   createExclusive(path, { ...settings, disableSlashCommands: false });
   const answer = await put(isolation.setup, rulesArgs({ home: home.folder, settings: path, log }), limits.startup.boundMs);
-  if (!answer.ok || rulesFault(answer.text, settings) !== null) return { refusal: refused(startupFacts(version, linesOf(answer.errors, 'stderr')).matches[0]?.failureClass ?? 'rights_unconfirmed') };
+  if (!answer.ok || rulesFault(answer.text, settings) !== null) return endedAt('version', refused(startupFacts(version, linesOf(answer.errors, 'stderr')).matches[0]?.failureClass ?? 'rights_unconfirmed'));
   const after = obstacle();
-  return after ? { refusal: after } : { version };
+  return after ? endedAt('rules', after) : { version };
 };
 
 /**
@@ -231,7 +232,7 @@ export const runAgent = async ({ program, text, folders, home, agent, tools, ear
     if (error instanceof Refused) return { problem: error.refusal.code };
     throw error;
   });
-  if (started.problem) return refused(started.problem);
+  if (started.problem) return { ...refused(started.problem), reached: 'rules' };
 
   const watch = watched(started, limits, { ask, cwd: folders.files, foreign: () => heard.foreign });
   heard.look = watch.look;
@@ -240,6 +241,7 @@ export const runAgent = async ({ program, text, folders, home, agent, tools, ear
   const log = keepLog();
   return {
     state: 'ran',
+    reached: 'task',
     version: facts.agyVersion,
     facts: { ...facts, logFacts: log === null ? null : toLogFacts(log, facts.agyVersion) },
     stop,

@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ENDS } from '../../plugins/agy/scripts/lib/task-report.mjs';
-import { REMEDIES } from '../../plugins/agy/scripts/lib/refusal.mjs';
 import { placeOf } from '../../plugins/agy/scripts/lib/diagnosis.mjs';
-import { asked, replying, served } from '../operations-stage.mjs';
+import { REMEDIES } from '../../plugins/agy/scripts/lib/refusal.mjs';
+import { ENDS, reportOf } from '../../plugins/agy/scripts/lib/task-report.mjs';
+import { waitFor } from '../helpers.mjs';
+import { asked, callerAt, replying, served } from '../operations-stage.mjs';
 import { answering, seenBy } from '../run-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
@@ -38,7 +39,7 @@ test(nameOf('A12-02'), async (t) => {
   // Before anything was written down, the refusal itself says so.
   rmSync(blocked.token);
   const refused = await blocked.submit();
-  assert.deepEqual([refused.code, refused.place, refused.effects], ['sign_in_needed', { stage: 'folder', actor: 'component', resource: 'the folder that the plugin keeps for agy', operation: 'read' }, { recorded: false, taskRan: false, textReached: 'no' }]);
+  assert.deepEqual([refused.code, refused.place, refused.thisCall], ['sign_in_needed', { stage: 'folder', actor: 'component', resource: 'the folder that the plugin keeps for agy', operation: 'read' }, { recorded: false, taskRan: false, textReached: 'no' }]);
   assert.equal(statesOf((await blocked.call('check', { request: asked() })).backend).folder, 'FAILED');
   // What only the plugin cannot do says nothing about agy.
   const closed = served(t);
@@ -58,7 +59,7 @@ test(nameOf('A12-03'), async (t) => {
     [failing(LOOPBACK), 'sandbox_blocked', { ...every('NOT_RUN'), ...proven, session: 'INCONCLUSIVE', loopback: 'FAILED' }, [1, 1, 1]],
     [failing(denied), 'session_denied', { ...every('NOT_RUN'), ...proven, session: 'FAILED' }, [1, 1, 1]],
     // The same refusal already at the question for the rules: the task itself never starts.
-    [answering('', `if (argv.includes('/permissions')) { console.error(${JSON.stringify(LOOPBACK)}); process.exit(1); }`), 'sandbox_blocked', { ...every('INCONCLUSIVE'), program: 'PASSED', loopback: 'FAILED', sign_in: 'NOT_RUN', service: 'NOT_RUN' }, [1, 1, 0]],
+    [answering('', `if (argv.includes('/permissions')) { console.error(${JSON.stringify(LOOPBACK)}); process.exit(1); }`), 'sandbox_blocked', { ...every('NOT_RUN'), program: 'PASSED', folder: 'INCONCLUSIVE', rules: 'INCONCLUSIVE', loopback: 'FAILED' }, [1, 1, 0]],
   ];
   for (const [script, code, states, starts] of cases) {
     const place = served(t, { script });
@@ -88,6 +89,58 @@ test(nameOf('S1-20'), async (t) => {
   assert.equal((await place.call('wait', { task, seconds: 60 })).state, 'completed');
   assert.deepEqual([seen, startsOf(place)], [[[0, 0, 0]], [1, 1, 1]], 'the notice came first, and one task asks each question once');
   assert.equal((await place.submit({ probe: true })).code, 'invalid_request');
+});
+
+test('a run that goes on or was cancelled early says of each part only what is known at that moment', async (t) => {
+  // It confirms the text and then waits for the end of the test.
+  const busy = served(t, { script: answering(`first(); process.stdin.once('data', () => emit({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } })); setInterval(() => {}, 1000);`) });
+  const { task } = await busy.submit();
+  await waitFor(async () => (await busy.call('status', { task })).effects.textReached === 'yes');
+  const running = await busy.call('status', { task });
+  assert.deepEqual([running.state, running.backend.version, statesOf(running.backend)], ['running', '1.6.4', { ...every('PASSED'), sign_in: 'INCONCLUSIVE', service: 'INCONCLUSIVE' }]);
+  await busy.call('cancel', { task });
+  await busy.call('wait', { task, seconds: 60 });
+  // Cancelled while agy was asked for its rules: the task itself never began.
+  const early = served(t, { script: answering('', "if (argv.includes('/permissions')) await new Promise((done) => setTimeout(done, 1500));") });
+  const started = await early.submit();
+  await waitFor(() => startsOf(early)[1] === 1);
+  await early.call('cancel', { task: started.task });
+  const report = await early.call('wait', { task: started.task, seconds: 60 });
+  assert.deepEqual([report.state, report.effects.taskRan, startsOf(early)], ['cancelled', false, [1, 1, 0]]);
+  assert.deepEqual(statesOf(report.backend), { ...every('NOT_RUN'), program: 'PASSED', folder: 'PASSED', rules: 'PASSED' });
+});
+
+test('a refused call speaks for itself alone and never for an attempt that already ran', async (t) => {
+  const place = served(t, { files: { 'a.txt': 'a' } });
+  const same = { task: { id: 'mine' }, rights: { read: ['./'] } };
+  assert.equal((await place.through(same)).state, 'completed');
+  place.declare({ limits: {} });
+  const late = await callerAt(place).submit(same);
+  assert.deepEqual([late.code, late.effects, late.thisCall], ['right_not_granted', undefined, { recorded: false, taskRan: false, textReached: 'no' }]);
+  // A second call that shows its notice while the first one starts the attempt finds it as that one left it, even when there is no room for two.
+  const both = served(t, { files: { 'a.txt': 'a' } });
+  const first = {};
+  const say = async (text) => {
+    first.started ??= await both.submit(same);
+    first.report = await both.call('wait', { task: first.started.task, seconds: 60 });
+    return both.say(text);
+  };
+  const second = await both.submit(same, { say });
+  assert.deepEqual([second.ok, second.isNew, second.state, second.effects.taskRan, second.effects.textReached, startsOf(both)], [true, false, 'completed', true, 'yes', [1, 1, 1]]);
+});
+
+test('a start of agy that could not be recorded is still reported as one', () => {
+  const own = (kind, more = {}) => ({ kind, form: 'd', at: 0, attempt: 1, ...more });
+  const report = reportOf({
+    form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, omitted: [] },
+    records: [own('notice', { channel: 'c' }), own('release'), own('begun'), own('ended', { outcome: 'refused', code: 'not_recorded' })],
+    isAlive: false,
+    isVerified: true,
+    left: { status: 'valid', content: { given: null, report: { state: 'ran', reached: 'task', version: '1.6.4', facts: { promptSent: false, pluginStop: { reason: 'not_recorded' } }, foreign: null, writers: 'stopped' } } },
+    timeOf: String,
+  });
+  assert.deepEqual([report.place.stage, report.effects.taskRan, report.effects.textReached], ['records', true, 'no']);
+  assert.deepEqual(statesOf(report.backend), { ...every('INCONCLUSIVE'), program: 'PASSED', folder: 'PASSED', rules: 'PASSED' });
 });
 
 test('every way to end names its place, and no code stands at two of them', () => {

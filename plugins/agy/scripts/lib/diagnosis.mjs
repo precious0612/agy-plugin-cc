@@ -30,7 +30,7 @@ const PLACES = [
   at('import', 'component', 'the changes of the run', 'take over', 'changes_too_large', 'changes_unimportable', 'changeset_altered', 'project_moved', 'import_unsupported', 'import_stopped'),
   at('isolation', 'component', 'the confinement of the system', 'prove', 'confinement_unavailable'),
   at('program', 'component', 'the program of agy', 'find', 'agy_missing'),
-  at('program', 'component', 'the program of agy', 'start', 'version_unknown', 'version_too_old', 'binary_changed'),
+  at('program', 'component', 'the program of agy', 'start', 'version_unknown', 'version_too_old', 'binary_changed', 'agy_start_failed'),
   at('folder', 'component', AGY_FOLDER, 'read', 'sign_in_needed'),
   at('folder', 'component', AGY_FOLDER, 'write', 'agy_folder_unavailable'),
   at('rules', 'agy', 'its rules and settings', 'read', 'rights_unconfirmed'),
@@ -55,49 +55,46 @@ const BY_CODE = new Map(PLACES.flatMap(({ place, codes }) => codes.map((code) =>
  */
 export const placeOf = (code) => BY_CODE.get(code) ?? null;
 
-/** What agy needs, in the order in which a start comes to it. */
-export const PARTS = Object.freeze([
-  { part: 'program', about: 'The program of agy, from version 1.6.1 on.' },
-  { part: 'folder', about: 'The folder that the plugin keeps for agy, with fixed settings and the one sign-in of the user. The usual folder of agy is neither read nor changed.' },
-  { part: 'rules', about: 'The rules and settings as agy itself puts them together. They must be exactly the ones of the task.' },
-  { part: 'session', about: 'The folder of the conversation. During a run agy writes only there and in the temporary folder of the run.' },
-  { part: 'loopback', about: 'A connection of agy with itself on this machine.' },
-  { part: 'sign_in', about: 'The sign-in, as the model service takes it.' },
-  { part: 'service', about: 'The way over the network to the model service.' },
-]);
-
 /**
- * What an attempt showed about agy.
+ * How far agy came in an attempt: it was not started, it was asked for its version, it gave one that
+ * fits, it listed exactly the rules, it was started for the task, it confirmed the text, the model
+ * answered.
  *
- * @typedef {object} Evidence
- * @property {Place | null} place - Where it ended, if something failed.
- * @property {boolean} isOver - Whether nothing more can show.
- * @property {boolean} isStarted - Whether agy was started for the task. It was asked for its version and its rules right before that.
- * @property {boolean} isReceived - Whether agy confirmed the text.
- * @property {boolean} isAnswered - Whether the model gave an answer.
+ * @typedef {'nothing' | 'question' | 'version' | 'rules' | 'task' | 'text' | 'answer'} Reached
  */
 
-/** The evidence of a look that starts nothing. */
-export const NOT_STARTED = Object.freeze({ place: null, isOver: true, isStarted: false, isReceived: false, isAnswered: false });
+/** @type {readonly Reached[]} */
+const REACHED = Object.freeze(['nothing', 'question', 'version', 'rules', 'task', 'text', 'answer']);
+
+/** What agy needs, in the order in which a start comes to it. Each part is `tried` from one point of an attempt on and `proven` from another one. */
+export const PARTS = Object.freeze([
+  { part: 'program', tried: 'question', proven: 'version', about: 'The program of agy, from version 1.6.1 on.' },
+  { part: 'folder', tried: 'version', proven: 'rules', about: 'The folder that the plugin keeps for agy, with fixed settings and the one sign-in of the user. The usual folder of agy is neither read nor changed.' },
+  { part: 'rules', tried: 'version', proven: 'rules', about: 'The rules and settings as agy itself puts them together. They must be exactly the ones of the task.' },
+  { part: 'session', tried: 'task', proven: 'text', about: 'The folder of the conversation. During a run agy writes only there and in the temporary folder of the run.' },
+  { part: 'loopback', tried: 'task', proven: 'text', about: 'A connection of agy with itself on this machine.' },
+  { part: 'sign_in', tried: 'task', proven: 'answer', about: 'The sign-in, as the model service takes it.' },
+  { part: 'service', tried: 'task', proven: 'answer', about: 'The way over the network to the model service.' },
+]);
 
 /**
  * Tells how each part of agy stands.
  *
- * A part failed when the end names it. It passed when agy got further than it. Behind the failed
- * part nobody looked. For the others agy was at work, and nothing shows how they stood.
+ * A part failed when the end names it, and behind that part nobody looked. It passed when agy came
+ * as far as proves it. When agy came or can have come only as far as tries it, nobody knows.
  *
- * @param {Evidence} evidence - What an attempt showed.
+ * @param {object} evidence - What an attempt showed.
+ * @param {Place | null} evidence.place - Where it ended, if something failed.
+ * @param {Reached} evidence.reached - How far agy came for certain.
+ * @param {Reached} [evidence.upTo] - How far it can have come.
  * @returns {{part: string, state: 'PASSED' | 'FAILED' | 'INCONCLUSIVE' | 'NOT_RUN'}[]} The parts in their order.
  */
-export const partsAfter = ({ place, isOver, isStarted, isReceived, isAnswered }) => {
-  // What agy itself did shows that its program runs, and only an accepted account can be used up.
-  const isHeard = isStarted || place?.actor === 'agy';
-  const isServed = isAnswered || place?.stage === 'account';
-  const passed = { program: isHeard, folder: isStarted, rules: isStarted, session: isReceived, loopback: isReceived, sign_in: isServed, service: isServed };
+export const partsAfter = ({ place, reached, upTo = reached }) => {
+  const isAt = (point, wanted) => REACHED.indexOf(point) >= REACHED.indexOf(wanted);
   const end = PARTS.findIndex(({ part }) => part === place?.stage);
-  return PARTS.map(({ part }, index) => {
+  return PARTS.map(({ part, tried, proven }, index) => {
     if (index === end) return { part, state: 'FAILED' };
-    if (passed[part]) return { part, state: 'PASSED' };
-    return { part, state: isHeard && isOver && (end === -1 || index < end) ? 'INCONCLUSIVE' : 'NOT_RUN' };
+    if (isAt(reached, proven)) return { part, state: 'PASSED' };
+    return { part, state: isAt(upTo, tried) && (end === -1 || index < end) ? 'INCONCLUSIVE' : 'NOT_RUN' };
   });
 };

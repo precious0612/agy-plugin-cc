@@ -14,6 +14,7 @@ export const REMEDIES = Object.freeze({
   right_not_granted: 'Ask for less, or have the owner of the named limit grant more.',
   limit_unknown: 'Supply every limit completely and in the accepted form; a missing limit never counts as no limit.',
   agy_missing: 'Install the Antigravity CLI, or name its file in the installation.',
+  agy_start_failed: 'Submit a new attempt.',
   agy_folder_unavailable: 'Let the component write the folder of agy in its data folder, then submit a new attempt.',
   sign_in_needed: 'Sign in once to the folder that the plugin keeps for agy.',
   proxy_unusable: 'Use a proxy that needs no password and that agy can reach.',

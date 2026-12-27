@@ -47,7 +47,7 @@ test('the list names every kind of change, and the patch shows exactly the copy'
   assert.match(list, /^changed src\/a\.js$/m);
   assert.deepEqual(from, { commit: git(place.root, ['rev-parse', 'HEAD'], place.env).trim(), about: 'the last commit' });
   assert.match(patch, /^diff --git a\/src\/a\.js b\/src\/a\.js\n(?:.*\n){3}@@ -1,2 \+1,2 @@\n one\n-two\n\+2\n/m);
-  for (const part of ['--- a/gone.txt\n+++ /dev/null\n', '--- /dev/null\n+++ b/new file.txt', 'old mode 100644\nnew mode 100755\n', '-accent\n+Accent\n']) assert.ok(patch.includes(part), part);
+  for (const part of ['--- a/gone.txt\n+++ /dev/null\n', '+++ b/é.txt\n', '--- /dev/null\n+++ b/new file.txt', 'old mode 100644\nnew mode 100755\n', '-accent\n+Accent\n']) assert.ok(patch.includes(part), part);
   assert.ok(!patch.includes('later') && !patch.includes('ignored'));
 });
 
@@ -108,6 +108,23 @@ test('what the rights, the names or the rules of the user close stays closed, al
   // A folder inside the repository sees its own files alone, by their names in it.
   const inner = { ...place, root: join(place.root, 'src') };
   assert.deepEqual((await changesIn(inner)).named, ['changed a']);
+});
+
+test('a deleted file keeps its own reason, whatever its size, and a folder of hooks counts only at the top', async (t) => {
+  const place = historyIn(t, { '_agents/hooks.json': 'SECRET', 'src/_agents/a.js': 'x', '.env': 'SECRET'.repeat(20), a: '1' });
+  for (const path of ['_agents', 'src', '.env']) rmSync(join(place.root, path), { recursive: true });
+  const { named, patch } = await changesIn(place, UNCOMMITTED, { limits: { fileBytes: 50 } });
+  assert.deepEqual([named, patch.includes('SECRET')], [['deleted .env secret', 'deleted _agents/hooks.json extension', 'deleted src/_agents/a.js'], false]);
+});
+
+test('two deleted files whose names differ only in the size of letters are shown both, or refused where the disk takes them for one', async (t) => {
+  const place = historyIn(t, { a: '1' });
+  const id = git(place.root, ['rev-parse', 'HEAD:a'], place.env).trim();
+  for (const name of ['Same.txt', 'same.txt']) git(place.root, ['-c', 'core.ignoreCase=false', 'update-index', '--add', '--cacheinfo', `100644,${id},${name}`], place.env);
+  git(place.root, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'x'], place.env);
+  const answer = await changesIn(place);
+  if (existsSync(join(place.root, 'A'))) checkRefusal(answer, place.base, 'view_unavailable', /^Two changed files have names that the disk of the component takes for one\.$/);
+  else assert.deepEqual(answer.named, ['deleted Same.txt', 'deleted same.txt']);
 });
 
 test('what stays out of the copy is named as not compared, and nothing says that it did not change', async (t) => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Tells before a submission what a request would get here and what is missing, from the same plan that a start follows. It repeats no text of the task. */
 
-import { NOT_STARTED, partsAfter, placeOf } from './diagnosis.mjs';
+import { partsAfter, placeOf } from './diagnosis.mjs';
 import { confinementOf, noticeOf } from './discovery.mjs';
 import { grantOf } from './notice-text.mjs';
 import { spaceOf } from './space.mjs';
@@ -11,7 +11,7 @@ const NOT_WRITTEN = 'The folder passes every check. Nothing was written, so whet
 const refusedAs = ({ code, reason, remedy }) => ({ code, reason, remedy, place: placeOf(code) });
 
 const backendOf = (refusal) => {
-  const parts = partsAfter({ ...NOT_STARTED, place: placeOf(refusal?.code) });
+  const parts = partsAfter({ place: placeOf(refusal?.code), reached: 'nothing' });
   const isMissing = parts.some(({ state }) => state === 'FAILED');
   return { status: isMissing ? 'BLOCKED' : 'NOT_RUN', note: 'This check starts no program. It only looks whether agy and its sign-in are there.', parts };
 };

@@ -47,15 +47,15 @@ test('a program that was exchanged or taken away gets no text, whenever that hap
     };
     return { report: (await runHere(place, { port })).report, seen: countsOf(place) };
   };
-  const refused = { state: 'refused', code: 'binary_changed' };
-  assert.deepEqual(await exchanged(1), { report: refused, seen: [1, 0, 0, []] });
-  assert.deepEqual(await exchanged(2), { report: refused, seen: [1, 1, 0, []] });
+  const refusedAt = (reached) => ({ state: 'refused', code: 'binary_changed', reached });
+  assert.deepEqual(await exchanged(1), { report: refusedAt('version'), seen: [1, 0, 0, []] });
+  assert.deepEqual(await exchanged(2), { report: refusedAt('rules'), seen: [1, 1, 0, []] });
   for (const at of [3, 'after the start']) {
     const { report, seen } = await exchanged(at);
     assert.deepEqual([report.facts.promptSent, report.facts.pluginStop.reason, seen], [false, 'binary_changed', [1, 1, 1, []]], String(at));
   }
   const updater = "if (argv.includes('--version')) (await import('node:fs')).rmSync(process.argv[1].replace('script.mjs', 'bin/agy'));";
-  assert.deepEqual((await runHere(placeOf(t, { script: answering('', updater) }))).report, refused);
+  assert.deepEqual((await runHere(placeOf(t, { script: answering('', updater) }))).report, refusedAt('version'));
 });
 
 test('only a line break ends a line of agy, wherever its output is cut, and the last line needs none', async (t) => {
@@ -79,12 +79,12 @@ test('an answer counts only when agy ended by itself, in time and without an err
 test('a program without a plain version, with one that is too old, or that does not start is never run', async (t) => {
   for (const [version, code] of [['1.6.4 (beta)', 'version_unknown'], ['', 'version_unknown'], ['1.6.0', 'version_too_old'], ['1.5.32', 'version_too_old']]) {
     const place = placeOf(t, { extra: { FAKE_AGY_VERSION: version } });
-    assert.deepEqual([(await runHere(place)).report, countsOf(place)], [{ state: 'refused', code }, [1, 0, 0, []]], version);
+    assert.deepEqual([(await runHere(place)).report, countsOf(place)], [{ state: 'refused', code, reached: 'question' }, [1, 0, 0, []]], version);
   }
   const without = (isMissing) => ({ ...OPEN, run: (command, args, options) => spawnDetached(isMissing(args) ? '/nothing' : command, args, options) });
-  for (const [isMissing, code] of [[() => true, 'version_unknown'], [(args) => !args.includes('--version'), 'start_failed']]) {
+  for (const [isMissing, code, reached] of [[() => true, 'version_unknown', 'question'], [(args) => !args.includes('--version'), 'agy_start_failed', 'rules']]) {
     const place = placeOf(t);
-    assert.deepEqual([(await runHere(place, { port: { isolation: without(isMissing) } })).report, countsOf(place).slice(2)], [{ state: 'refused', code }, [0, []]]);
+    assert.deepEqual([(await runHere(place, { port: { isolation: without(isMissing) } })).report, countsOf(place).slice(2)], [{ state: 'refused', code, reached }, [0, []]]);
   }
 });
 
@@ -94,7 +94,7 @@ test('no text leaves unless agy itself lists exactly the rules of the run', asyn
   for (const extra of [...rules.map((more) => ({ FAKE_AGY_RULES: JSON.stringify(more) })), ...envelopes.map((fields) => ({ FAKE_AGY_ENVELOPE: JSON.stringify(fields) }))]) {
     const place = placeOf(t, { extra });
     const { report, told } = await runHere(place);
-    assert.deepEqual([report, told, countsOf(place)], [{ state: 'refused', code: 'rights_unconfirmed' }, [], [1, 1, 0, []]], JSON.stringify(extra));
+    assert.deepEqual([report, told, countsOf(place)], [{ state: 'refused', code: 'rights_unconfirmed', reached: 'version' }, [], [1, 1, 0, []]], JSON.stringify(extra));
   }
   // Rules that close more than the run asked for harm nobody.
   const stricter = placeOf(t, { extra: { FAKE_AGY_RULES: '{"shared":{"deny":["command(rm)"],"ask":["mcp(*)"]}}', FAKE_AGY_BUSINESS_ACCOUNT: '1' } });
@@ -106,7 +106,7 @@ test('an agy that cannot list its rules, for want of a sign-in, of time or of an
   for (const [code, expected] of cases) {
     const place = placeOf(t, { script: answering('', `if (argv.includes('/permissions')) { ${code} }`) });
     const { report, told } = await runHere(place, { shorter: { 'startup.boundMs': 1500 } });
-    assert.deepEqual([report, told], [{ state: 'refused', code: expected }, []]);
+    assert.deepEqual([report, told], [{ state: 'refused', code: expected, reached: 'version' }, []]);
   }
 });
 
@@ -150,11 +150,11 @@ test('agy cannot confirm a text before it got one', async (t) => {
 test('a cancel or lost records before the text end the run without it, and nothing is tried again', async (t) => {
   const codes = { cancel: { state: 'cancelled', code: 'cancelled' }, lost: { state: 'lost', code: 'records_lost' } };
   for (const answer of ['cancel', 'lost']) {
-    for (const [after, probes, lists] of [[1, 0, 0], [2, 1, 0], [3, 1, 1]]) {
+    for (const [after, probes, lists, reached] of [[1, 0, 0, 'nothing'], [2, 1, 0, 'version'], [3, 1, 1, 'rules']]) {
       const place = placeOf(t);
       let asked = 0;
       const { report, told } = await runHere(place, { port: { ask: () => { asked += 1; return asked >= after ? answer : 'go'; } } });
-      assert.deepEqual([report, told, countsOf(place)], [codes[answer], [], [probes, lists, 0, []]]);
+      assert.deepEqual([report, told, countsOf(place)], [{ ...codes[answer], reached }, [], [probes, lists, 0, []]]);
     }
   }
 });

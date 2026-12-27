@@ -38,13 +38,13 @@ export const makeTempDir = (t, prefix = 'agy-test-') => {
  * Waits until something holds.
  *
  * @template T
- * @param {() => T} look - Gives a value that counts as soon as it is there.
+ * @param {() => T | Promise<T>} look - Gives a value that counts as soon as it is there.
  * @param {number} [limitMs] - The time limit.
  * @returns {Promise<T>} The last value.
  */
 export const waitFor = async (look, limitMs = 15_000) => {
   const end = Date.now() + limitMs;
-  while (!look() && Date.now() < end) await sleep(20);
+  while (!(await look()) && Date.now() < end) await sleep(20);
   return look();
 };
 

@@ -13,6 +13,7 @@ export const ENDS = Object.freeze({
   version_unknown: ['agy did not tell its version in the expected form.', 'Install the Antigravity CLI again, then submit a new attempt.'],
   version_too_old: ['This agy is older than version 1.6.1.', 'Update the Antigravity CLI, then submit a new attempt.'],
   binary_changed: ['The program of agy was replaced while the task began, so it did not get the text.', AGAIN],
+  agy_start_failed: ['agy answered the questions before the task, and then its program did not start again.', AGAIN],
   rights_unconfirmed: ['agy did not confirm exactly the rights of this task, so it did not get the text.', 'Look for a rule or a setting of agy that allows more, then submit a new attempt.'],
   not_recorded: ['The start could not be recorded, so agy did not get the text.', REMEDIES.state_unavailable],
   records_lost: ['The records of the task could not be read any more, so the run was ended.', AS_NEW],
@@ -66,7 +67,7 @@ const BEFORE_END = Object.freeze({
 const ofAttempt = ({ form, records }) => {
   const own = records.map((record, index) => ({ ...record, index })).filter((record) => record.form === form.digest);
   const first = (kind) => own.find((record) => record.kind === kind);
-  return { notice: first('notice'), release: first('release'), cancel: records.find((record) => record.kind === 'cancel' && record.attempt === form.task.attempt), spawned: first('spawned'), received: first('received'), ended: first('ended') };
+  return { notice: first('notice'), release: first('release'), begun: first('begun'), cancel: records.find((record) => record.kind === 'cancel' && record.attempt === form.task.attempt), spawned: first('spawned'), received: first('received'), ended: first('ended') };
 };
 
 const stateBeforeEnd = ({ release, cancel }, isAlive) => {
@@ -120,7 +121,11 @@ const textReached = ({ spawned, received, ended }, { left }, state) => {
 };
 
 // Whether agy was started for the task itself. Before that the component may have asked it for its version and its rules, which carries nothing of the task.
-const taskRan = ({ spawned, ended }, state) => (spawned === undefined && ended === undefined && state === 'unknown' ? 'unknown' : spawned !== undefined);
+const taskRan = ({ spawned, ended }, { left }, state) => {
+  // The report knows of a start also when its record could not be written.
+  if (spawned !== undefined || left.content?.report?.reached === 'task') return true;
+  return ended === undefined && state === 'unknown' ? 'unknown' : false;
+};
 
 const openPointsOf = (checks, { form, left }, reached, isOver) => {
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
@@ -157,11 +162,20 @@ const runOf = ({ form, left }) => {
   };
 };
 
-// How far the attempt got with agy itself.
-const backendOf = ({ spawned, received }, { left }, place, isOver) => {
-  const { facts } = left.content?.report ?? {};
-  const isAnswered = facts?.resultStatus === 'success' || Boolean(facts?.responseText);
-  return { version: spawned?.version ?? null, parts: partsAfter({ place, isOver, isStarted: spawned !== undefined, isReceived: received !== undefined, isAnswered }) };
+const reachedBy = ({ spawned, received }, report, place) => {
+  const { facts } = report ?? {};
+  // Only an account that the service accepted can be used up.
+  if (facts?.resultStatus === 'success' || facts?.responseText || place?.stage === 'account') return 'answer';
+  if (received !== undefined) return 'text';
+  return spawned === undefined ? report?.reached ?? 'nothing' : 'task';
+};
+
+// How each part of agy stands. As long as the run itself has not told how far it came, it can have come to the end.
+const backendOf = (own, { left }, place) => {
+  const report = left.content?.report ?? null;
+  const reached = reachedBy(own, report, place);
+  const isOpen = report === null && own.begun !== undefined && own.ended?.outcome !== 'refused';
+  return { version: own.spawned?.version ?? null, parts: partsAfter({ place, reached, upTo: isOpen ? 'answer' : reached }) };
 };
 
 /** The states after which nothing more happens by itself. */
@@ -191,8 +205,8 @@ export const reportOf = (facts) => {
     ...end,
     place,
     isOver,
-    effects: { recorded: true, taskRan: taskRan(own, end.state), textReached: reached, project: 'The run had no way to write in it.' },
-    backend: backendOf(own, facts, place, isOver),
+    effects: { recorded: true, taskRan: taskRan(own, facts, end.state), textReached: reached, project: 'The run had no way to write in it.' },
+    backend: backendOf(own, facts, place),
     at: { released: timeOf(own.release), ended: timeOf(own.ended) },
     notice: own.notice === undefined ? null : { channel: own.notice.channel, at: timeOf(own.notice), note: 'It was sent where the user can see it. Nobody can tell whether it was read.' },
     run: runOf(facts),
