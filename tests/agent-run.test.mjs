@@ -183,8 +183,17 @@ test('a cancel during the run stops it by an interrupt first, and what it starte
   const place = placeOf(t, SCRIPTED('B-tool-group'));
   const { report } = await runHere(place, { tools: MORE_TOOLS, port: { ask: () => (seenBy(place).calls.some(({ kind }) => kind === 'child') ? 'cancel' : 'go') } });
   assert.deepEqual([stopOf(report).slice(0, 2), signalsOf(report)[0]], [['cancel', 'cancel'], 'SIGINT group']);
-  assert.deepEqual([report.writers, await leftIn(place)], ['stopped', []]);
+  assert.deepEqual([report.writers, await leftIn(place)], ['stopped', []], JSON.stringify([report.processes, report.facts.drain]));
   assert.ok(report.processes.some(({ origin }) => origin === 'tool'), 'the tool process was met');
+});
+
+test('the programs of a run are found also when agy takes over from the program that started it only later', NEEDS_LIST, async (t) => {
+  const place = placeOf(t, { ...SCRIPTED('B-tool-group'), mayLeave: true });
+  // The number stays the same and the name changes, as when a program that confines another one hands over to it.
+  writeFileSync(place.program, readFileSync(place.program, 'utf8').replace('\nexec ', '\ncase "$*" in *stream-json*) sleep 1;; esac\nexec '));
+  const { report } = await runHere(place, { tools: MORE_TOOLS, port: { ask: () => (seenBy(place).calls.some(({ kind }) => kind === 'child') ? 'cancel' : 'go') } });
+  assert.deepEqual([report.writers, await leftIn(place)], ['stopped', []], JSON.stringify([report.processes, report.facts.drain]));
+  assert.deepEqual(['agy', 'tool'].filter((origin) => !report.processes.some((one) => one.origin === origin)), []);
 });
 
 test('a run that ignores every request to end is killed', async (t) => {
