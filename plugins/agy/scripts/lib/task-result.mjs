@@ -27,13 +27,13 @@ import { mergeDenials } from './agy-events.mjs';
 /**
  * The drift record metadata without either workspace listing.
  *
- * @typedef {Partial<Omit<import('./git.mjs').DriftRecord, 'fingerprint' | 'status'>> & Partial<Pick<import('./fingerprint.mjs').Fingerprint, 'count' | 'partial'>>} DriftNote
+ * @typedef {{head?: string | null, takenAt?: string, count?: number, partial?: boolean}} DriftNote
  */
 
 /**
  * A drift note or a record with listings available for comparison.
  *
- * @typedef {DriftNote & Partial<import('./git.mjs').DriftRecord>} TaskDriftRecord
+ * @typedef {DriftNote & {status?: {code: string, path: string}[], fingerprint?: {count: number, partial: boolean, entries: {path: string, type: string, size: number, mtimeMs: number}[]}}} TaskDriftRecord
  */
 
 /**
@@ -57,7 +57,7 @@ import { mergeDenials } from './agy-events.mjs';
  * @property {{type: string | null, role: string | null, workspaces: {uri: string, outside: boolean}[]}[]} subagents - Each agy subagent with its workspace URIs.
  * @property {WriteRecord[]} digests - The post-write digests.
  * @property {TaskDrift} drift - The drift notes before agy starts and after containment.
- * @property {import('./state-containment.mjs').LedgerEntry[]} ledger - The descendant ledger of the run.
+ * @property {import('./supervision.mjs').LedgerEntry[]} ledger - The descendant ledger of the run.
  */
 
 /** The digests of a run without write steps. */
@@ -125,7 +125,7 @@ export const overlapPaths = (writes) =>
 /**
  * Summarizes a drift record without keeping its fingerprint entries or status listing.
  *
- * @param {Partial<import('./git.mjs').DriftRecord> | null | undefined} record - The drift record, if available.
+ * @param {TaskDriftRecord | null | undefined} record - The drift record, if available.
  * @returns {DriftNote | null} The metadata and any fingerprint count and partial mark, or null for a missing record.
  */
 export const driftNote = (record) => {
@@ -194,7 +194,7 @@ const subagentEntries = (subagents) =>
  * count. Drift never fails a task.
  *
  * @param {import('./agy-events.mjs').RunFacts} runFacts - The facts of the run, tool steps with their census marks included.
- * @param {import('./state-containment.mjs').LedgerEntry[]} ledger - The descendant ledger of the run.
+ * @param {import('./supervision.mjs').LedgerEntry[]} ledger - The descendant ledger of the run.
  * @param {WriteDigests} [writes] - The post-write digests and the digests after containment; empty for a read-only task.
  * @param {TaskDrift} [drift] - The drift notes of the job, or the full records when a comparison is needed.
  * @param {string[]} [paths] - The sorted paths from verification; defaults to comparing the drift records.

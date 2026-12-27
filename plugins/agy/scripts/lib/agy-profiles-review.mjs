@@ -79,7 +79,7 @@ export const reviewProfile = Object.freeze({
   /**
    * Returns the extra agy flags that the profile pins for a run.
    *
-   * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+   * @param {import('./backend-print.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The extra flags; reviews pin no mode flag.
    */
   argv: (runSpec) => [...policyOf(runSpec).flags],

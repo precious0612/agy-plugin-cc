@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 /** The repository root. */
@@ -28,9 +29,38 @@ export const FIXTURES = join(REPO_ROOT, 'tests', 'fixtures', 'agy');
  */
 export const makeTempDir = (t, prefix = 'agy-test-') => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-  // WHY: a detached worker can still write its last records while the test ends, so the removal retries.
+  // WHY: a detached program can still write its last records while the test ends, so the removal retries.
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
+};
+
+/**
+ * Waits until something holds.
+ *
+ * @template T
+ * @param {() => T} look - Gives a value that counts as soon as it is there.
+ * @param {number} [limitMs] - The time limit.
+ * @returns {Promise<T>} The last value.
+ */
+export const waitFor = async (look, limitMs = 15_000) => {
+  const end = Date.now() + limitMs;
+  while (!look() && Date.now() < end) await sleep(20);
+  return look();
+};
+
+/**
+ * Tells whether a process is alive.
+ *
+ * @param {number} pid - The process id.
+ * @returns {boolean} True when the process exists.
+ */
+export const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
 };
 
 /**

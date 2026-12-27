@@ -17,13 +17,13 @@ export const ACTIVE = true;
  * @typedef {object} ReviewJobFacts
  * @property {boolean} cancelRequested - Whether `cancel.json` existed when the worker classified the job.
  * @property {{failureClass: string, message: string, reason?: string}} [preparation] - The preparation failure of a job without an agy run, such as a failed git call or a failed context write.
- * @property {import('./backend-print-probe.mjs').ProbeFacts | null} [probe] - The facts of the permissions probe.
- * @property {import('./preflight.mjs').PreflightResult | null} [preflight] - The result of the preflight.
+ * @property {object | null} [probe] - The facts of the permissions probe.
+ * @property {object | null} [preflight] - The result of the preflight.
  * @property {string} [workspaceRoot] - The real path of the repository root, the cwd of the run.
  * @property {string | null} [contextDir] - The context folder of the run, or null in inline mode.
- * @property {import('./review-context.mjs').ReviewManifest} [manifest] - The input record: input mode, stubs and skipped files.
+ * @property {{stubs?: object[], skipped?: object[]}} [manifest] -The input record: input mode, stubs and skipped files.
  * @property {{stepIndex: number | null, path: string, resolved: string | null, inside: boolean}[]} [readPaths] - The path of each read step that reached DONE or stayed open, resolved as the operating system resolves it after the run; `inside` is true within the repository root or the context folder. Review and gate jobs both record it.
- * @property {{before: import('./git.mjs').DriftRecord, after: import('./git.mjs').DriftRecord | null, change: ReturnType<typeof import('./fingerprint.mjs').compare> | null}} [drift] - The drift records before the git facts and after the drain, and their difference.
+ * @property {{before: import('./task-result.mjs').TaskDriftRecord, after: import('./task-result.mjs').TaskDriftRecord | null, change: {changed: boolean, partial?: boolean, added: string[], removed: string[], modified: string[]} | null}} [drift] - The drift records before the git facts and after the drain, and their difference.
  * @property {string[]} [missingGitProtections] - The labels of the git protections that the installed git lacks.
  * @property {boolean} [dirtyBranchReview] - Whether a branch review found a dirty working tree in its first drift record.
  * @property {string[]} [knownPaths] - The repository and diff paths that the location check of the review result accepts.
@@ -83,7 +83,7 @@ const DECIDED_STOP_TRIGGERS = new Set(['cancel', 'stalled', 'timeout', 'workspac
  * The worker records each stop with its phase and the signals that it delivered. A stop whose
  * every signal found agy already gone sent no signal, so the run still ended on its own.
  *
- * @param {import('./supervision.mjs').SupervisionFacts | null | undefined} supervisionFacts - The facts of the supervision loop.
+ * @param {import('./outcome.mjs').ClassifyInput['supervisionFacts'] | null | undefined} supervisionFacts - The facts of the supervision loop.
  * @returns {boolean} True for a delivered worker stop before the prompt.
  */
 const workerStoppedBeforePrompt = (supervisionFacts) => {
@@ -98,7 +98,7 @@ const workerStoppedBeforePrompt = (supervisionFacts) => {
  * the worker delivered before the prompt, such as a cancel during the init wait.
  *
  * @param {import('./agy-events.mjs').RunFacts | null} facts - The facts of the run.
- * @param {import('./supervision.mjs').SupervisionFacts | null} [supervisionFacts] - The facts of the supervision loop; without them only a stop that the adapter recorded counts.
+ * @param {import('./outcome.mjs').ClassifyInput['supervisionFacts'] | null} [supervisionFacts] - The facts of the supervision loop; without them only a stop that the adapter recorded counts.
  * @returns {boolean} True for an end before the prompt that the plugin did not cause.
  */
 export const endedOnItsOwnBeforePrompt = (facts, supervisionFacts = null) =>

@@ -32,8 +32,8 @@ import { redact } from './redact.mjs';
  * @property {string} agyVersion - The version of the binary that ran, or unknown.
  * @property {object | null} drain - The pipe and process-group state after exit.
  * @property {object | null} usage - The token usage of the result.
- * @property {boolean} [promptSent] - Whether the adapter wrote the user event; present for a RunSpec with `initCheck`.
- * @property {{phase: string, reason: string, signal: string, at: string} | null} [pluginStop] - The stop that the plugin sent before the prompt, such as a failed init check or a missed startup bound.
+ * @property {boolean} [promptSent] - Whether the whole text was written to agy.
+ * @property {{phase: string, reason: string, signal: string, at: string} | null} [pluginStop] - The stop that the plugin sent because something held the text back, such as a cancel or an exchanged program.
  * @property {import('./agy-profiles-confirm.mjs').Confirmation | null} [confirmation] - The verdict of the profile confirmation at init.
  * @property {{cwd: string | null, permissionMode: string | null, model: string | null, agent: string | null, toolCount: number | null, schemaAccepted: boolean} | null} [init] - The facts of the first init event, which the confirmation and the conflict rules read.
  * @property {import('./agy-install.mjs').BinaryIdentity | null} [identity] - The binary identity after the spawn event, which a review compares with the identity of its probe spawn.
@@ -282,7 +282,7 @@ const rulesOf = (entries) =>
  * false, so the profile confirmation fails closed on a new output shape.
  *
  * @param {string} envelopeText - The stdout text of the probe.
- * @returns {Omit<import('./backend-print-probe.mjs').ProbeFacts, 'exit' | 'durationMs'>} The parsed facts; the probe runner adds the exit and the duration.
+ * @returns {{readable: boolean, rules: {scope: string, kind: string, rule: string}[]}} The parsed facts, with the lists of the global scope and the marks of the envelope when it could be read.
  */
 export const toProbeFacts = (envelopeText) => {
   const envelope = envelopeOf(envelopeText);

@@ -132,21 +132,6 @@ export const startupFacts = (version, lines) => {
   };
 };
 
-/**
- * Tells whether an output text holds a proxy refusal or a captive-portal answer.
- *
- * The sign-in probe reads such a text as no evidence of the sign-in state, because a proxy
- * refusal also holds the signed-out text "authentication required".
- *
- * @param {string} version - The agy version, which chooses the startup-table entry.
- * @param {string} text - The output text, one or more lines.
- * @returns {boolean} True when a line matches the proxy row of the startup table.
- */
-export const proxyRefusal = (version, text) => {
-  const { rows } = entryOf(STARTUP_TABLE, version);
-  return text.split(/\r?\n/).some((line) => firstRow(rows, line)?.detail === 'proxy');
-};
-
 // WHY: the canonical status and the HTTP code name a resource exhaustion; a message, a counter or a task name of the same payload decides nothing.
 const EXHAUSTED_STATUS = 'RESOURCE_EXHAUSTED';
 const EXHAUSTED_HTTP_CODE = '429';

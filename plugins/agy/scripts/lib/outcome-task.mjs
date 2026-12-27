@@ -43,7 +43,7 @@ import { byCodeUnits, changedPaths, isWriteStep, overlapPaths, reachedOrOpen } f
  * @property {import('./task-result.mjs').WriteDigests} [writes] - The post-write digests of a write task and the digests after containment.
  * @property {import('./task-result.mjs').TaskDrift} [drift] - The drift notes of the job.
  * @property {string[]} [changedPaths] - The sorted paths from the comparison in verification.
- * @property {import('./state-containment.mjs').LedgerEntry[]} [ledger] - The descendant ledger of the run.
+ * @property {import('./supervision.mjs').LedgerEntry[]} [ledger] - The descendant ledger of the run.
  */
 
 /** Whether the outcome dispatcher applies the slots of this module; the owning package sets it once the slots are implemented. */

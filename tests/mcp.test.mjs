@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { MOST_BYTES, MOST_CALLS, serve } from '../plugins/agy/scripts/lib/mcp-connection.mjs';
 import { demandIn } from '../plugins/agy/scripts/lib/mcp-rule.mjs';
 import { TEXT_LIMIT, parseRequest } from '../plugins/agy/scripts/lib/request.mjs';
-import { META, SERVER, asking, connected, opening } from './mcp-stage.mjs';
+import { META, SERVER, asking, connected, opening, until } from './mcp-stage.mjs';
 
 const demand = (message, { isOpen = false, running = [] } = {}) => demandIn(message, { isOpen, isRunning: (id) => running.includes(id), server: SERVER });
 const codeOf = (message, state) => demand(message, state).message?.error?.code;
@@ -72,7 +72,7 @@ test('calls run side by side, a refusal is an answer, and a failure inside the s
     return input.odd ? { ok: true, count: 1n } : { ok: !input.refuse, name };
   });
   client.say(asking('odd', 'tools/call', { name: 'one', arguments: { odd: true } }),asking('slow', 'tools/call', { name: 'one', arguments: { wait: true } }), asking('no', 'tools/call', { name: 'two', arguments: { refuse: true } }), asking('bad', 'tools/call', { name: 'two', arguments: { fail: true } }), opening('o'), plain('old', 'tools/call', { name: 'one' }));
-  while (client.answers().length < 5) await turn();
+  await until(() => client.answers().length >= 5);
   waiting.resolve();
   const answers = Object.fromEntries((await client.finish()).map((answer) => [answer.id, answer]));
   assert.deepEqual(answers.no.result, { resultType: 'complete', content: [{ type: 'text', text: '{"ok":false,"name":"two"}' }], structuredContent: { ok: false, name: 'two' }, isError: true, _meta: INFO });
@@ -91,11 +91,11 @@ test('a cancelled call is told to stop and gets no answer, and its id is free on
   }));
   const cancel = (requestId) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } });
   client.say(asking(1, 'tools/call', { name: 'one' }), cancel(1), asking(1, 'tools/call', { name: 'two', arguments: { quick: true } }), cancel(1), cancel(99), cancel(undefined));
-  while (stops.length === 0) await turn();
+  await until(() => stops.length > 0);
   await turn();
   await turn();
   client.say(asking(1, 'tools/call', { name: 'two', arguments: { quick: true } }));
-  while (client.answers().length < 2) await turn();
+  await until(() => client.answers().length >= 2);
   const answers = await client.finish();
   assert.deepEqual([stops, answers.map(({ id, error }) => [id, error?.code])], [['one'], [[undefined, -32600], [1, undefined]]]);
 });
@@ -116,7 +116,7 @@ test('only so many calls run at the same time, and one more is refused without a
   let started = 0;
   const client = connected(async () => { started += 1; await waiting.promise; return { ok: true }; });
   client.say(...Array.from({ length: MOST_CALLS + 1 }, (_, index) => asking(index, 'tools/call', { name: 'one' })));
-  while (client.answers().length === 0) await turn();
+  await until(() => client.answers().length > 0);
   assert.deepEqual([started, client.answers().map(({ id, error }) => [id, error.code])], [MOST_CALLS, [[MOST_CALLS, -32603]]]);
   waiting.resolve();
   assert.equal((await client.finish()).length, MOST_CALLS + 1);
@@ -166,10 +166,10 @@ test('nothing more is read while the client does not take the answers', async ()
   assert.deepEqual([written.length, calls], [1, 0]);
   assert.ok(input.readableLength + input.writableLength > 0, 'the rest waits on the side of the client');
   input.end();
-  while (written.length < sent + 1) {
+  await until(() => {
     go();
-    await turn();
-  }
+    return written.length > sent;
+  });
   go();
   await end;
   assert.equal(written.length, sent + 1);

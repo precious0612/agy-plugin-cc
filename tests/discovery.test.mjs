@@ -9,6 +9,7 @@ import { ABILITIES, BACKEND_RIGHTS, GUARANTEES, abilitiesFor } from '../plugins/
 import { confinementHere } from '../plugins/agy/scripts/lib/confine.mjs';
 import { describe } from '../plugins/agy/scripts/lib/discovery.mjs';
 import { TOOLS, operate } from '../plugins/agy/scripts/lib/operations.mjs';
+import { rememberLimits } from '../plugins/agy/scripts/lib/remembered-limits.mjs';
 import { NO_RIGHTS, RIGHT_NAMES, rightsProblem } from '../plugins/agy/scripts/lib/rights.mjs';
 import { situationAt } from '../plugins/agy/scripts/lib/server-start.mjs';
 import { openState } from '../plugins/agy/scripts/lib/state-root.mjs';
@@ -45,6 +46,8 @@ test('the installation comes from the start alone, and nothing else is tried', (
   const { base, start, env, dataRoot, project } = hostOf(t);
   const known = start();
   assert.deepEqual([known.version, known.binding.ok, known.binding.instance.dataRoot, known.workspaces, known.host, known.channels], ['9.8.7', true, dataRoot, [project], { client: 'claude-code', surface: 'unknown' }, []]);
+  // What needs an approval is allowed through this host, because its user gives the approval there. No web address is known yet.
+  assert.deepEqual(known.binding.instance.limits, { read: ['./'], write: ['./'], domains: [], commands: true, webSearch: true, connectors: true, subagents: true, extensions: true });
   const path = fileOf(base);
   const byFile = start({ args: ['--instance', path] });
   assert.deepEqual([byFile.binding.instance.id, byFile.workspaces, byFile.host, byFile.channels], ['build', [project], { client: null, surface: 'unknown' }, []]);
@@ -162,9 +165,24 @@ test('a check looks at the state folder as it is, and reports its use', (t) => {
   assert.deepEqual([damaged.state.status, damaged.state.code, damaged.budget.space, damaged.gaps.includes('The state folder cannot be used.')], ['BLOCKED', 'state_unavailable', null, true]);
   const broken = checked({ ...situation, workspaces: [join(base, 'data')] });
   assert.deepEqual([broken.state.status, broken.state.code, broken.refusal, broken.gaps.includes('The state folder cannot be used.')], ['BLOCKED', 'instance_unbound', null, true]);
+  assert.ok(checked({ ...situation, channels: ['repeated_progress'] }).gaps.every((gap) => !gap.startsWith('No way to show a notice')));
   assert.ok(checked({ ...situation, workspaces: [project, base] }).gaps.some((gap) => gap.startsWith('The installation serves 2 workspaces')));
   const nobody = checked(start({ args: [] }));
   assert.deepEqual([nobody.ok, nobody.state.status, nobody.refusal.code, nobody.gaps.at(-1)], [true, 'BLOCKED', 'instance_unbound', 'No workspace is known, so only a task without files can be meant.']);
+});
+
+test('a check counts what the installation declared at an earlier start, as a start does', (t) => {
+  const { base, start } = hostOf(t);
+  const situationWith = (limits) => start({ args: ['--instance', fileOf(base, { limits })] });
+  const before = situationWith({ read: ['src/'] });
+  const { state } = openState(before.binding.instance, { workspaces: [], create: true, user: USER });
+  assert.equal(rememberLimits(state, before.binding.instance).ok, true);
+  const widened = situationWith({ read: ['./'] });
+  const wish = { rights: { read: ['docs/'] } };
+  assert.equal(checked(widened, wish).refusal.code, checked(before, wish).refusal.code);
+  assert.equal(checked(widened, { rights: { read: ['src/'] } }).refusal, null);
+  writeFileSync(join(state.folder, 'limits', 'strange'), '');
+  assert.equal(checked(widened).refusal.code, 'state_integrity_unproven');
 });
 
 test('a verdict that the installation demands is named as missing', (t) => {

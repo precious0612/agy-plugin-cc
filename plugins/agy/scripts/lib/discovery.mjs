@@ -9,6 +9,7 @@ import { HANDSHAKE_VERSIONS, REQUEST_VERSION } from './mcp-rule.mjs';
  * What the component knows since its start. Nothing in it comes from a request.
  *
  * @typedef {object} ServerSituation
+ * @property {string[]} args - The start arguments, from which another program of the component can find the same installation.
  * @property {string} version - The version of the plugin.
  * @property {{ok: true, instance: import('./instance.mjs').Instance} | import('./refusal.mjs').Refusal} binding - The installation, or why there is none.
  * @property {string[]} workspaces - The workspaces that the installation or its host named.

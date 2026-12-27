@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Decides the supervision policy of every job class without effects. */
 
-import { isoToMs } from './job-control.mjs';
-
 /**
  * The startup bound of one agy process and the graces of its startup stop.
  *
  * @typedef {object} StartupBounds
- * @property {number} boundMs - The bound from the spawn of a job run or a network probe to its `user_input` step or exit: 35 s.
- * @property {number} localProbeBoundMs - The bound of a local probe such as `--version`: 10 s.
+ * @property {number} boundMs - The bound from the spawn of a run to its `user_input` step or exit: 35 s.
  * @property {number} helperGraceMs - The wait from the SIGINT to agy's own process to the SIGINT to its group: 5 s.
  * @property {number} startupGraceMs - The wait from the group SIGINT to the group SIGKILL: 5 s.
  * @property {number} pipeDrainMs - The pipe drain after a startup stop: 2 s.
@@ -17,39 +14,34 @@ import { isoToMs } from './job-control.mjs';
 /**
  * The bounds of one job class, every value in milliseconds unless the field says otherwise.
  *
- * Each job class gets the bounds of its kind and permission profile. A field that a class does
- * not use holds null. Every value is provisional until the live contract suite records it.
+ * Each job class gets the bounds of its kind and permission profile. Every value is provisional until
+ * the live contract suite records it.
  *
  * @typedef {object} Bounds
- * @property {'review' | 'stop-gate' | 'transfer-seed' | 'task-write' | 'task-read-only'} jobClass - The job class; an adversarial review shares the review bounds.
  * @property {StartupBounds} startup - The startup bound and the startup stop.
- * @property {number} launchBoundMs - The wait from the job-folder create to a recorded worker: 30 s.
- * @property {number} ackDeadlineMs - The wait from the worker spawn to its first heartbeat, recorded in `launch.json`: 30 s.
- * @property {{expiryMs: number, retentionMs: number, launchGraceMs: number} | null} ticket - The launch-ticket bounds of a rescue job, else null.
  * @property {number} quietThresholdMs - The quiet period that starts the stall stop: 8 min, or 12 min for `task-write`.
- * @property {number} classCapMs - The cap from the spawn of the main agy process to the terminal state.
- * @property {number} turnLimitMs - The class cap minus 3 min.
- * @property {string} printTimeout - The turn limit as agy reads `--print-timeout`, such as `27m`.
- * @property {number} backstopMs - The turn limit plus 120 s, counted from the spawn of the main agy process.
- * @property {number} resultToExitMs - The wait from the result event to the exit before the worker stops agy: 35 s.
+ * @property {string} printTimeout - The time limit of the turn as agy reads `--print-timeout`, such as `27m`: the cap of the class minus 3 min.
+ * @property {number} backstopMs - The time limit of the turn plus 120 s, counted from the spawn of the main agy process.
+ * @property {number} resultToExitMs - The wait from the result event to the exit before the supervisor stops agy: 35 s.
  * @property {number} pipeDrainMs - The pipe drain after the exit: 5 s.
  * @property {number} containmentWaitMs - The wait for the recorded groups to empty after a natural end: 10 s.
  * @property {number} interruptGraceMs - The wait from SIGINT to SIGTERM on POSIX: 10 s.
  * @property {number} terminateGraceMs - The wait from SIGTERM to SIGKILL on POSIX: 5 s.
  * @property {number} descendantGraceMs - The wait from SIGTERM to SIGKILL per ledger group: 5 s.
  * @property {{commandWorkMs: number, otherMs: number, containmentPollMs: number, survivorRecheckMs: number}} census - The census intervals of the platform: 2 s and 15 s on POSIX, 10 s and 30 s on Windows, 500 ms in containment, 2 s before the survivor recheck.
- * @property {number} heartbeatMs - The heartbeat interval: 5 s.
- * @property {number} heartbeatStaleMs - The heartbeat age that counts as stale: 60 s.
- * @property {number} identityReadAgeMs - The heartbeat age from which a POSIX reader reads the worker identity: 15 s.
- * @property {number} wedgeRereadMs - The gap between the two stale reads of the wedge rule: 15 s.
- * @property {number} cancelWatchMs - The interval at which the worker checks for `cancel.json`: 0.5 s.
- * @property {number} cancelAckMs - The wait from `cancel.json` to the acknowledgment before a takeover: 5 s.
- * @property {number} cancelCompletionMs - The wait from `cancel.json` to a terminal state with 0 live verified processes: 45 s.
- * @property {number | null} queueBoundMs - The bound of all lease waits of a job: one class cap; null for stop-gate.
- * @property {number | null} gateSlotWaitMs - The run-slot wait of a stop-gate job: 2 s; null otherwise.
- * @property {number | null} prepareBoundMs - The prepare phase of a stop-gate job: 30 s; null otherwise.
- * @property {number | null} waiterWatchMs - The waiter check of a stop-gate job, at each heartbeat: 5 s; null otherwise.
- * @property {{passMs: number, requestPollMs: number, leaseStaleMs: number, attempts: number}} reaper - The reaper pass of 120 s, the request poll of 2 s, the stale lease age of 150 s and the 3 stop attempts.
+ * @property {number} cancelWatchMs - The interval of the supervision ticks, each of which asks for a cancel: 0.5 s.
+ */
+
+/**
+ * One process that belonged to a run.
+ *
+ * @typedef {object} LedgerEntry
+ * @property {import('./process.mjs').ProcessIdentity} identity - The pid, start time and command name.
+ * @property {number} parentPid - The parent pid at the first sighting.
+ * @property {number | null} pgid - The process group on POSIX, else null.
+ * @property {'agy' | 'early' | 'tool' | 'other'} origin - agy itself; a process seen at the spawn or init census or before the first tool step; a process started during an open command step; any other process.
+ * @property {number} firstSeenMs - When a census first saw the process, in milliseconds since the epoch.
+ * @property {{index: number, toolName: string | null} | null} openStep - The open step at the first sighting, or null.
  */
 
 /**
@@ -85,9 +77,8 @@ import { isoToMs } from './job-control.mjs';
  * @property {OpenStep[]} openSteps - The steps whose last state is neither DONE nor ERROR.
  * @property {number} liveToolProcesses - The live ledger members of origin tool that belong to an open command step.
  * @property {number | null} quietSinceMs - The time at which the last busy source stopped holding, from the previous verdict; the spawn time before the first verdict.
- * @property {{rootMarker: boolean, jobFolder: boolean, workspaceRoot: boolean}} roots - Which roots the last heartbeat tick found.
- * @property {boolean | null} waiterAlive - Whether the Stop entry of a gate job lives; null for other kinds.
- * @property {boolean} cancelRequested - Whether `cancel.json` exists.
+ * @property {{records: boolean, folder: boolean}} roots - Whether the records of the task and the working folder of agy are still there.
+ * @property {boolean} cancelRequested - Whether someone cancelled the run.
  * @property {Suspension | null} [suspension] - The suspension record of the previous verdict, or null before the first verdict.
  */
 
@@ -107,15 +98,15 @@ import { isoToMs } from './job-control.mjs';
  */
 
 /**
- * The trigger of a stop that the worker starts.
+ * The trigger of a stop that the supervisor starts.
  *
- * @typedef {'cancel' | 'stalled' | 'timeout' | 'workspace_removed' | 'gate_abandoned' | 'startup' | 'result_wait' | 'root_vanished'} StopTrigger
+ * @typedef {'cancel' | 'stalled' | 'timeout' | 'workspace_removed' | 'startup' | 'result_wait' | 'root_vanished'} StopTrigger
  */
 
 /**
  * The observation behind a stop trigger, which the diagnostics name.
  *
- * @typedef {'quiet' | 'backstop' | 'workspace' | 'waiter' | 'cancel' | 'startup_bound' | 'sign_in_prompt' | 'result_wait' | 'root'} StopSource
+ * @typedef {'quiet' | 'backstop' | 'workspace' | 'cancel' | 'startup_bound' | 'sign_in_prompt' | 'result_wait' | 'root'} StopSource
  */
 
 /**
@@ -134,20 +125,17 @@ import { isoToMs } from './job-control.mjs';
  * One step of a stop sequence.
  *
  * @typedef {object} StopStep
- * @property {'protocol' | 'interrupt' | 'terminate' | 'kill'} method - The stop method of the port.
- * @property {'session' | 'leader' | 'group' | 'tree'} target - What the step reaches: the protocol session, agy's own process, agy's process group or agy's process tree.
- * @property {'SIGINT' | 'SIGTERM' | 'SIGKILL' | null} signal - The POSIX signal, or null for a protocol step or a tree kill.
+ * @property {'leader' | 'group' | 'tree'} target - What the step reaches: agy's own process, agy's process group or agy's process tree.
+ * @property {'SIGINT' | 'SIGTERM' | 'SIGKILL' | null} signal - The POSIX signal, or null for a tree kill.
  * @property {number} graceMs - The wait for the exit before the next step.
  */
 
 /**
- * The stop sequences that an adapter offers on a platform.
+ * The stop sequences of a platform.
  *
  * @typedef {object} StopPlan
- * @property {StopStep[]} steps - The stop sequence of a cancel and of a supervision stop, in the order protocol, interrupt, terminate, kill.
+ * @property {StopStep[]} steps - The stop sequence of a cancel and of a supervision stop.
  * @property {StopStep[]} startupSteps - The startup stop: agy's own process first, then its group.
- * @property {StopStep[]} recordedSteps - The stop sequence of a recorded run whose worker is gone, which a reaper delivers through `stopRecorded`: the signal methods of `steps` without the protocol method; the grace of the kill is the survivor recheck wait.
- * @property {'group' | 'tree'} containment - How containment ends the recorded descendants: group signals on POSIX, tree kills on Windows.
  */
 
 /**
@@ -156,9 +144,9 @@ import { isoToMs } from './job-control.mjs';
  * @typedef {object} ContainmentPlan
  * @property {{pgid: number, member: import('./process.mjs').ProcessIdentity}[]} groups - The recorded groups with a live member whose identity matches the ledger, for group signals.
  * @property {import('./process.mjs').ProcessIdentity[]} trees - The live ledger processes whose identity matches, for identity-checked tree kills.
- * @property {import('./state-containment.mjs').LedgerEntry[]} gone - The ledger entries whose process ended or now has another identity.
- * @property {import('./state-containment.mjs').LedgerEntry[]} unverified - The ledger entries that the census cannot tie to a verified agy process; a reaper never signals them.
- * @property {import('./state-containment.mjs').LedgerEntry[]} live - The ledger entries whose process lives with its recorded identity and that the plan targets.
+ * @property {LedgerEntry[]} gone - The ledger entries whose process ended or now has another identity.
+ * @property {LedgerEntry[]} unverified - The ledger entries that the census cannot tie to a verified agy process; a program that did not start the run never signals them.
+ * @property {LedgerEntry[]} live - The ledger entries whose process lives with its recorded identity and that the plan targets.
  */
 
 /**
@@ -168,45 +156,17 @@ import { isoToMs } from './job-control.mjs';
  * @property {import('./process.mjs').ProcessIdentity | null} agy - The identity of the main agy process, or null when the read failed.
  * @property {number | null} firstToolStepAtMs - The receive time of the first tool step, or null before it.
  * @property {OpenStep[]} openSteps - The open steps at the census.
- * @property {string} at - The census time in ISO 8601, which a new entry keeps as its first sighting.
  */
 
 /**
- * The stop that ended or cut a run, as the worker records it.
+ * The stop that ended or cut a run.
  *
  * @typedef {object} StopFact
  * @property {StopTrigger} trigger - What started the stop.
  * @property {'before_prompt' | 'after_prompt' | 'after_result'} phase - Where the run stood when the stop started.
  * @property {StopSource} source - The observation behind the trigger, which the diagnostics name.
  * @property {string} at - When the stop started, in ISO 8601.
- * @property {import('./backend-print-stop.mjs').SignalRecord[]} signals - The signals of the stop sequence with their times.
- */
-
-/**
- * The lease waits of a job that never reached its first spawn.
- *
- * @typedef {object} LeaseWaitFact
- * @property {'queue' | 'gate_slot'} bound - The bound that the wait met: the queue bound, or the run-slot wait of a stop-gate job.
- * @property {boolean} exceeded - Whether the waits passed the bound.
- * @property {number} waitedMs - The total wait of the job.
- * @property {number} boundMs - The bound in force.
- * @property {string} wanted - The lease that the job waited for last, such as `write-slot` or `run-slot`.
- * @property {string[]} holders - The job ids, reaper ids or session ids that held the wanted lease.
- */
-
-/**
- * The facts of the supervision loop that the outcome policy reads and `result.json` keeps.
- *
- * @typedef {object} SupervisionFacts
- * @property {string} jobClass - The job class of the bounds in force.
- * @property {StopFact | null} stop - The stop that the worker started, or null for a run that ended on its own.
- * @property {LeaseWaitFact | null} leaseWait - The lease waits of a job that started no agy process, or null.
- * @property {{spawnedAt: string, turnLimitAt: string, backstopAt: string, classCapAt: string} | null} deadlines - The deadlines of the main agy run, or null before its spawn.
- * @property {{busy: LivenessVerdict['busy'], quietSince: string | null} | null} quiet - The last liveness verdict, or null before the first tick; the quiet time counts awake time, so a host suspension moves it later.
- * @property {number} [suspendedMs] - The clock time that the supervision ticks skipped, as `Suspension.suspendedMs` counts it; 0 without a skipped tick.
- * @property {number} survivors - The count of verified processes that the drain record names as still alive.
- * @property {{promptSent: boolean, milestone: 'spawn' | 'init' | 'user_event' | 'first_step'} | null} [startupStop] - The milestone that the run reached when the startup stop started, or null without a startup stop.
- * @property {import('./state-containment.mjs').LedgerEntry[]} [earlyProcesses] - The ledger entries of origin `early` that lived when a startup stop began; empty otherwise.
+ * @property {import('./backend-print.mjs').SignalRecord[]} signals - The signals of the stop sequence with their times.
  */
 
 const SECOND = 1000;
@@ -237,13 +197,7 @@ const jobClassOf = (kind, profile) => {
   return 'review';
 };
 
-/**
- * Formats a turn limit as agy reads `--print-timeout`: whole minutes as `<n>m`, any other value as whole seconds `<n>s`.
- *
- * @param {number} ms - The turn limit in milliseconds.
- * @returns {string} The flag value.
- */
-export const printTimeoutOf = (ms) => (ms % MINUTE === 0 ? `${ms / MINUTE}m` : `${Math.max(1, Math.ceil(ms / SECOND))}s`);
+const printTimeoutOf =(ms) => (ms % MINUTE === 0 ? `${ms / MINUTE}m` : `${Math.max(1, Math.ceil(ms / SECOND))}s`);
 
 const shorterAt = (value, path, shorter) => {
   const wanted = shorter[path];
@@ -254,29 +208,11 @@ const shortenGroup = (group, prefix, shorter) =>
   Object.fromEntries(Object.entries(group).map(([name, value]) => [name, typeof value === 'number' ? shorterAt(value, `${prefix}${name}`, shorter) : value]));
 
 /**
- * Parses the text of a shorter-bounds setting into field paths and values.
- *
- * The setting holds a JSON object such as `{"quietThresholdMs": 2000}`. Text that does not parse
- * into an object yields no shorter bound.
- *
- * @param {string | undefined} text - The setting text, or undefined when unset.
- * @returns {Record<string, number>} The shorter values by field path.
- */
-export const parseShorterBounds = (text) => {
-  if (!text) return {};
-  try {
-    const value = JSON.parse(text);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  } catch {
-    return {};
-  }
-};
-
-/**
  * Gives the bounds of a job class.
  *
  * The permission profile tells the rescue classes apart, because write and read-only tasks share
- * the task kind. Shorter values can only shorten a bound, so no setting extends a run.
+ * the task kind. Shorter values can only shorten a bound, so no setting extends a run. A shorter
+ * `classCapMs` or `turnLimitMs` shortens the bounds that derive from it.
  *
  * @param {'review' | 'task' | 'gate' | 'seed'} kind - The job kind.
  * @param {string} profile - The permission profile, such as `task-write` or `review-read-only`.
@@ -284,24 +220,14 @@ export const parseShorterBounds = (text) => {
  * @returns {Bounds} The bounds of the class.
  */
 export const bounds = (kind, profile, { platform = 'linux', shorter = {} } = {}) => {
-  const jobClass = jobClassOf(kind, profile);
-  const limits = CLASS_LIMITS[jobClass];
+  const limits = CLASS_LIMITS[jobClassOf(kind, profile)];
   const classCapMs = shorterAt(limits.classCapMs, 'classCapMs', shorter);
   const turnLimitMs = shorterAt(Math.max(SECOND, classCapMs - TURN_MARGIN_MS), 'turnLimitMs', shorter);
-  const gate = jobClass === 'stop-gate';
   const intervals = platform === 'win32' ? CENSUS_INTERVALS.win32 : CENSUS_INTERVALS.posix;
   const at = (path, value) => shorterAt(value, path, shorter);
   return Object.freeze({
-    jobClass,
-    startup: Object.freeze(
-      shortenGroup({ boundMs: 35 * SECOND, localProbeBoundMs: 10 * SECOND, helperGraceMs: 5 * SECOND, startupGraceMs: 5 * SECOND, pipeDrainMs: 2 * SECOND }, 'startup.', shorter),
-    ),
-    launchBoundMs: at('launchBoundMs', 30 * SECOND),
-    ackDeadlineMs: at('ackDeadlineMs', 30 * SECOND),
-    ticket: kind === 'task' ? Object.freeze(shortenGroup({ expiryMs: 10 * MINUTE, retentionMs: 60 * MINUTE, launchGraceMs: 20 * SECOND }, 'ticket.', shorter)) : null,
+    startup: Object.freeze(shortenGroup({ boundMs: 35 * SECOND, helperGraceMs: 5 * SECOND, startupGraceMs: 5 * SECOND, pipeDrainMs: 2 * SECOND }, 'startup.', shorter)),
     quietThresholdMs: at('quietThresholdMs', limits.quietThresholdMs),
-    classCapMs,
-    turnLimitMs,
     printTimeout: printTimeoutOf(turnLimitMs),
     backstopMs: at('backstopMs', turnLimitMs + BACKSTOP_AFTER_TURN_MS),
     resultToExitMs: at('resultToExitMs', 35 * SECOND),
@@ -311,18 +237,7 @@ export const bounds = (kind, profile, { platform = 'linux', shorter = {} } = {})
     terminateGraceMs: at('terminateGraceMs', 5 * SECOND),
     descendantGraceMs: at('descendantGraceMs', 5 * SECOND),
     census: Object.freeze(shortenGroup({ ...intervals, containmentPollMs: 500, survivorRecheckMs: 2 * SECOND }, 'census.', shorter)),
-    heartbeatMs: at('heartbeatMs', 5 * SECOND),
-    heartbeatStaleMs: at('heartbeatStaleMs', 60 * SECOND),
-    identityReadAgeMs: at('identityReadAgeMs', 15 * SECOND),
-    wedgeRereadMs: at('wedgeRereadMs', 15 * SECOND),
     cancelWatchMs: at('cancelWatchMs', 500),
-    cancelAckMs: at('cancelAckMs', 5 * SECOND),
-    cancelCompletionMs: at('cancelCompletionMs', 45 * SECOND),
-    queueBoundMs: gate ? null : at('queueBoundMs', classCapMs),
-    gateSlotWaitMs: gate ? at('gateSlotWaitMs', 2 * SECOND) : null,
-    prepareBoundMs: gate ? at('prepareBoundMs', 30 * SECOND) : null,
-    waiterWatchMs: gate ? at('waiterWatchMs', 5 * SECOND) : null,
-    reaper: Object.freeze(shortenGroup({ passMs: 120 * SECOND, requestPollMs: 2 * SECOND, leaseStaleMs: 150 * SECOND, attempts: 3 }, 'reaper.', shorter)),
   });
 };
 
@@ -398,30 +313,10 @@ const nextSuspension = (facts, now) => {
   };
 };
 
-/**
- * Counts the elapsed time of a bound in ticks, so a host suspension or a clock step between two ticks adds one tick interval only.
- *
- * A runtime timer keeps counting while the host sleeps on macOS and Windows, so a bound that a
- * plain timer measures can pass during a sleep. Counted this way, the bound measures the time in
- * which the process could observe its child.
- *
- * @param {{tickAtMs: number, elapsedMs: number} | null} previous - The count after the previous tick, or null at the start of the bound.
- * @param {number} now - The clock of this tick.
- * @param {number} tickMs - The tick interval.
- * @returns {{tickAtMs: number, elapsedMs: number}} The count after this tick.
- */
-export const awakeTime = (previous, now, tickMs) => {
-  if (previous === null) return { tickAtMs: now, elapsedMs: 0 };
-  const counted = skippedTime(previous.tickAtMs, now, tickMs) === 0 ? Math.max(0, now - previous.tickAtMs) : tickMs;
-  return { tickAtMs: now, elapsedMs: previous.elapsedMs + counted };
-};
-
-const rootStop = ({ roots, cancelRequested, waiterAlive }) => {
-  if (!roots.rootMarker || !roots.jobFolder) return ['root_vanished', 'root'];
-  if (!roots.workspaceRoot) return ['workspace_removed', 'workspace'];
-  if (cancelRequested) return ['cancel', 'cancel'];
-  if (waiterAlive === false) return ['gate_abandoned', 'waiter'];
-  return null;
+const rootStop = ({ roots, cancelRequested }) => {
+  if (!roots.records) return ['root_vanished', 'root'];
+  if (!roots.folder) return ['workspace_removed', 'workspace'];
+  return cancelRequested ? ['cancel', 'cancel'] : null;
 };
 
 const runStop = (facts, now, awake) => {
@@ -439,8 +334,8 @@ const runStop = (facts, now, awake) => {
  * An event within the quiet threshold, an open step of a non-command tool and an open command step
  * with a live tool process each show work. Quiet starts when the last source stopped holding or at
  * the newest event, whichever is later. A quiet period past the class threshold starts the stall
- * stop. A vanished root, a cancel, a gone waiter, a missed startup bound, the backstop and a
- * result without an exit start their own stops, in that order, before the stall stop.
+ * stop. A vanished root, a cancel, a missed startup bound, the backstop and a result without an
+ * exit start their own stops, in that order, before the stall stop.
  *
  * With the suspension record of the previous verdict, the quiet, startup and result-wait rules
  * count awake time: a gap between two ticks that passes the slack, from a host sleep or a clock
@@ -467,41 +362,33 @@ export const livenessVerdict = (facts, now) => {
 };
 
 /**
- * Plans the stop sequences from the methods that the adapter offers on the platform.
+ * Plans the stop sequences of a platform.
  *
  * POSIX sends SIGINT, SIGTERM and SIGKILL to agy's group with the interrupt and terminate graces;
- * Windows kills agy's tree. The startup stop signals agy's own process first, so a credential
- * helper in its group gets the helper grace before the group signals. A reaper stops a recorded run
- * with the same signal methods; a gone worker leaves no protocol session, and the reaper confirms
- * the end of the kill with the survivor recheck.
+ * Windows offers no graceful signal to a process tree, so it only kills agy's tree. The startup stop
+ * signals agy's own process first, so a credential helper in its group gets the helper grace before
+ * the group signals.
  *
- * @param {{protocolCancel: boolean}} capabilities - The capability set of the adapter.
- * @param {'linux' | 'darwin' | 'win32'} platform - The platform of the worker.
- * @param {Bounds} [limits] - The bounds whose graces apply; the review bounds when absent.
- * @returns {StopPlan} The stop sequence, the startup stop, the recorded stop and the containment method.
+ * @param {'linux' | 'darwin' | 'win32'} platform - The platform of the supervisor.
+ * @param {Bounds} limits - The bounds whose graces apply.
+ * @returns {StopPlan} The stop sequence and the startup stop.
  */
-export const stopPlan = (capabilities, platform, limits = bounds('review', 'review-read-only', { platform })) => {
-  const protocol = capabilities.protocolCancel ? [{ method: 'protocol', target: 'session', signal: null, graceMs: limits.startup.startupGraceMs }] : [];
-  const recordedOf = (signals) => signals.map((step) => (step.method === 'kill' ? { ...step, graceMs: limits.census.survivorRecheckMs } : step));
+export const stopPlan = (platform, limits) => {
   if (platform === 'win32') {
-    const tree = [{ method: 'kill', target: 'tree', signal: null, graceMs: 0 }];
-    return { steps: [...protocol, ...tree], startupSteps: [...protocol, ...tree], recordedSteps: recordedOf(tree), containment: 'tree' };
+    const tree = [{ target: 'tree', signal: null, graceMs: 0 }];
+    return { steps: tree, startupSteps: tree };
   }
-  const signals = [
-    { method: 'interrupt', target: 'group', signal: 'SIGINT', graceMs: limits.interruptGraceMs },
-    { method: 'terminate', target: 'group', signal: 'SIGTERM', graceMs: limits.terminateGraceMs },
-    { method: 'kill', target: 'group', signal: 'SIGKILL', graceMs: 0 },
-  ];
   return {
-    steps: [...protocol, ...signals],
-    recordedSteps: recordedOf(signals),
-    startupSteps: [
-      ...protocol,
-      { method: 'interrupt', target: 'leader', signal: 'SIGINT', graceMs: limits.startup.helperGraceMs },
-      { method: 'interrupt', target: 'group', signal: 'SIGINT', graceMs: limits.startup.startupGraceMs },
-      { method: 'kill', target: 'group', signal: 'SIGKILL', graceMs: 0 },
+    steps: [
+      { target: 'group', signal: 'SIGINT', graceMs: limits.interruptGraceMs },
+      { target: 'group', signal: 'SIGTERM', graceMs: limits.terminateGraceMs },
+      { target: 'group', signal: 'SIGKILL', graceMs: 0 },
     ],
-    containment: 'group',
+    startupSteps: [
+      { target: 'leader', signal: 'SIGINT', graceMs: limits.startup.helperGraceMs },
+      { target: 'group', signal: 'SIGINT', graceMs: limits.startup.startupGraceMs },
+      { target: 'group', signal: 'SIGKILL', graceMs: 0 },
+    ],
   };
 };
 
@@ -566,7 +453,7 @@ export const parentageTie = (candidate, census, verified) =>
  * no census ties another process to them, and every other entry is unverified. Each group signal
  * still follows a fresh identity read of its member.
  *
- * @param {import('./state-containment.mjs').LedgerEntry[]} entries - The ledger entries, each process once.
+ * @param {LedgerEntry[]} entries - The ledger entries, each process once.
  * @param {import('./process.mjs').Census} census - The failed census.
  * @param {import('./process.mjs').ProcessIdentity[]} [verified] - The verified agy processes of a reaper; absent for the worker's own ledger.
  * @returns {ContainmentPlan} The targets of the pass.
@@ -592,7 +479,7 @@ const unknownPlan = (entries, census, verified) => {
  * the census ties it to one by parentage, and every other live entry is unverified. A failed census
  * proves no process gone, so every ledger entry stays live or unverified, never gone.
  *
- * @param {import('./state-containment.mjs').LedgerEntry[]} ledger - The recorded descendants of the run.
+ * @param {LedgerEntry[]} ledger - The recorded descendants of the run.
  * @param {import('./process.mjs').Census} census - A census taken after the ledger.
  * @param {import('./process.mjs').ProcessIdentity[]} [verified] - The verified agy processes of a reaper; absent for the worker's own ledger.
  * @returns {ContainmentPlan} The targets of the pass.
@@ -646,7 +533,7 @@ const originOf = (entry, chain, ledgerByPid, run) => {
  * any recorded member of its group was first seen, so a leader that started later leads a newer
  * group.
  *
- * @param {import('./state-containment.mjs').LedgerEntry[]} ledger - The ledger so far.
+ * @param {LedgerEntry[]} ledger - The ledger so far.
  * @param {Map<number, import('./process.mjs').CensusEntry>} byPid - The census by pid.
  * @returns {Set<number>} The group ids that no longer name a recorded group.
  */
@@ -657,7 +544,7 @@ const reusedGroups = (ledger, byPid) => {
     if (!leader || leader.pgid !== pgid || ledger.some((entry) => sameIdentity(entry.identity, leader.identity))) return false;
     const firstSeenMs = ledger
       .filter((entry) => entry.pgid === pgid)
-      .reduce((earliest, entry) => Math.min(earliest, isoToMs(entry.firstSeenAt) ?? Infinity), Infinity);
+      .reduce((earliest, entry) => Math.min(earliest, entry.firstSeenMs), Infinity);
     return leader.startedAtMs - slackOf(leader) > firstSeenMs;
   });
   return new Set(reused);
@@ -675,10 +562,10 @@ const reusedGroups = (ledger, byPid) => {
  * decides, not the census that first sees it, within the precision of the source and the receive
  * delay of step events.
  *
- * @param {import('./state-containment.mjs').LedgerEntry[]} ledger - The ledger so far.
+ * @param {LedgerEntry[]} ledger - The ledger so far.
  * @param {import('./process.mjs').Census} census - A fresh census.
  * @param {LedgerRun} run - The run facts at the census.
- * @returns {import('./state-containment.mjs').LedgerEntry[]} The new ledger entries, parents before children.
+ * @returns {LedgerEntry[]} The new ledger entries, parents before children.
  */
 export const ledgerAdditions = (ledger, census, run) => {
   if (census.error) return [];
@@ -704,14 +591,14 @@ export const ledgerAdditions = (ledger, census, run) => {
       const chain = ancestorsOf(entry, byPid);
       const withNew = new Map([...ledgerByPid, ...entries.map((added) => [added.identity.pid, added])]);
       const { origin, openStep } = originOf(entry, chain, withNew, run);
-      return [...entries, { identity: entry.identity, parentPid: entry.parentPid, pgid: entry.pgid, origin, firstSeenAt: run.at, openStep }];
+      return [...entries, { identity: entry.identity, parentPid: entry.parentPid, pgid: entry.pgid, origin, firstSeenMs: census.takenAtMs, openStep }];
     }, []);
 };
 
 /**
  * Counts the live tool processes of the open command steps, from the ledger and a census.
  *
- * @param {import('./state-containment.mjs').LedgerEntry[]} ledger - The ledger of the run.
+ * @param {LedgerEntry[]} ledger - The ledger of the run.
  * @param {import('./process.mjs').Census} census - A fresh census.
  * @param {OpenStep[]} openSteps - The open steps.
  * @returns {number} The count of ledger members of origin tool whose process lives and whose step is still open.
@@ -722,23 +609,4 @@ export const liveToolCount = (ledger, census, openSteps) => {
   return ledger.filter(
     (entry) => entry.origin === 'tool' && entry.openStep && open.has(entry.openStep.index) && sameIdentity(byPid.get(entry.identity.pid)?.identity, entry.identity),
   ).length;
-};
-
-/**
- * Judges whether a process is the worker of a job, by its command line.
- *
- * The command line must run the companion's `worker` subcommand with the job's state root and id.
- *
- * @param {{identity: import('./process.mjs').ProcessIdentity, commandLine: string | null}} candidate - The process and its command line.
- * @param {{stateRoot: string, jobId: string}} job - The job.
- * @returns {boolean} True when the process is the worker of the job.
- */
-export const workerProvenance = (candidate, job) => {
-  const line = candidate.commandLine;
-  if (typeof line !== 'string') return false;
-  const expected = `agy-companion.mjs worker --state-root ${job.stateRoot} --job ${job.jobId}`;
-  const at = line.indexOf(expected);
-  if (at === -1) return false;
-  const after = line.slice(at + expected.length);
-  return after === '' || /^\s/.test(after);
 };

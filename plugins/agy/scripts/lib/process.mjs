@@ -2,7 +2,7 @@
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
 /** @file Provides the process mechanism under the portability rules, with no knowledge of agy. */
 
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { readFile, readdir, readlink, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -27,36 +27,6 @@ const POSIX = process.platform !== 'win32';
  */
 export const spawnDetached = (command, args, { cwd, env, stdio }) =>
   spawn(command, args, { cwd, env, stdio, detached: true, shell: false, windowsHide: true });
-
-/**
- * Runs a short command to completion without a shell and captures its output.
- *
- * @param {string} command - The absolute path of the executable.
- * @param {string[]} args - The arguments.
- * @param {object} options - The run options.
- * @param {Record<string, string | undefined>} options.env - The environment.
- * @param {number} options.timeoutMs - The bound after which the command is killed.
- * @param {string} [options.cwd] - The working folder.
- * @returns {{status: number | null, signal: string | null, stdout: string, stderr: string, error: string | null}} The run result.
- */
-export const runCapture = (command, args, { env, timeoutMs, cwd }) => {
-  const result = spawnSync(command, args, {
-    cwd,
-    env,
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    shell: false,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  return {
-    status: result.status,
-    signal: result.signal,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
-    error: result.error ? result.error.message : null,
-  };
-};
 
 const probe = (target) => {
   try {
@@ -378,33 +348,6 @@ export const readIdentity = async (pid, { reads = 1, gapMs = 100 } = {}) => {
   if (read.status !== 'unreadable' || reads <= 1) return read;
   await new Promise((resolve) => setTimeout(resolve, gapMs));
   return readIdentity(pid, { reads: reads - 1, gapMs });
-};
-
-const COMMAND_LINE = Object.freeze({
-  linux: async (pid) => {
-    const raw = await readText(`/proc/${pid}/cmdline`);
-    return raw ? raw.replace(/\0+$/, '').split('\0').join(' ') : null;
-  },
-  darwin: async (pid) => {
-    const read = await run(PS, ['-ww', '-o', 'command=', '-p', String(pid)], C_LOCALE);
-    return read.ok ? read.stdout.trim() || null : null;
-  },
-  win32: async (pid) => {
-    const read = await powershell(`(Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=${pid}").CommandLine`);
-    return read.ok ? read.stdout.trim() || null : null;
-  },
-});
-
-/**
- * Reads the command line of a pid for a provenance check.
- *
- * @param {number} pid - The process id.
- * @returns {Promise<string | null>} The command line, or null when it cannot be read.
- */
-export const commandLine = async (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  const read = COMMAND_LINE[process.platform];
-  return read ? read(pid) : null;
 };
 
 const ownGroup = (() => {

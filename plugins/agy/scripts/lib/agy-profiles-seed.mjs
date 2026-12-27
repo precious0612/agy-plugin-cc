@@ -76,7 +76,7 @@ export const seedProfile = Object.freeze({
   /**
    * Returns the pinned flags of a seed run; the seed pins none, `--mode` included.
    *
-   * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+   * @param {import('./backend-print.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The flags: none.
    */
   argv: (runSpec) => [],

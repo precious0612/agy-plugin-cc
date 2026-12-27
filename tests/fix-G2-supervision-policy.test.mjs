@@ -1,36 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the pure supervision policy against the supervision review findings: the recorded stop sequence, identity verdicts, reused process groups, the tool origin, host suspensions and clock steps. */
+/** @file Checks the pure supervision policy against the supervision review findings: identity verdicts, reused process groups, the tool origin, host suspensions and clock steps. */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { awakeTime, bounds, identityVerdict, ledgerAdditions, livenessVerdict, stopPlan } from '../plugins/agy/scripts/lib/supervision.mjs';
+import { bounds, identityVerdict, ledgerAdditions, livenessVerdict } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { forAll } from './generators.mjs';
 
 const MIN = 60_000;
 const limits = bounds('review', 'review-read-only');
 const TICK = limits.cancelWatchMs;
 const id = (pid, startedAt = `t${pid}`, command = 'node') => ({ pid, startedAt, command });
-
-test('L3-process-supervision#2: a reaper stops a recorded run only with the methods that print mode offers on the platform', () => {
-  const windows = stopPlan({ protocolCancel: false }, 'win32', limits).recordedSteps;
-  assert.deepEqual(
-    windows.map((step) => [step.method, step.target, step.graceMs]),
-    [['kill', 'tree', limits.census.survivorRecheckMs]],
-    'Windows offers the tree kill only, so the sequence never ends at a method that sends nothing',
-  );
-  for (const platform of ['darwin', 'linux']) {
-    const posix = stopPlan({ protocolCancel: true }, platform, limits).recordedSteps;
-    assert.deepEqual(
-      posix.map((step) => [step.method, step.target, step.signal, step.graceMs]),
-      [
-        ['interrupt', 'group', 'SIGINT', limits.interruptGraceMs],
-        ['terminate', 'group', 'SIGTERM', limits.terminateGraceMs],
-        ['kill', 'group', 'SIGKILL', limits.census.survivorRecheckMs],
-      ],
-      `${platform}: a gone worker leaves no protocol session, so the recorded sequence starts at the interrupt`,
-    );
-  }
-});
 
 test('L3-process-supervision#6: a failed identity read gives an unknown verdict, never a gone process', () => {
   const recorded = id(10);
@@ -40,16 +19,15 @@ test('L3-process-supervision#6: a failed identity read gives an unknown verdict,
   assert.equal(identityVerdict({ status: 'live', identity: id(10, 'a later start') }, recorded), 'gone', 'a reused pid names another process');
 });
 
-const FIRST_SEEN = '2026-12-09T10:00:00.000Z';
-const FIRST_SEEN_MS = Date.parse(FIRST_SEEN);
+const FIRST_SEEN_MS = Date.parse('2026-12-09T10:00:00.000Z');
 const AGY = id(1000, 'agy start', 'agy');
 const SH = id(5000, 'sh start', 'sh');
-const recorded = (identity, parentPid, pgid, origin) => ({ identity, parentPid, pgid, origin, firstSeenAt: FIRST_SEEN, openStep: null });
+const recorded = (identity, parentPid, pgid, origin) => ({ identity, parentPid, pgid, origin, firstSeenMs: FIRST_SEEN_MS, openStep: null });
 const censusOf = (entries) => ({ platform: 'darwin', source: 'ps', takenAtMs: FIRST_SEEN_MS + 60 * MIN, entries, error: null });
 const live = (identity, parentPid, pgid, startedAtMs) => ({ identity, parentPid, pgid, startedAtMs, startPrecisionMs: 1000 });
 const LEDGER = [recorded(AGY, 1, 1000, 'agy'), recorded(SH, 1000, 5000, 'tool')];
 const COMMAND = { index: 2, toolName: 'run_command', commandTool: true, openedAtMs: FIRST_SEEN_MS - 500 };
-const RUN = { agy: AGY, firstToolStepAtMs: FIRST_SEEN_MS - 1000, openSteps: [COMMAND], at: '2026-12-09T11:00:00.000Z' };
+const RUN = { agy: AGY, firstToolStepAtMs: FIRST_SEEN_MS - 1000, openSteps: [COMMAND] };
 const AGY_LIVE = live(AGY, 1, 1000, FIRST_SEEN_MS - 5000);
 const additionsOf = (entries) => ledgerAdditions(LEDGER, censusOf([AGY_LIVE, ...entries]), RUN).map((entry) => [entry.identity.pid, entry.origin]);
 
@@ -89,8 +67,7 @@ const running = (overrides = {}) => ({
   openSteps: [],
   liveToolProcesses: 0,
   quietSinceMs: 0,
-  roots: { rootMarker: true, jobFolder: true, workspaceRoot: true },
-  waiterAlive: null,
+  roots: { records: true, folder: true },
   cancelRequested: false,
   ...overrides,
 });
@@ -176,13 +153,4 @@ test('GAP3#1: across generated tick sequences with sleeps and late ticks, a stal
       assert.equal(verdict.suspension.suspendedMs, ticks[at].suspended);
     });
   });
-});
-
-test('GAP3#1: the awake time of a bound skips a host sleep and a clock step between two ticks', () => {
-  const ticks = [1000, 1500, 1500 + SLEEP + TICK, 1500 + SLEEP + 2 * TICK, 1500 + SLEEP + 2 * TICK - 30 * MIN];
-  const states = ticks.reduce((done, now) => [...done, awakeTime(done.at(-1) ?? null, now, TICK)], []);
-  assert.deepEqual(
-    states.map((state) => state.elapsedMs),
-    [0, TICK, 2 * TICK, 3 * TICK, 4 * TICK],
-  );
 });

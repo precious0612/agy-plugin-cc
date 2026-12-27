@@ -9,8 +9,8 @@ import { PLUGIN_ROOT } from './helpers.mjs';
 
 const SCRIPTS = join(PLUGIN_ROOT, 'scripts');
 const NETWORK_MODULES = ['http', 'https', 'http2', 'tls', 'dgram'];
-// WHY: the execution context probes a loopback listen to detect the sandbox, and the confinement check listens on loopback for a connection that must not arrive.
-const NET_USERS = ['lib/confine-check.mjs', 'lib/context.mjs'];
+// WHY: the confinement check listens on loopback for a connection that must not arrive.
+const NET_USERS = ['lib/confine-check.mjs'];
 
 const walk = (dir) =>
   readdirSync(dir).flatMap((name) => {
@@ -37,7 +37,7 @@ test('no plugin script calls fetch or opens a WebSocket', () => {
   for (const { name, code } of scripts) assert.doesNotMatch(code, /\bfetch\s*\(|\bWebSocket\b|\bXMLHttpRequest\b/, name);
 });
 
-test('only the two loopback listeners load node:net, and they take nothing from it that can connect', () => {
+test('only the loopback listener loads node:net, and it takes nothing from it that can connect', () => {
   const users = scripts.filter(({ code }) => loads(code, 'net'));
   assert.deepEqual(users.map(({ name }) => name).sort(), NET_USERS);
   for (const { name, code } of users) {

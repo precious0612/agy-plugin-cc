@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { census, commandLine, identity, killTreeIfSame, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
-import { alive, waitFor } from './runtime-fixture.mjs';
+import { census, identity, killTreeIfSame, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
+import { alive, waitFor } from './helpers.mjs';
 
 const POSIX = process.platform !== 'win32';
 const SOURCE = { linux: 'proc', darwin: 'ps', win32: 'cim' };
@@ -47,7 +47,6 @@ test('IT3 check Process identity: the census of this platform finds a live child
   const second = await identity(child.pid);
   assert.equal(second.startedAt, first.startedAt);
   assert.ok(Math.abs(listed.startedAtMs - Date.now()) < 60_000 + listed.startPrecisionMs);
-  assert.match(await commandLine(child.pid), /B-identity-child/);
   assert.equal(await identity(2 ** 22 + 12_345), null);
 });
 

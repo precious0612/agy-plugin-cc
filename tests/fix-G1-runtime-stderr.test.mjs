@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks that agy stderr reaches no record and no rendering unmasked: stderr.log, events.ndjson, result.json, probe.json and the review output. */
+/** @file Checks that what agy writes on stderr is masked line by line as it arrives, and as a whole before its stored tail is cut. */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
+import { toFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { stderrMasker } from '../plugins/agy/scripts/lib/backend-print.mjs';
-import { confirmProfile } from '../plugins/agy/scripts/lib/backend-print-probe.mjs';
 import { redact } from '../plugins/agy/scripts/lib/redact.mjs';
-import { settleLeaks } from './B-hermetic.test.mjs';
-import { FIXTURES, makeTempDir } from './helpers.mjs';
-import { jobDirs, makeRuntime, runCompanion } from './runtime-fixture.mjs';
-
-const SESSION = '11111111-1111-4111-8111-111111111111';
+import { forAll, randomString } from './generators.mjs';
 
 // WHY: each secret is synthetic and has the documented shape of its kind; none is a live credential.
 const TOKEN = `ghp_${'F'.repeat(36)}`;
@@ -43,50 +37,40 @@ test('the stderr masker masks each line with the table and keeps a private key b
   assert.deepEqual(masked.map((line) => redact(line, '/Users/fixture-user').text), masked, 'a masked line masks to itself');
 });
 
-test('a review whose agy writes secrets on stderr keeps them out of every record and every output', { skip: process.platform === 'win32' }, async (t) => {
-  const runtime = makeRuntime(t, { fixture: '1.5.20/R-agy-error' });
-  const scenario = JSON.parse(readFileSync(join(FIXTURES, '1.5.20', 'R-agy-error.json'), 'utf8'));
-  const scenarioPath = join(runtime.base, 'stderr-secrets.json');
-  writeFileSync(scenarioPath, JSON.stringify({ ...scenario, stderr: `${STDERR_LINES.join('\n')}\n` }));
-  runtime.env.FAKE_AGY_SCENARIO = scenarioPath;
-  const waited = runCompanion(runtime, ['review', '--state-root', runtime.stateRoot, '--session', SESSION, '--args', '--wait']);
-  assert.equal(waited.status, 0, waited.stderr);
-  const [dir] = jobDirs(runtime.stateRoot);
-  const result = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
-  assert.deepEqual([result.outcome.state, result.outcome.failureClass], ['partial', 'agent_error'], 'the AGY_ERROR line still decides the class');
-  assert.match(result.facts.agyError, /^AGY_ERROR/);
-  assert.deepEqual(result.facts.agyErrorPayload, { status: 'INTERNAL', code: '500', retryable: false }, 'the masked AGY_ERROR line still parses');
-  assert.equal(result.facts.softDenyNotices.length, 1);
-  const shown = runCompanion(runtime, ['result', '--state-root', runtime.stateRoot, '--session', SESSION, '--args', result.jobId]);
-  const stderrLog = readFileSync(join(dir, 'stderr.log'), 'utf8');
-  assert.match(stderrLog, /\[REDACTED:service_token\]/);
-  for (const [name, text] of [
-    ['review --wait', waited.stdout],
-    ['result', shown.stdout],
-    ['stderr.log', stderrLog],
-    ['events.ndjson', readFileSync(join(dir, 'events.ndjson'), 'utf8')],
-    ['result.json', JSON.stringify(result)],
-  ]) {
-    assert.deepEqual(leaks(text), [], name);
-  }
-  assert.deepEqual(await settleLeaks(runtime), []);
+// WHY: a synthetic credential stands in for a real one, so a failing assertion prints no real secret.
+const VALUE = 'Zq8x7Lm2Pp9wQe4RtY6u';
+const STORED_TAIL = 8192;
+
+// WHY: the last 8,192 characters of this text start at VALUE, which a cut before the mask would separate from its scheme; five long web tokens after it shrink under the mask.
+const edgeText = () => {
+  const jwt = `eyJhbGciOiJSUzI1NiJ9.eyJ${'a'.repeat(900)}.${'s'.repeat(300)}`;
+  const after = Array.from({ length: 5 }, () => `E1213 rejected id token ${jwt}`).join('\n');
+  const need = STORED_TAIL - VALUE.length - 1 - (after.length + 1);
+  const lines = [...Array.from({ length: 60 }, (_, index) => `I1213 startup ${index} ${'x'.repeat(200)}`), `E1213 request header Authorization: Bearer ${VALUE}`, `${'f'.repeat(need)}\n${after}`];
+  return lines.join('\n');
+};
+
+const tailOf = (stderr) => toFacts({ events: [], exit: { code: 3, signal: null }, decodeFailures: 0, stderrTail: stderr, agyVersion: '1.5.20', drain: null }).stderrTail;
+
+test('GAP2#2: the stored stderr tail is masked before its cut and starts at a line start', () => {
+  const stderr = edgeText();
+  assert.ok(stderr.slice(-STORED_TAIL).startsWith(VALUE), 'the fixture puts the cut at the credential');
+  const tail = tailOf(stderr);
+  assert.ok(tail.length <= STORED_TAIL);
+  assert.ok(!tail.includes(VALUE), 'no part of the credential survives the cut');
+  assert.ok(!redact(tail, null).text.includes(VALUE), 'a later mask finds nothing left to mask');
+  assert.match(tail, /\[REDACTED:web_token\]/);
+  const maskedLines = new Set(redact(stderr, null).text.split('\n'));
+  assert.ok(maskedLines.has(tail.split('\n')[0]), 'the tail starts with a whole line');
 });
 
-test('the permissions probe stores a masked stderr tail in probe.json', async (t) => {
-  const base = makeTempDir(t);
-  const dir = join(base, 'job');
-  mkdirSync(dir);
-  const fake = join(base, 'probe-agy.mjs');
-  writeFileSync(fake, `if (process.argv.includes('--version')) { process.stdout.write('1.5.25\\n'); process.exit(0); }\nprocess.stderr.write(${JSON.stringify(`${STDERR_LINES.join('\n')}\n`)});\nprocess.exit(2);\n`);
-  const saved = { ...process.env };
-  Object.assign(process.env, { AGYCC_AGY_PATH: fake, HOME: base });
-  try {
-    await assert.rejects(confirmProfile({ jobId: 'review-x-00000000', permissionProfile: 'review-read-only', settingsPath: join(dir, 'profile.json'), userLists: { deny: [] } }), (error) => error.failureClass === 'usage_error');
-  } finally {
-    for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
-    Object.assign(process.env, saved);
-  }
-  const probe = JSON.parse(readFileSync(join(dir, 'probe.json'), 'utf8'));
-  assert.match(probe.facts.stderrTail, /\[REDACTED:email_address\]/);
-  assert.deepEqual(leaks(JSON.stringify(probe)), []);
+test('GAP2#2: at every cut alignment the stored tail holds no fragment of a token that a later mask cannot see', () => {
+  forAll(120, 2_202, (random) => {
+    const token = () => randomString(random, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-', 175).padEnd(175, 'Q');
+    const lines = Array.from({ length: 80 }, (_, index) => `I1213 call ${index} Authorization: Bearer ya29.${token()}`);
+    const padding = ' '.repeat(Math.floor(random() * 264));
+    const tail = tailOf(`${lines.join('\n')}\n${padding}\n`);
+    const leaked = redact(tail, null).text.match(/[A-Za-z0-9_-]{30,}/g) ?? [];
+    assert.deepEqual(leaked, [], `padding ${padding.length}`);
+  });
 });

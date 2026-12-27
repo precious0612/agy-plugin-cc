@@ -455,9 +455,8 @@ Each entry states the limitation, its impact, how it shows and when it gets reas
 
 ## Development
 
-- `npm test` runs the suite in two steps: the parallel suite, then the latency budgets and the stress tests one at a time.
+- `npm test` runs the suite in two steps: the parallel suite, then the serial files one at a time. It needs Node.js 22.14 or newer.
 - `claude plugin validate --strict plugins/agy` checks the plugin, and `claude plugin validate --strict .` checks the marketplace.
-- Run the suite from a checkout outside temporary and cache folders. The command-mode tests need a workspace where read-only commands can run.
 - The tests never start a real agy. `tests/agy-guard.mjs` points `AGYCC_AGY_PATH` at the fake agy in `tests/fake-agy/` for every test process.
 - CI runs the suite on Linux with Node.js 22 and 24, and in an Alpine Linux (musl) container with Node.js 22. macOS runs the same suite locally.
 - Some supervision tests measure real process timing, so they can fail on a heavily loaded host. Run such a test file alone to check it.

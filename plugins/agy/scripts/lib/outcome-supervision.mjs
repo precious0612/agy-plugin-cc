@@ -17,7 +17,7 @@ export const SLOTS = Object.freeze(['1a', '1b', '5a', '6', '7:supervision']);
  * @typedef {object} SupervisionSlotFacts
  * @property {boolean} agyStarted - Whether `runFacts` is not null; slots 1a and 1b answer only without an agy run.
  * @property {boolean} cancelRequested - `jobFacts.cancelRequested`, which the worker sets from `cancel.json`; slot 6 answers on it, and slots 1a and 1b answer only without it.
- * @property {import('./supervision.mjs').LeaseWaitFact | null} leaseWait - `supervisionFacts.leaseWait`; slot 1a reads the gate-slot bound and slot 1b the queue bound.
+ * @property {{bound: 'queue' | 'gate_slot', exceeded: boolean} | null} leaseWait - `supervisionFacts.leaseWait`; slot 1a reads the gate-slot bound and slot 1b the queue bound.
  * @property {import('./supervision.mjs').StopFact | null} stop - `supervisionFacts.stop`; slot 7 answers on the triggers stalled, timeout and workspace_removed before the result line.
  * @property {number} fanoutSteps - The fan-out steps that reached DONE or stayed open, from the tool census of the run facts (`runFacts.census`, the entries of the fan-out class); slot 5a answers on a positive count.
  * @property {boolean} validReviewResult - Whether a valid ReviewResult exists, `jobFacts.validReviewResult` of the review facts (`import('./outcome-review.mjs').ReviewJobFacts`); slot 5a answers only with one.

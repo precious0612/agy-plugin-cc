@@ -3,7 +3,6 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderTask } from '../plugins/agy/scripts/lib/render-task.mjs';
 import { NO_WRITES, buildTaskResult, changedPaths, overlapPaths, writtenPaths } from '../plugins/agy/scripts/lib/task-result.mjs';
 import { forAll, randomString } from './generators.mjs';
 
@@ -104,10 +103,6 @@ test('Write boundary: ambiguous targetless evidence gets its own line and later 
     { action: 'write_file', displayName: null, tool: 'write_file', target: null, allowRule: 'write_file(/work/outside/**)' },
     { action: 'command', displayName: null, tool: 'run_command', target: null, allowRule: null },
   ]);
-  const rendered = renderTask({ jobId: 'task-mabc-123456', outcome: { state: 'failed', failureClass: 'soft_denied' }, result }, 'a1b2c3d4e5f60718');
-  assert.deepEqual(rendered.split('\n').filter((line) => line.startsWith('- write_file:')), [
-    '- write_file: /work/outside/escape.txt', '- write_file: src/new.js', '- write_file: no target (allow rule: write_file(/work/outside/**))',
-  ]);
   assert.equal(buildTaskResult(facts({ denials: [{ source: 'notice', kind: 'approval_unavailable', text: 'x' }] }), []).denials.length, 1);
 });
 
@@ -192,7 +187,7 @@ test('generated custom denial lists keep each tool’s name and target across sh
 });
 
 test('the task result keeps the response, the conversation, the version, the subagents, the digests, the drift and the ledger', () => {
-  const ledger = [{ identity: { pid: 7, startTime: 's', command: 'zsh' }, parentPid: 1, pgid: 7, origin: 'tool', firstSeenAt: 't', openStep: null }];
+  const ledger = [{ identity: { pid: 7, startTime: 's', command: 'zsh' }, parentPid: 1, pgid: 7, origin: 'tool', firstSeenMs: 0, openStep: null }];
   const writes = { records: [{ path: 'a.txt', digest: 'd', stepIndex: 2, at: 't' }], final: { 'a.txt': 'd' } };
   const changes = { before: null, after: null };
   const result = buildTaskResult(

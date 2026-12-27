@@ -17,7 +17,7 @@ export const ACTIVE = true;
  * @property {import('./agy-signatures.mjs').StartupFacts | undefined} startup - `jobFacts.startup`: the startup signatures of stderr and the agy log.
  * @property {import('./agy-signatures.mjs').BillingFacts | undefined} billing - `jobFacts.billing`: the billing signatures of AGY_ERROR and stderr.
  * @property {{promptSent: boolean, milestone: 'spawn' | 'init' | 'user_event' | 'first_step'} | undefined} startupStop - `supervisionFacts.startupStop`: the stop at the startup bound, when one ran.
- * @property {import('./readiness.mjs').Placement | undefined} placement - The placement that `request.json` records.
+ * @property {string | undefined} placement - The placement that the request records.
  * @property {import('./agy-events.mjs').RunFacts | null} runFacts - The exit, the status, AGY_ERROR and the stderr tail of the run.
  */
 

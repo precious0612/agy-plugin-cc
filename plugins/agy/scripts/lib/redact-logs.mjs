@@ -1,36 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Writes the bounded, masked copies of the raw agy logs of a job and removes the raw logs. */
+/** @file Replaces the raw log of a run by a bounded, masked copy. */
 
 import { closeSync, constants, fstatSync, openSync, readSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { openKeyBlock, redact } from './redact.mjs';
-import { createExclusive, exists } from './state.mjs';
+import { createExclusive } from './state.mjs';
 
-/** Whether the worker and the reaper write the masked log copies; the owning package sets it once the copies are implemented. */
-export const ACTIVE = true;
-
-/**
- * The options of one masking pass over a job folder.
- *
- * @typedef {object} LogCopyOptions
- * @property {'' | 'reap-'} prefix - The name prefix of the copies: none for the worker, `reap-` for the reaper of a dead worker.
- * @property {string | null} homePrefix - The home-folder prefix that the mask shows as `~`.
- */
-
-/**
- * What one masking pass wrote and removed.
- *
- * @typedef {object} LogCopies
- * @property {string[]} written - The masked copies that the pass created, prefixed with `reap-` for a dead worker.
- * @property {string[]} removed - The raw logs that the pass removed.
- */
-
-/** Each raw agy log of a job folder and the name of its masked copy. */
-const LOGS = Object.freeze([
-  ['agy.log', 'agy-log.txt'],
-  ['probe.log', 'probe-log.txt'],
-  ['probe-denied.log', 'probe-denied-log.txt'],
-]);
+const RAW = 'agy.log';
+const MASKED = 'agy-log.txt';
 // WHY: the head holds the startup and settings lines and the tail holds the end of the run; diagnosis needs both and no more.
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = 64 * 1024;
@@ -169,55 +146,23 @@ const maskedCopyOf = (path, homePrefix) => {
   }
 };
 
-// WHY: the startup, settings and hook lines that the log facts read sit at the start of a run log.
-const RUN_LOG_READ_BYTES = 256 * 1024;
-
 /**
- * Reads the start of the run log of a job folder: the masked copy once it exists, else the raw log.
+ * Replaces the raw log in the folder of a run, `agy.log`, by its masked copy, `agy-log.txt`.
  *
- * The log facts and the startup facts read this text after the drain, on either side of the masking pass.
+ * The copy keeps a bounded head and tail of the log, masked with the redaction table, because a raw
+ * log can hold the account address. The head and the tail hold whole lines only, and a key block that
+ * is open where the tail starts stays masked, so no cut leaves part of a masked value readable. The
+ * raw log leaves only once the copy exists.
  *
- * @param {string} dir - The job folder.
- * @returns {string | null} At most the first 256 KiB of the log, or null when the job folder holds neither log.
- * @throws {Error} When a present log cannot be read.
+ * @param {string} folder - The folder of the run.
+ * @param {string | null} homePrefix - The home folder that the mask shows as `~`.
+ * @returns {string | null} The text of the copy, or null without a log.
+ * @throws {Error} When the log cannot be read or the copy cannot be written.
  */
-export const readRunLog = (dir) => {
-  const path = ['agy-log.txt', 'agy.log'].map((name) => join(dir, name)).find((candidate) => exists(candidate));
-  if (!path) return null;
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    return readAt(fd, 0, Math.min(RUN_LOG_READ_BYTES, fstatSync(fd).size)).toString('utf8');
-  } finally {
-    closeSync(fd);
-  }
+export const maskLog = (folder, homePrefix) => {
+  const text = maskedCopyOf(join(folder, RAW), homePrefix);
+  if (text === null) return null;
+  createExclusive(join(folder, MASKED), text);
+  unlinkSync(join(folder, RAW));
+  return text;
 };
-
-/**
- * Writes the masked copies of the raw agy logs of one job folder and then removes the raw logs.
- *
- * Each copy keeps a bounded head and tail of its raw log, masked with the redaction table,
- * because a raw agy log can hold the account address. The head and the tail hold whole lines
- * only, and a key block that is open where the tail starts stays masked, so no cut leaves part
- * of a masked value readable. The worker writes the masked copies after the drain.
- * The reaper of a dead worker prefixes each copy with `reap-`. Every copy comes from an
- * exclusive create, so a second pass keeps the first copy.
- * A raw log leaves only once its masked copy exists. A missing raw log yields no copy.
- *
- * @param {string} dir - The job folder.
- * @param {LogCopyOptions} options - The name prefix of the copies and the home-folder prefix to mask.
- * @returns {LogCopies} The copies written and the raw logs removed.
- * @throws {Error} When a present raw log or a copy cannot be read or written.
- */
-export const maskLogCopies = (dir, { prefix, homePrefix }) =>
-  LOGS.reduce(
-    (done, [raw, copy]) => {
-      const text = maskedCopyOf(join(dir, raw), homePrefix);
-      if (text === null) return done;
-      const name = `${prefix}${copy}`;
-      const created = createExclusive(join(dir, name), text);
-      if (!created && !exists(join(dir, name))) return done;
-      unlinkSync(join(dir, raw));
-      return { written: created ? [...done.written, name] : done.written, removed: [...done.removed, raw] };
-    },
-    { written: [], removed: [] },
-  );

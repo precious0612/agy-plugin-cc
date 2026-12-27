@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { redact } from '../plugins/agy/scripts/lib/redact.mjs';
-import { renderTransferPreview } from '../plugins/agy/scripts/lib/render-transfer.mjs';
 import { finish, initialState, readLine } from '../plugins/agy/scripts/lib/transcript.mjs';
 import { forAll, randomString } from './generators.mjs';
 
@@ -127,28 +126,6 @@ test('generated records with a type of any JSON form never stop the read and lea
     const readRecords = lines.filter((line) => ['user', 'assistant'].includes(JSON.parse(line).type)).length;
     assert.equal(droppedRecords, lines.length - readRecords);
   });
-});
-
-test('the preview counts record and block types that name Object.prototype members', () => {
-  const counts = {
-    keptTurns: 1,
-    totalTurns: 1,
-    droppedByBudget: 0,
-    handoffBytes: 1,
-    payloadBytes: 1,
-    truncatedTurns: 0,
-    redactions: {},
-    recordTypes: Object.fromEntries([['constructor', 1], ['toString', 2]]),
-    blockTypes: Object.fromEntries([['__proto__', 1], ['valueOf', 3]]),
-    flagged: { isMeta: 0, isSidechain: 0 },
-    unreadableLines: 0,
-    lag: false,
-    endMarkerFound: true,
-    gapReport: [],
-  };
-  const record = { transferId: 'a'.repeat(32), expiresAt: '2026-12-13T10:30:00.000Z', destination: { workspaceRoot: '/repo' }, counts, loadDisclosure: null };
-  const rendered = renderTransferPreview({ record, handoffPath: '/p', disclosure: 'd\n' }, 'n');
-  assert.match(rendered, /^Left out: records 1 constructor, 2 toString; blocks 1 __proto__, 3 valueOf; flagged records none; 0 unreadable lines$/m);
 });
 
 test('a malformed last line counts as unreadable when the source ends with a line break, and as write lag otherwise', () => {

@@ -24,7 +24,7 @@ import { toolClass } from './agy-tools.mjs';
  * @property {(userLists: UserLists, options?: object) => object} overlay - Builds the settings overlay.
  * @property {(version: string, options?: object) => object} expectations - Names the expected probe and init facts per agy version.
  * @property {() => object} requestTable - Returns the print-mode request table.
- * @property {(runSpec: import('./backend.mjs').RunSpec) => string[]} argv - Returns the agy flags that the profile pins.
+ * @property {(runSpec: import('./backend-print.mjs').RunSpec) => string[]} argv - Returns the agy flags that the profile pins.
  */
 
 /** The part of each permission profile. Each part module has one owner. */
@@ -53,7 +53,7 @@ const partOf = (name) => {
  *
  * @param {string} name - The profile name.
  * @param {UserLists} userLists - The user's lists of the same settings read.
- * @param {Partial<import('./backend.mjs').RunSpec>} [runSpec] - The RunSpec, for the selected read-only command mode.
+ * @param {Partial<import('./backend-print.mjs').RunSpec>} [runSpec] - The RunSpec, for the selected read-only command mode.
  * @returns {object} The overlay.
  * @throws {Error} When the profile does not exist.
  */
@@ -83,7 +83,7 @@ export const requestTable = (name) => partOf(name).requestTable();
  * Returns the agy flags that a profile pins for a run.
  *
  * @param {string} name - The profile name.
- * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+ * @param {import('./backend-print.mjs').RunSpec} runSpec - The RunSpec.
  * @returns {string[]} The pinned flags; never `--mode auto` and never `--dangerously-skip-permissions`.
  * @throws {Error} When the profile does not exist.
  */

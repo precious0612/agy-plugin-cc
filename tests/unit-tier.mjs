@@ -11,7 +11,7 @@ import * as helpers from './helpers.mjs';
 const TESTS = dirname(fileURLToPath(import.meta.url));
 const HELPERS = join(TESTS, 'helpers.mjs');
 // WHY: helpers.mjs also starts programs, so a unit test may use only these names of it; a name that is added later counts as a starter until it is listed here.
-const HARMLESS_HELPERS = new Set(['REPO_ROOT', 'PLUGIN_ROOT', 'FIXTURES', 'makeTempDir', 'parseNdjson']);
+const HARMLESS_HELPERS = new Set(['REPO_ROOT', 'PLUGIN_ROOT', 'FIXTURES', 'makeTempDir', 'parseNdjson', 'waitFor', 'alive']);
 const STARTER_HELPERS = Object.keys(helpers).filter((name) => !HARMLESS_HELPERS.has(name));
 const STARTER_MODULES = /^(?:node:)?(?:child_process|cluster|dgram|http|http2|https|net|tls|worker_threads)$/;
 // WHY: the search needs no parser, because a specifier that only a comment or a string names can keep a file out of the tier but never let one in. The lookahead consumes no quote, so such a match cannot hide the import after it.

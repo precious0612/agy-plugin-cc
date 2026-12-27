@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { FAKE_AGY, FIXTURES, fakeAgyEnv, makeTempDir, parseNdjson, runNode, startNode } from './helpers.mjs';
+import { FAKE_AGY, FIXTURES, fakeAgyEnv, makeTempDir, parseNdjson, runNode, startNode, waitFor } from './helpers.mjs';
 
 const USER_EVENT = `${JSON.stringify({ event: 'user', message: { content: 'Review the change.' } })}\n`;
 // WHY: fixtures come from design-phase runs; none may carry a local path, an account name, an e-mail or a token form.
@@ -15,14 +15,6 @@ const LEAK = /\/private\/|\/Users\/|\/home\/|@[A-Za-z0-9-]+\.[A-Za-z]{2,}|ya29\.
 const linesOf = (record, name) => {
   const path = join(record, `${name}.ndjson`);
   return existsSync(path) ? parseNdjson(readFileSync(path, 'utf8')) : [];
-};
-
-const until = async (condition) => {
-  const deadline = Date.now() + 10_000;
-  while (!condition()) {
-    assert.ok(Date.now() < deadline, 'the condition holds within 10 seconds');
-    await new Promise((done) => setTimeout(done, 10));
-  }
 };
 
 /**
@@ -188,7 +180,7 @@ test('a prompt that is sent before the first line is recorded, also when the run
     const exited = new Promise((done) => child.once('exit', () => done()));
     child.stdin.end(USER_EVENT);
     if (extra.FAKE_AGY_DELAY_MS) await new Promise((done) => child.stdout.once('data', () => done()));
-    else await until(() => linesOf(record, 'bodies').length === 2);
+    else assert.ok(await waitFor(() => linesOf(record, 'bodies').length === 2));
     child.kill('SIGINT');
     await exited;
     assert.deepEqual(linesOf(record, 'bodies').map(({ state }) => state), ['started', 'complete'], JSON.stringify(extra));
@@ -207,7 +199,7 @@ test('a launch that is refused before the prompt leaves one start and no prompt'
 test('a run that is killed in the middle of its prompt still shows that text reached it', { skip: process.platform === 'win32' }, async (t) => {
   const { child, record, exited } = await startWaiting(t);
   child.stdin.write('{"event":"user"');
-  await until(() => linesOf(record, 'bodies').length > 0);
+  assert.ok(await waitFor(() => linesOf(record, 'bodies').length > 0));
   child.kill('SIGKILL');
   await exited;
   assert.deepEqual(linesOf(record, 'bodies'), [{ pid: child.pid, state: 'started' }]);

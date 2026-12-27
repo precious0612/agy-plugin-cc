@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Finds out at the start of the component for which installation it works, from its start arguments and its host alone. It reads, and creates nothing. */
 
+import { readFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { confinementHere } from './confine.mjs';
 import { hostInstance, pathProblem } from './instance.mjs';
@@ -10,7 +11,6 @@ import { channelsOf } from './notice-channels.mjs';
 import { VIEW_LIMITS } from './project-view.mjs';
 import { refuse } from './refusal.mjs';
 import { LIMITS } from './space-rule.mjs';
-import { readRecord } from './state.mjs';
 
 // WHY: what needs an approval is allowed here, because the user of the host gives it there. The web addresses come from the user's own list, which this version does not read.
 const HOST_LIMITS = Object.freeze({ read: Object.freeze(['./']), write: Object.freeze(['./']), domains: Object.freeze([]), commands: true, webSearch: true, connectors: true, subagents: true, extensions: true });
@@ -18,8 +18,12 @@ const HOST_LIMITS = Object.freeze({ read: Object.freeze(['./']), write: Object.f
 const NO_HOST = Object.freeze({ client: null, surface: 'unknown' });
 
 const versionOf = (pluginRoot) => {
-  const version = readRecord(join(pluginRoot, '.claude-plugin', 'plugin.json'))?.version;
-  return typeof version === 'string' ? version : 'unknown';
+  try {
+    const { version } = JSON.parse(readFileSync(join(pluginRoot, '.claude-plugin', 'plugin.json'), 'utf8'));
+    return typeof version === 'string' ? version : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 };
 
 const startedByClaude = ({ env, pluginRoot, user }) => ({
@@ -58,6 +62,7 @@ const startedAs = (args, circumstances) => {
 export const situationAt = ({ args, env, pluginRoot, user, system }) => {
   const started = startedAs(args, { env, pluginRoot, user });
   return Object.freeze({
+    args,
     version: versionOf(pluginRoot),
     ...started,
     channels: Object.keys(channelsOf(started.host)),

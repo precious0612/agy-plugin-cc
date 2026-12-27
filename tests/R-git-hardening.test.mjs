@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, createWriteStream, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { collectFacts, driftRecord, gitVersion, inlineDiffs, protectionsFor, streamPatch } from '../plugins/agy/scripts/lib/git.mjs';
+import { collectFacts, gitVersion, inlineDiffs, protectionsFor, streamPatch } from '../plugins/agy/scripts/lib/git.mjs';
 import { DEFAULT_LIMITS } from '../plugins/agy/scripts/lib/review-target.mjs';
 import { makeTempDir } from './helpers.mjs';
 
@@ -66,7 +66,6 @@ test('IT2 check Git hardening: no textconv, external diff, attribute filter or f
   const sink = createWriteStream(join(repo.base, 'a.patch'));
   await streamPatch(repo.root, { from: null, to: null, source: 'unstaged' }, 'a.txt', sink, 4096, { env });
   await new Promise((done) => sink.end(done));
-  await driftRecord(repo.root, { env });
   assert.deepEqual(readdirSync(repo.markers), [], 'no repository-selected program ran');
   assert.deepEqual(readFileSync(join(repo.root, '.git', 'index')), indexBefore, 'the index is byte-identical');
   assert.match(readFileSync(join(repo.base, 'a.patch'), 'utf8'), /^-one$/m, 'the patch shows the raw content, not a converted text');

@@ -2,6 +2,7 @@
 /** @file Builds messages of the Model Context Protocol and a connection inside this process, for the tests of the server. */
 
 import { PassThrough } from 'node:stream';
+import { setImmediate as turn } from 'node:timers/promises';
 import { serve } from '../plugins/agy/scripts/lib/mcp-connection.mjs';
 
 /** What each request of the version without a handshake carries. */
@@ -28,6 +29,20 @@ export const asking = (id, method, params = {}) => ({ jsonrpc: '2.0', id, method
  * @returns {object} The message.
  */
 export const opening = (id, protocolVersion = '2025-11-25') => ({ jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion, capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+
+/**
+ * Waits for something that happens inside this process, and fails when it never comes.
+ *
+ * @param {() => boolean} holds - Tells whether it has happened.
+ * @returns {Promise<void>} When it has.
+ */
+export const until = async (holds) => {
+  for (let turns = 0; turns < 20_000; turns += 1) {
+    if (holds()) return;
+    await turn();
+  }
+  throw new Error('What the test waits for never came.');
+};
 
 /**
  * Connects a client to a server inside this process.

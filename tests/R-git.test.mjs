@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the git facts against temporary repositories: target parity, inline limits, literal pathspecs, streamed patches and drift records. */
+/** @file Checks the git facts against temporary repositories: target parity, inline limits, literal pathspecs and streamed patches. */
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createWriteStream, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collectFacts, driftRecord, parseStatus, streamPatch } from '../plugins/agy/scripts/lib/git.mjs';
-import { prepare } from '../plugins/agy/scripts/lib/review-context.mjs';
+import { collectFacts, parseStatus, streamPatch } from '../plugins/agy/scripts/lib/git.mjs';
 import { dataBlock } from '../plugins/agy/scripts/lib/review-input.mjs';
 import { DEFAULT_LIMITS, estimate, inputMode, resolveReviewTarget } from '../plugins/agy/scripts/lib/review-target.mjs';
 import { makeTempDir } from './helpers.mjs';
@@ -172,7 +171,7 @@ test('IT2 check Git hardening: names with *, ?, [ and a leading :( each get a pa
   }
 });
 
-test('IT2 check Branch input: a branch review reads the pinned commits, and a dirty tree shows in the drift record', async (t) => {
+test('IT2 check Branch input: a branch review reads the pinned commits, not the dirty tree', async (t) => {
   const repo = makeRepo(t);
   repo.write('a.txt', 'one\n');
   const base = repo.commit('base');
@@ -183,9 +182,6 @@ test('IT2 check Branch input: a branch review reads the pinned commits, and a di
   const pinned = await collectFacts(repo.root, { kind: 'branch', scope: 'branch', base: 'main', head, mergeBase: base }, DEFAULT_LIMITS, { env: repo.env });
   assert.deepEqual(pinned.changes.map((change) => [change.path, change.added, change.removed]), [['a.txt', 1, 1]]);
   assert.match(pinned.branchInfo.log, /change/);
-  const record = await driftRecord(repo.root, { env: repo.env });
-  assert.deepEqual(record.status, [{ code: ' M', path: 'a.txt' }]);
-  assert.equal(record.head, head);
   await assert.rejects(collectFacts(repo.root, { kind: 'branch', head: 'f'.repeat(40), mergeBase: base }, DEFAULT_LIMITS, { env: repo.env }), (error) => error.reason === 'pinned_commit_missing');
 });
 
@@ -220,8 +216,6 @@ test('a work-tree rename of an intent-to-add file keeps the next untracked file 
   assert.deepEqual(tree.status.find((entry) => entry.path === 'docs/README.md'), { code: ' R', path: 'docs/README.md', origPath: 'README.md' }, JSON.stringify(tree.status));
   assert.deepEqual(tree.untracked.map((entry) => entry.path), ['src/new-feature.js']);
   assert.ok(inputMode(tree, DEFAULT_LIMITS).inlineUntracked.some((entry) => entry.path === 'src/new-feature.js'), 'the untracked file goes inline');
-  const record = await driftRecord(repo.root, { env: repo.env });
-  assert.ok(record.status.some((entry) => entry.code === '??' && entry.path === 'src/new-feature.js'), JSON.stringify(record.status));
 });
 
 test('the inline limit and the estimate count a staged rename once, as a rename-aware listing does', async (t) => {
@@ -236,10 +230,6 @@ test('the inline limit and the estimate count a staged rename once, as a rename-
   const sized = estimate(tree, null);
   assert.deepEqual(sized.files, { changed: 2, staged: 1, unstaged: 1, untracked: 0 });
   assert.deepEqual([sized.inputMode, sized.recommendation], ['inline', 'wait']);
-  const dir = join(repo.base, 'job');
-  mkdirSync(dir);
-  const manifest = await prepare({ id: 'review-x', dir, request: {}, stateRoot: repo.base }, tree, inputMode(tree, DEFAULT_LIMITS), 'nonce');
-  assert.deepEqual([manifest.counts.changed, manifest.counts.staged, manifest.counts.unstaged], [2, 1, 1], 'the manifest counts files as the estimate does');
 });
 
 test('the inline limit counts a committed rename once in a branch target', async (t) => {
@@ -273,31 +263,6 @@ test('a branch target keeps its base ref, the --base value or the detected defau
   const pinned = await collectFacts(repo.root, { kind: 'branch', scope: 'auto', base: null, baseRef: 'main', head, mergeBase: base }, DEFAULT_LIMITS, { env: repo.env });
   assert.equal(pinned.baseRef, 'main');
   assert.match(dataBlock(pinned, 'inline', 'n0nce').text, /^Base ref: main$/m);
-});
-
-test('a changed path whose name is no UTF-8 becomes a stub in context-file mode, so the review names its loss', async (t) => {
-  const repo = makeRepo(t);
-  repo.write('a.js', 'a\n');
-  repo.write('b.js', 'b\n');
-  repo.commit('base');
-  repo.git('checkout', '-q', '-b', 'feature');
-  repo.write('a.js', 'a changed\n');
-  repo.write('b.js', 'b changed\n');
-  repo.git('add', '-A');
-  const blob = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo.root, env: repo.env, input: 'const password = "hunter2";\n', encoding: 'utf8' }).stdout.trim();
-  // WHY: the file system may refuse a Latin-1 name, so the entry goes into the index by its raw bytes `caf\xe9.js`.
-  const entry = Buffer.concat([Buffer.from(`100644 ${blob}\t`), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x2e, 0x6a, 0x73]), Buffer.from('\n')]);
-  assert.equal(spawnSync('git', ['update-index', '--index-info'], { cwd: repo.root, env: repo.env, input: entry }).status, 0);
-  repo.git('commit', '-q', '-m', 'add a file with a Latin-1 name');
-  const branch = await facts(repo, { scope: 'branch' });
-  const plan = inputMode(branch, DEFAULT_LIMITS);
-  assert.equal(plan.mode, 'context');
-  const dir = join(repo.base, 'job');
-  mkdirSync(dir);
-  const manifest = await prepare({ id: 'review-x', dir, request: {}, stateRoot: repo.base }, branch, plan, 'nonce');
-  const lossy = 'caf�.js';
-  assert.deepEqual(manifest.stubs.map((stub) => [stub.path, stub.bytes, stub.added, stub.removed]), [[lossy, 0, null, null]]);
-  assert.deepEqual(manifest.patches.map((patch) => patch.path).sort(), ['a.js', 'b.js']);
 });
 
 test('input planning stays linear in the count of untracked entries: 100,000 entries plan within a generous bound', () => {

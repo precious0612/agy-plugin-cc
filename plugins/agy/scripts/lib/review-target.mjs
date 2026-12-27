@@ -9,13 +9,12 @@
  * `label` is plugin text and is the only field that a prompt shows outside the data block.
  *
  * @typedef {object} ReviewTarget
- * @property {'working-tree' | 'branch' | 'gate-window'} kind - What the review reads: the working tree, the commits of the branch, or the gate window.
- * @property {'auto' | 'working-tree' | 'branch' | null} scope - The scope that the request named, or null for a gate window.
+ * @property {'working-tree' | 'branch'} kind - What the review reads: the working tree or the commits of the branch.
+ * @property {'auto' | 'working-tree' | 'branch' | null} scope - The scope that the request named.
  * @property {string | null} base - The base ref as the user gave it, or null without `--base`.
  * @property {string | null} baseRef - The base ref that a branch target compares against: the `--base` value or the detected default branch; null for the other kinds.
  * @property {string | null} head - The pinned HEAD commit id, or null on an unborn branch.
- * @property {string | null} mergeBase - The pinned merge-base commit id of a branch target, or the base commit of a gate window; null for a working tree.
- * @property {string[] | null} paths - The window paths of a gate window, or null for the other kinds.
+ * @property {string | null} mergeBase - The pinned merge-base commit id of a branch target; null for a working tree.
  * @property {string} label - The plugin text that names the target in the prompt and the rendering.
  * @property {boolean} empty - Whether the target holds no change to review.
  */
@@ -67,7 +66,6 @@ export const SCOPES = Object.freeze(['auto', 'working-tree', 'branch']);
 const LABELS = Object.freeze({
   'working-tree': 'working tree diff',
   branch: 'branch diff against the base ref',
-  'gate-window': 'the changes of the last turn',
 });
 
 const usageError = (message) => ({ ok: false, error: { type: 'usage_error', message } });
@@ -92,32 +90,22 @@ export const needsBranch = (status, flags) => {
 /**
  * Builds the ReviewTarget record of one target kind.
  *
- * Kind `gate-window` maps the gate window of a Stop to a target whose base is the window's base
- * commit and whose paths are the window paths.
- *
  * @param {ReviewTarget['kind']} kind - The target kind.
- * @param {import('./gate-window.mjs').GateWindow | {scope: ReviewTarget['scope'], base: string | null, baseRef?: string | null, head: string | null, mergeBase: string | null, empty: boolean}} input - The gate window for kind `gate-window`, otherwise the resolved scope, base, base ref and pinned commits.
+ * @param {{scope: ReviewTarget['scope'], base: string | null, baseRef?: string | null, head: string | null, mergeBase: string | null, empty: boolean}} input - The resolved scope, base, base ref and pinned commits.
  * @returns {ReviewTarget} The target.
  */
-export const target = (kind, input) => {
-  if (kind === 'gate-window') {
-    const paths = (input.paths ?? []).map((entry) => (typeof entry === 'string' ? entry : entry.path));
-    return { kind, scope: null, base: null, baseRef: null, head: input.head ?? null, mergeBase: input.baseCommit ?? null, paths, label: LABELS[kind], empty: paths.length === 0 };
-  }
-  return {
-    kind,
-    scope: input.scope ?? null,
-    base: input.base ?? null,
-    baseRef: kind === 'branch' ? input.baseRef ?? input.base ?? null : null,
-    head: input.head ?? null,
-    mergeBase: kind === 'branch' ? input.mergeBase ?? null : null,
-    paths: null,
-    label: LABELS[kind],
-    empty: Boolean(input.empty),
-  };
-};
+const target = (kind, input) => ({
+  kind,
+  scope: input.scope ?? null,
+  base: input.base ?? null,
+  baseRef: kind === 'branch' ? input.baseRef ?? input.base ?? null : null,
+  head: input.head ?? null,
+  mergeBase: kind === 'branch' ? input.mergeBase ?? null : null,
+  label: LABELS[kind],
+  empty: Boolean(input.empty),
+});
 
-const fromBranch = (change) => change.source === 'branch' || change.source === 'window';
+const fromBranch = (change) => change.source === 'branch';
 const fromTree = (change) => change.source === 'staged' || change.source === 'unstaged';
 const branchChanges = (facts) => facts.changes.filter(fromBranch);
 const treeChanges = (facts) => facts.changes.filter(fromTree);
@@ -135,7 +123,7 @@ const isEmpty = (facts, kind) =>
  *
  * @param {import('./git.mjs').GitFacts} facts - The git facts that the launcher collected.
  * @param {{scope?: string, base?: string}} flags - The validated `--scope` and `--base` values of the request.
- * @returns {{ok: true, target: ReviewTarget} | {ok: false, error: import('./handlers/cli-contract.mjs').CommandError}} The resolved target, or the usage error.
+ * @returns {{ok: true, target: ReviewTarget} | {ok: false, error: {type: 'usage_error', message: string}}} The resolved target, or the usage error.
  */
 export const resolveReviewTarget = (facts, flags) => {
   const scope = flags.scope ?? 'auto';

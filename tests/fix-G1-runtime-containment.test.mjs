@@ -7,7 +7,7 @@ import { containmentPlan } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { forAll } from './generators.mjs';
 
 const id = (pid, startedAt = `t${pid}`, command = 'node') => ({ pid, startedAt, command });
-const ledgerEntry = (pid, origin, pgid = pid) => ({ identity: id(pid), parentPid: 1, pgid, origin, firstSeenAt: '2026-12-09T00:00:00.000Z', openStep: null });
+const ledgerEntry = (pid, origin, pgid = pid) => ({ identity: id(pid), parentPid: 1, pgid, origin, firstSeenMs: 0, openStep: null });
 const failedCensus = (platform = 'darwin') => ({ platform, source: 'ps', takenAtMs: 100_000, entries: [], error: 'ps failed: EAGAIN' });
 
 test('a failed census keeps every ledger entry live for the worker, with one group signal per recorded group', () => {

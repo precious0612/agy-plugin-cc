@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the startup and billing catalogue S1 to S22, the startup rule slots, the version window and the agy environment policy. */
+/** @file Checks the startup and billing catalogue S1 to S22 and the startup rule slots. */
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { agyEnv, agyProbeEnv } from '../plugins/agy/scripts/lib/agy-env.mjs';
 import { billingFacts, startupFacts } from '../plugins/agy/scripts/lib/agy-signatures.mjs';
-import { MINIMUM_VERSION, feature, notices as versionNotices, window } from '../plugins/agy/scripts/lib/agy-versions.mjs';
 import { classifyJob } from '../plugins/agy/scripts/lib/outcome.mjs';
 import * as startup from '../plugins/agy/scripts/lib/outcome-startup.mjs';
 import { PLUGIN_ROOT } from './helpers.mjs';
@@ -254,52 +252,3 @@ test('IT5 Startup classes: S1 to S19 and S22 yield their rows; one state per fac
   });
 });
 
-test('IT5 Version window: 1.5.24 runs on the recorded entries, 1.5.25 entries, no version notice, 1.5.26 newest entries', () => {
-  assert.equal(MINIMUM_VERSION, '1.5.25');
-  assert.deepEqual(window('1.5.24'), { version: '1.5.24', minimum: '1.5.25', state: 'below_minimum', entry: '1.5.20', exact: false });
-  assert.deepEqual(window('1.5.10'), { version: '1.5.10', minimum: '1.5.25', state: 'below_minimum', entry: '1.5.20', exact: false });
-  assert.deepEqual(window('1.5.25'), { version: '1.5.25', minimum: '1.5.25', state: 'recorded', entry: '1.5.25', exact: true });
-  assert.deepEqual(window('1.5.26'), { version: '1.5.26', minimum: '1.5.25', state: 'newer_than_recorded', entry: '1.5.25', exact: false });
-  assert.equal(window('unknown').state, 'unknown');
-  const facts = startupFacts('1.5.25', []);
-  assert.deepEqual([facts.entry, facts.exact], ['1.5.20', false], 'the signature table uses the 1.5.20 entry for 1.5.25');
-  const run = outcomeOf(job({ run: runFacts(EXITED), stderr: 'authentication required' }));
-  assert.equal(run.notices.some((notice) => notice.id === 'signature_entry_older'), false);
-  assert.deepEqual(versionNotices('1.5.26', { channel: 'homebrew', otherVersions: ['1.5.25', '1.5.26'], updaterLockAgeMs: 1000 }).map((notice) => notice.id), [
-    'agy_newer_than_recorded',
-    'agy_other_version',
-    'agy_homebrew_channel',
-    'agy_updater_lock',
-  ]);
-  assert.deepEqual([feature('1.5.25', 'usage'), feature('1.5.20', 'usage'), feature('1.5.25', 'nothing')], [true, false, false]);
-});
-
-test('IT5 Update hold: every probe holds updates; job runs hold only while the hold is on', () => {
-  const parent = { PATH: '/bin', AGY_CLI_DISABLE_AUTO_UPDATE: 'false' };
-  const on = { values: { 'update-hold': { value: true, source: 'setup' } }, invalid: [] };
-  const off = { values: { 'update-hold': { value: false, source: 'code' } }, invalid: [] };
-  assert.equal(agyProbeEnv(parent).AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
-  assert.equal(agyEnv(parent, 'darwin', 'cleanup', off).AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
-  assert.equal(agyEnv(parent, 'darwin', 'review', on).AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
-  assert.equal(agyEnv(parent, 'darwin', 'review', off).AGY_CLI_DISABLE_AUTO_UPDATE, 'false', 'the user value passes while the hold is off');
-});
-
-test('IT5 Environment: the fake records the full environment plus AGYCC_DELEGATED and sandbox PATH', () => {
-  const parent = { PATH: '/opt/homebrew/bin:/usr/bin', SECRET: 'kept', SSH_TTY: '/dev/ttys001' };
-  assert.deepEqual(agyEnv(parent), { ...parent, AGYCC_DELEGATED: '1' });
-  assert.equal(agyEnv(parent, 'darwin', 'task-write', null, { sandbox: true }).PATH, '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/bin');
-  assert.equal(agyEnv({ Path: 'C:\\bin' }, 'win32', 'task-write', null, { sandbox: true }).Path, 'C:\\bin');
-  assert.equal(agyEnv(parent, 'linux', 'task-write').PATH, parent.PATH);
-  assert.equal(agyEnv(parent, 'linux', 'review').SECRET, 'kept');
-});
-
-test('a sandbox flag puts system folders first for every job class on a defined non-Windows platform', () => {
-  const parent = { PATH: '/tools/bin' };
-  for (const job of ['review', 'gate', 'task-read-only', 'task-write']) {
-    for (const platform of ['linux', 'darwin', 'win32', undefined]) {
-      const expected = platform && platform !== 'win32' ? '/usr/bin:/bin:/usr/sbin:/sbin:/tools/bin' : parent.PATH;
-      assert.equal(agyEnv(parent, platform, job, null, { sandbox: true }).PATH, expected);
-      assert.equal(agyEnv(parent, platform, job, null, { sandbox: false }).PATH, parent.PATH);
-    }
-  }
-});

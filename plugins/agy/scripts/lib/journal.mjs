@@ -63,6 +63,15 @@ export const taskKeysIn = (state) => namesIn(join(state.folder, 'tasks')).filter
  */
 
 /**
+ * What a program remembers of a journal: how many records it has seen, and the head of the chain after the last of them.
+ *
+ * @typedef {Readonly<{count: number, head: string}>} Memory
+ */
+
+/** @type {Memory} */
+const NOTHING_KNOWN = Object.freeze({ count: 0, head: EMPTY_HEAD });
+
+/**
  * The journal of one task, with the memory of this program about it.
  *
  * @typedef {object} Journal
@@ -71,6 +80,7 @@ export const taskKeysIn = (state) => namesIn(join(state.folder, 'tasks')).filter
  * @property {(decide: Decide) => object} append - Adds the record that `decide` gives after a look. When another program was faster, `decide` is asked again. A refusal with `recorded: true` means that the record counts, but that the disk has not confirmed it.
  * @property {(decide: Decide) => object} preview - Answers like `append`, and writes nothing.
  * @property {() => {ok: true} | import('./refusal.mjs').Refusal} confirm - Makes the records that are there durable, whoever wrote them.
+ * @property {() => Memory} memory - What this program remembers now, to hand it over to another one.
  */
 
 /**
@@ -80,16 +90,16 @@ export const taskKeysIn = (state) => namesIn(join(state.folder, 'tasks')).filter
  *
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {string} key - The key of the task.
- * @param {{limits?: import('./space-rule.mjs').Limits}} [options] - The limits of the installation.
+ * @param {{limits?: import('./space-rule.mjs').Limits, memory?: Memory}} [options] - The limits of the installation, and what another program of the component remembers and handed over.
  * @returns {Readonly<Journal>} The journal.
  */
-export const openJournal = (state, key, { limits = LIMITS } = {}) => {
+export const openJournal = (state, key, { limits = LIMITS, memory = NOTHING_KNOWN } = {}) => {
   const tasks = join(state.folder, 'tasks');
   const own = join(tasks, key);
   const folder = join(own, 'journal');
   const written = new Set();
   // INVARIANT: a head that was seen once must stay a part of the chain as long as this program runs.
-  let known = { count: 0, head: EMPTY_HEAD };
+  let known = memory;
 
   const added = (seen, record) => {
     const step = follow(seen.view, record);
@@ -205,5 +215,5 @@ export const openJournal = (state, key, { limits = LIMITS } = {}) => {
     return { ok: true };
   });
 
-  return Object.freeze({ key, look, append, preview, confirm });
+  return Object.freeze({ key, look, append, preview, confirm, memory: () => Object.freeze({ ...known }) });
 };

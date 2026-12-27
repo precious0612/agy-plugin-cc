@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks that no cut of a masked log copy leaves part of a masked value readable, at the head cut and at the tail start, and the open key block scan. */
+/** @file Checks that the masked copy of a log replaces the raw one, that no cut of it leaves part of a masked value readable, at the head cut and at the tail start, and the open key block scan. */
 
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openKeyBlock, redact } from '../plugins/agy/scripts/lib/redact.mjs';
-import { maskLogCopies } from '../plugins/agy/scripts/lib/redact-logs.mjs';
+import { maskLog } from '../plugins/agy/scripts/lib/redact-logs.mjs';
 import { forAll, randomString } from './generators.mjs';
 import { makeTempDir } from './helpers.mjs';
 
@@ -24,9 +24,24 @@ const END_OF_RUN = 'I1213 end of run\n';
 const copyOf = (t, raw) => {
   const dir = makeTempDir(t);
   writeFileSync(join(dir, 'agy.log'), raw);
-  maskLogCopies(dir, { prefix: '', homePrefix: null });
-  return readFileSync(join(dir, 'agy-log.txt'), 'utf8');
+  const text = maskLog(dir, null);
+  assert.equal(readFileSync(join(dir, 'agy-log.txt'), 'utf8'), text);
+  assert.deepEqual(readdirSync(dir), ['agy-log.txt'], 'the raw log is gone');
+  return text;
 };
+
+test('only the masked copy stays, for its owner alone; without a log, or with a link in its place, there is no copy', (t) => {
+  const dir = makeTempDir(t);
+  assert.equal(maskLog(dir, null), null);
+  const outside = join(makeTempDir(t), 'secret.txt');
+  writeFileSync(outside, 'outside content');
+  symlinkSync(outside, join(dir, 'agy.log'));
+  assert.deepEqual([maskLog(dir, null), readdirSync(dir)], [null, ['agy.log']]);
+  const run = makeTempDir(t);
+  writeFileSync(join(run, 'agy.log'), `settings: /Users/fixture-user/.gemini\naccount ${ADDRESS} signed in\n`);
+  assert.equal(maskLog(run, '/Users/fixture-user'), 'settings: ~/.gemini\naccount [REDACTED:email_address] signed in\n');
+  if (process.platform !== 'win32') assert.equal(statSync(join(run, 'agy-log.txt')).mode & 0o777, 0o600);
+});
 
 const filler = (bytes) => {
   const line = `I1213 ${'f'.repeat(73)}\n`;

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.
-/** @file Runs hardened read-only git against the reviewed repository and returns its facts, patches and drift records. */
+/** @file Runs hardened read-only git against the reviewed repository and returns its facts and patches. */
 
 import { spawn, spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
-import { driftFingerprint } from './fingerprint.mjs';
 import { needsBranch } from './review-target.mjs';
 
 /**
@@ -37,19 +36,6 @@ import { needsBranch } from './review-target.mjs';
  * @property {'working-tree' | 'branch'} [kind] - The target kind that the facts describe.
  * @property {string | null} [baseRef] - The base ref of a branch target: the `--base` value or the default branch.
  * @property {boolean} [fileListComplete] - Whether the file listing finished within its time bound.
- */
-
-/**
- * The drift record of the live repository, before the git facts or after the drain.
- *
- * The first record is saved as `fingerprint.json` for attribution while a job runs. Result writers
- * store drift summaries or notes to leave room for the job's answer.
- *
- * @typedef {object} DriftRecord
- * @property {string | null} head - The HEAD commit id, or null on an unborn branch.
- * @property {{code: string, path: string}[]} status - The read-only status listing.
- * @property {import('./fingerprint.mjs').Fingerprint} fingerprint - The drift fingerprint of every tracked, untracked and ignored entry.
- * @property {string} takenAt - The time of the record.
  */
 
 /** The labels of the git protections that depend on the installed version, with the first version that offers each. */
@@ -489,20 +475,4 @@ export const streamPatch = async (root, range, path, sink, cap, options = {}) =>
   const end = await closed;
   if (bytes <= ceiling && end.code !== 0) throw new GitError('git_failed', 'A read-only git call failed (git_failed).', String(end.signal ?? end.code));
   return { bytes, truncated: bytes > cap, added: counts?.added ?? null, removed: counts?.removed ?? null };
-};
-
-/**
- * Takes one drift record of the live repository: HEAD, the read-only status and the drift fingerprint.
- *
- * @param {string} root - The real path of the repository root.
- * @param {{budget?: number, exclude?: string[], env?: Record<string, string | undefined>}} [options] - The entry budget, the real paths that the listing leaves out, such as a state root inside the repository, and the environment.
- * @returns {Promise<DriftRecord>} The drift record.
- * @throws {GitError} When the status call fails.
- */
-export const driftRecord = async (root, options = {}) => {
-  const { context } = openRepository(root, options.env ?? process.env);
-  const head = optional(context, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
-  const status = parseStatus(checked(context, ['status', '--porcelain', '-z', '--untracked-files=all'], 'git_failed')).map(({ code, path }) => ({ code, path }));
-  const fingerprint = await driftFingerprint(root, options.budget ?? 100_000, { exclude: options.exclude ?? [] });
-  return { head, status, fingerprint, takenAt: new Date().toISOString() };
 };

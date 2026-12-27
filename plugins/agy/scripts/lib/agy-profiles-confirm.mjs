@@ -61,7 +61,7 @@ const probeExpectations = (part) => {
  * Resolves the expectations of a confirmation: a resolved record passes through, and an init-check record names its profile.
  *
  * @param {object} expectations - The resolved expectations, or the init-check record `{profile, cwd, schema, conversationId, commandMode}` of a kind.
- * @param {Partial<import('./backend.mjs').RunSpec>} runSpec - The RunSpec, for its profile and the version of its spawn.
+ * @param {Partial<import('./backend-print.mjs').RunSpec>} runSpec - The RunSpec, for its profile and the version of its spawn.
  * @returns {{init: object, probe: object | null, check: object}} The expectations with the init-check record under `check`.
  */
 const resolve = (expectations, runSpec) => {
@@ -145,7 +145,7 @@ const identityProblems = (probeFacts, runSpec) => [
  *
  * @param {object} expectations - The expectations of the profile, or the init-check record that names the profile.
  * @param {object} probeFacts - The parsed facts of the permissions probe.
- * @param {Partial<import('./backend.mjs').RunSpec>} runSpec - The RunSpec, for its profile.
+ * @param {Partial<import('./backend-print.mjs').RunSpec>} runSpec - The RunSpec, for its profile.
  * @returns {Confirmation} The verdict of the probe alone.
  * @throws {Error} When the profile does not exist or has no permissions probe.
  */
@@ -169,7 +169,7 @@ export const confirmProbe = (expectations, probeFacts, runSpec) => {
  * @param {object} expectations - The expectations of the profile for the agy version, or the init-check record `{profile, cwd, schema, conversationId, commandMode}` of the kind.
  * @param {object | null} probeFacts - The parsed facts of the permissions probe, or null for a run without a probe.
  * @param {object | null} initFacts - The init event of the run, or null when none arrived.
- * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec, for its cwd, conversation and profile.
+ * @param {import('./backend-print.mjs').RunSpec} runSpec - The RunSpec, for its cwd, conversation and profile.
  * @returns {Confirmation} The verdict.
  * @throws {Error} When the profile does not exist.
  */

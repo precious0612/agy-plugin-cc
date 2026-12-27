@@ -39,7 +39,7 @@ export const NOTICE_IDS = Object.freeze([
  * @typedef {object} ConflictSlotFacts
  * @property {object} jobFacts - The kind and preflight facts of the job.
  * @property {boolean} jobFacts.cancelRequested - Whether `cancel.json` exists; rule 1c applies only without it.
- * @property {import('./preflight.mjs').PreflightResult | null} [jobFacts.preflight] - The preflight result: slots 1c read `refused` and the K1, K2 and K3 facts of `conflicts`, and every slot reads `record` for the part.
+ * @property {{refused: boolean, conflicts: import('./agy-conflicts.mjs').ConflictFact[], record: object} | null} [jobFacts.preflight] - The preflight result: slots 1c read `refused` and the K1, K2 and K3 facts of `conflicts`, and every slot reads `record` for the part.
  * @property {import('./agy-conflicts.mjs').ConflictFact[]} [jobFacts.runConflicts] - The K4 to K10 facts that `attribute` derived from the run.
  * @property {import('./agy-conflicts.mjs').DenialSource[]} [jobFacts.denialSources] - The source of each denial of the run.
  * @property {string | null} [jobFacts.predecessorDigest] - The inheritance digest of the job that a follow-up continues; null for a fresh job.

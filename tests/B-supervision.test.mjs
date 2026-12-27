@@ -1,85 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the pure supervision policy: bounds, liveness, stop plans, containment plans, ledger origins, provenance and parentage. */
+/** @file Checks the pure supervision policy: bounds, liveness, stop plans, containment plans, ledger origins and parentage. */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  bounds,
-  containmentPlan,
-  ledgerAdditions,
-  livenessVerdict,
-  liveToolCount,
-  parentageTie,
-  parseShorterBounds,
-  printTimeoutOf,
-  sameIdentity,
-  stopPlan,
-  workerProvenance,
-} from '../plugins/agy/scripts/lib/supervision.mjs';
+import { bounds, containmentPlan, ledgerAdditions, livenessVerdict, liveToolCount, parentageTie, sameIdentity, stopPlan } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { forAll } from './generators.mjs';
 
 const MIN = 60_000;
 const id = (pid, startedAt = `t${pid}`, command = 'node') => ({ pid, startedAt, command });
 const entry = (pid, parentPid, pgid, startedAtMs = 0, precision = 1000) => ({ identity: id(pid), parentPid, pgid, startedAtMs, startPrecisionMs: precision });
 const censusOf = (entries, platform = 'darwin', takenAtMs = 100_000) => ({ platform, source: 'ps', takenAtMs, entries, error: null });
-const ledgerEntry = (pid, origin, pgid = pid, openStep = null) => ({ identity: id(pid), parentPid: 1, pgid, origin, firstSeenAt: '2026-12-09T00:00:00.000Z', openStep });
+const ledgerEntry = (pid, origin, pgid = pid, openStep = null) => ({ identity: id(pid), parentPid: 1, pgid, origin, firstSeenMs: 0, openStep });
 
-test('bounds give each job class its quiet threshold, class cap, turn limit and backstop', () => {
-  const cases = [
-    [['review', 'review-read-only'], 'review', 8, 30],
-    [['task', 'task-read-only'], 'task-read-only', 8, 30],
-    [['task', 'task-write'], 'task-write', 12, 60],
-    [['gate', 'review-read-only'], 'stop-gate', 8, 9],
-    [['seed', 'transfer-seed'], 'transfer-seed', 8, 6],
-  ];
-  for (const [[kind, profile], jobClass, quiet, cap] of cases) {
-    const limits = bounds(kind, profile);
-    assert.equal(limits.jobClass, jobClass);
-    assert.equal(limits.quietThresholdMs, quiet * MIN, jobClass);
-    assert.equal(limits.classCapMs, cap * MIN, jobClass);
-    assert.equal(limits.turnLimitMs, (cap - 3) * MIN, jobClass);
-    assert.equal(limits.printTimeout, `${cap - 3}m`, jobClass);
-    assert.equal(limits.backstopMs, limits.turnLimitMs + 2 * MIN, jobClass);
-    assert.ok(limits.backstopMs < limits.classCapMs, `${jobClass}: the backstop leaves time for the stop sequence`);
+test('each class of run gets its quiet threshold, and a backstop that leaves the stop sequence time before its cap', () => {
+  const classes = [['review', 'review-read-only', 8, 30], ['task', 'task-read-only', 8, 30], ['task', 'task-write', 12, 60], ['gate', 'review-read-only', 8, 9], ['seed', 'transfer-seed', 8, 6]];
+  for (const [kind, profile, quiet, cap] of classes) {
+    const { quietThresholdMs, printTimeout, backstopMs } = bounds(kind, profile);
+    assert.deepEqual([quietThresholdMs, printTimeout, backstopMs], [quiet * MIN, `${cap - 3}m`, (cap - 1) * MIN], kind);
   }
 });
 
-test('bounds give the startup, gate, queue, ticket, reaper and census entries', () => {
-  const review = bounds('review', 'review-read-only');
-  assert.deepEqual(review.startup, { boundMs: 35_000, localProbeBoundMs: 10_000, helperGraceMs: 5000, startupGraceMs: 5000, pipeDrainMs: 2000 });
-  assert.deepEqual([review.queueBoundMs, review.gateSlotWaitMs, review.prepareBoundMs, review.waiterWatchMs, review.ticket], [30 * MIN, null, null, null, null]);
-  const gate = bounds('gate', 'review-read-only');
-  assert.deepEqual([gate.queueBoundMs, gate.gateSlotWaitMs, gate.prepareBoundMs, gate.waiterWatchMs], [null, 2000, 30_000, 5000]);
-  assert.deepEqual(bounds('task', 'task-write').ticket, { expiryMs: 10 * MIN, retentionMs: 60 * MIN, launchGraceMs: 20_000 });
-  assert.deepEqual(review.reaper, { passMs: 120_000, requestPollMs: 2000, leaseStaleMs: 150_000, attempts: 3 });
-  assert.deepEqual([review.census.commandWorkMs, review.census.otherMs], [2000, 15_000]);
-  const windows = bounds('review', 'review-read-only', { platform: 'win32' });
-  assert.deepEqual([windows.census.commandWorkMs, windows.census.otherMs], [10_000, 30_000]);
-  assert.deepEqual([review.interruptGraceMs, review.terminateGraceMs, review.descendantGraceMs, review.containmentWaitMs, review.resultToExitMs, review.pipeDrainMs], [10_000, 5000, 5000, 10_000, 35_000, 5000]);
-  assert.deepEqual([review.heartbeatMs, review.heartbeatStaleMs, review.wedgeRereadMs, review.cancelWatchMs, review.cancelAckMs, review.cancelCompletionMs], [5000, 60_000, 15_000, 500, 5000, 45_000]);
-});
-
-test('shorter bounds only ever shorten a bound', () => {
+test('a shorter bound only ever shortens, and what derives from the time of a run follows it', () => {
   forAll(300, 31, (random) => {
     const value = Math.floor(random() * 4 * 3_600_000) - 1000;
-    const shorter = parseShorterBounds(JSON.stringify({ quietThresholdMs: value, 'startup.boundMs': value, 'reaper.leaseStaleMs': value, classCapMs: value }));
     const base = bounds('task', 'task-write');
-    const limits = bounds('task', 'task-write', { shorter });
-    for (const [left, right] of [
-      [limits.quietThresholdMs, base.quietThresholdMs],
-      [limits.startup.boundMs, base.startup.boundMs],
-      [limits.reaper.leaseStaleMs, base.reaper.leaseStaleMs],
-      [limits.classCapMs, base.classCapMs],
-      [limits.turnLimitMs, base.turnLimitMs],
-      [limits.backstopMs, base.backstopMs],
-    ]) {
-      assert.ok(left > 0 && left <= right, `${left} <= ${right}`);
-    }
+    const shorter = bounds('task', 'task-write', { shorter: { quietThresholdMs: value, 'startup.boundMs': value, classCapMs: value } });
+    for (const [left, right] of [[shorter.quietThresholdMs, base.quietThresholdMs], [shorter.startup.boundMs, base.startup.boundMs], [shorter.backstopMs, base.backstopMs]]) assert.ok(left > 0 && left <= right, `${left} <= ${right}`);
   });
-  assert.deepEqual(parseShorterBounds('not json'), {});
-  assert.deepEqual(parseShorterBounds('[1]'), {});
-  assert.equal(printTimeoutOf(90_000), '90s');
-  assert.equal(printTimeoutOf(27 * MIN), '27m');
+  assert.equal(bounds('task', 'task-read-only', { shorter: { classCapMs: 270_000 } }).printTimeout, '90s');
+  const { startup, census } = bounds('task', 'task-read-only', { shorter: { 'startup.boundMs': 1200, 'census.otherMs': 0 } });
+  assert.deepEqual([startup.boundMs, startup.helperGraceMs, census.commandWorkMs, census.otherMs], [1200, 5000, 2000, 15_000]);
+  assert.equal(bounds('task', 'task-read-only', { platform: 'win32' }).census.commandWorkMs, 10_000, 'a list of programs takes longer there');
 });
 
 const limits = bounds('review', 'review-read-only');
@@ -95,8 +46,7 @@ const running = (overrides = {}) => ({
   openSteps: [],
   liveToolProcesses: 0,
   quietSinceMs: 0,
-  roots: { rootMarker: true, jobFolder: true, workspaceRoot: true },
-  waiterAlive: null,
+  roots: { records: true, folder: true },
   cancelRequested: false,
   ...overrides,
 });
@@ -120,15 +70,14 @@ test('liveness: a quiet run stalls after the threshold, counted from the later o
   assert.deepEqual([justReleased.quietSinceMs, justReleased.stop], [20 * MIN, null]);
 });
 
-test('liveness: startup, backstop, result wait, roots, cancel and waiter start their own stops', () => {
+test('liveness: startup, backstop, result wait, roots and cancel start their own stops', () => {
   assert.deepEqual(pick(livenessVerdict(running({ userInputAtMs: null, lastEventAtMs: 100 }), limits.startup.boundMs)), ['startup', 'startup_bound']);
   assert.deepEqual(pick(livenessVerdict(running({ userInputAtMs: null, signInPrompt: true }), 10)), ['startup', 'sign_in_prompt']);
   assert.deepEqual(pick(livenessVerdict(running({ openSteps: [readStep] }), limits.backstopMs)), ['timeout', 'backstop']);
   assert.deepEqual(pick(livenessVerdict(running({ resultAtMs: 3000, lastEventAtMs: 3000 }), 3000 + limits.resultToExitMs)), ['result_wait', 'result_wait']);
-  assert.deepEqual(pick(livenessVerdict(running({ roots: { rootMarker: false, jobFolder: true, workspaceRoot: true } }), 3000)), ['root_vanished', 'root']);
-  assert.deepEqual(pick(livenessVerdict(running({ roots: { rootMarker: true, jobFolder: true, workspaceRoot: false } }), 3000)), ['workspace_removed', 'workspace']);
+  assert.deepEqual(pick(livenessVerdict(running({ roots: { records: false, folder: true } }), 3000)), ['root_vanished', 'root']);
+  assert.deepEqual(pick(livenessVerdict(running({ roots: { records: true, folder: false } }), 3000)), ['workspace_removed', 'workspace']);
   assert.deepEqual(pick(livenessVerdict(running({ cancelRequested: true }), 3000)), ['cancel', 'cancel']);
-  assert.deepEqual(pick(livenessVerdict(running({ waiterAlive: false }), 3000)), ['gate_abandoned', 'waiter']);
   assert.deepEqual(pick(livenessVerdict(running({ agyAlive: false, cancelRequested: true }), 3000)), ['cancel', 'cancel']);
   assert.deepEqual(pick(livenessVerdict(running({ agyAlive: false }), 60 * MIN)), [null, null]);
 });
@@ -154,21 +103,12 @@ test('liveness: across generated fact combinations a holding source never stalls
 });
 
 test('stop plans: POSIX graduates SIGINT, SIGTERM and SIGKILL with the graces; the startup stop starts at the leader; Windows kills the tree', () => {
-  const posix = stopPlan({ protocolCancel: false }, 'darwin', limits);
-  assert.deepEqual(posix.steps.map((step) => [step.method, step.target, step.signal, step.graceMs]), [
-    ['interrupt', 'group', 'SIGINT', 10_000],
-    ['terminate', 'group', 'SIGTERM', 5000],
-    ['kill', 'group', 'SIGKILL', 0],
-  ]);
-  assert.deepEqual(posix.startupSteps.map((step) => [step.target, step.signal, step.graceMs]), [
-    ['leader', 'SIGINT', 5000],
-    ['group', 'SIGINT', 5000],
-    ['group', 'SIGKILL', 0],
-  ]);
-  assert.equal(posix.containment, 'group');
-  const windows = stopPlan({ protocolCancel: false }, 'win32', limits);
-  assert.deepEqual([windows.steps.map((step) => step.target), windows.startupSteps.map((step) => step.target), windows.containment], [['tree'], ['tree'], 'tree']);
-  assert.equal(stopPlan({ protocolCancel: true }, 'linux', limits).steps[0].method, 'protocol');
+  const partsOf = (steps) => steps.map(({ target, signal, graceMs }) => [target, signal, graceMs]);
+  const posix = stopPlan('darwin', limits);
+  assert.deepEqual(partsOf(posix.steps), [['group', 'SIGINT', 10_000], ['group', 'SIGTERM', 5000], ['group', 'SIGKILL', 0]]);
+  assert.deepEqual(partsOf(posix.startupSteps), [['leader', 'SIGINT', 5000], ['group', 'SIGINT', 5000], ['group', 'SIGKILL', 0]]);
+  const windows = stopPlan('win32', limits);
+  assert.deepEqual([partsOf(windows.steps), partsOf(windows.startupSteps)], [[['tree', null, 0]], [['tree', null, 0]]]);
 });
 
 test('containment plans target only live entries with their recorded identity, one signal per group', () => {
@@ -201,7 +141,7 @@ test('containment plans of a reaper signal only entries that its census ties to 
 test('the ledger takes descendants of agy and members of recorded groups with their origin', () => {
   const agy = id(50);
   const census = (entries, takenAtMs) => censusOf([entry(50, 9, 50, 0), ...entries], 'linux', takenAtMs);
-  const run = (firstToolStepAtMs, openSteps = []) => ({ agy, firstToolStepAtMs, openSteps, at: '2026-12-09T00:00:00.000Z' });
+  const run = (firstToolStepAtMs, openSteps = []) => ({ agy, firstToolStepAtMs, openSteps });
   const atSpawn = ledgerAdditions([], census([entry(51, 50, 50, 100, 10)], 200), run(null));
   assert.deepEqual(atSpawn.map((one) => [one.identity.pid, one.origin]), [[50, 'agy'], [51, 'early']]);
   const command = { index: 2, toolName: 'run_command', commandTool: true, openedAtMs: 5000 };
@@ -222,14 +162,7 @@ test('the ledger takes descendants of agy and members of recorded groups with th
   assert.equal(liveToolCount([...atSpawn, ...tool], census([], 6000), [command]), 0);
 });
 
-test('worker provenance needs the companion worker subcommand with the exact state root and job id', () => {
-  const job = { stateRoot: '/data/agy-x/state', jobId: 'review-abc-1' };
-  const line = (rest) => ({ identity: id(70), commandLine: `/usr/bin/node /plugin/scripts/agy-companion.mjs worker ${rest}` });
-  assert.ok(workerProvenance(line('--state-root /data/agy-x/state --job review-abc-1'), job));
-  assert.ok(!workerProvenance(line('--state-root /data/agy-x/state --job review-abc-12'), job), 'a longer job id is another job');
-  assert.ok(!workerProvenance(line('--state-root /data/agy-y/state --job review-abc-1'), job));
-  assert.ok(!workerProvenance({ identity: id(70), commandLine: 'sleep 100' }, job));
-  assert.ok(!workerProvenance({ identity: id(70), commandLine: null }, job));
+test('two reads name the same process only when pid, start time and command agree', () => {
   assert.ok(sameIdentity(id(1, 'a', 'b'), id(1, 'a', 'b')));
   assert.ok(!sameIdentity(id(1, 'a', 'b'), id(1, 'a', 'c')));
   assert.ok(!sameIdentity(null, id(1)));

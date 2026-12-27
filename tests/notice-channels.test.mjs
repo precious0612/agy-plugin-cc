@@ -89,12 +89,12 @@ test('no module of the core knows a time, a number or a word of a channel, and o
   const LIB = join(PLUGIN_ROOT, 'scripts', 'lib');
   const codeOf = (name) => readFileSync(join(LIB, name), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
   assert.doesNotMatch(codeOf('release-rule.mjs'), /\b\d{2,}\b|\d_\d/, 'a number');
-  const core = ['canonical', 'refusal', 'rights', 'task-identity', 'request', 'authorize', 'submission', 'precondition', 'record-chain', 'release-rule', 'settlement', 'task-records', 'journal', 'prepared-form', 'space', 'space-rule', 'task-objects', 'record-trust', 'instance'];
+  const core = ['canonical', 'refusal', 'rights', 'task-identity', 'request', 'authorize', 'submission', 'precondition', 'record-chain', 'release-rule', 'settlement', 'task-records', 'journal', 'prepared-form', 'space', 'space-rule', 'task-objects', 'record-trust', 'instance', 'grant', 'job-start', 'job-supervisor'];
   for (const name of core) assert.doesNotMatch(codeOf(`${name}.mjs`), /\bmessages\b|firstAt|lastAt|(?:lead|spread|fresh)Ms|NOTICE_[A-Z]|[Cc]laude|terminal|progress/, name);
   const modules = readdirSync(LIB).filter((name) => name.endsWith('.mjs'));
-  // These two read lines that the agent itself prints and that are called notices there; they have nothing to do with a start.
-  const ofTheAgent = ['agy-events.mjs', 'worker.mjs'];
-  const deciding = modules.filter((name) => !ofTheAgent.includes(name) && /kind === '(?:notice|approval)'/.test(codeOf(name)));
+  // These read lines that the agent itself prints and that are called notices there; they have nothing to do with a start.
+  const ofTheAgent = ['agent-run.mjs', 'agy-events.mjs'];
+  const deciding = modules.filter((name) => !ofTheAgent.includes(name) &&/kind === '(?:notice|approval)'/.test(codeOf(name)));
   assert.deepEqual(deciding, ['release-rule.mjs']);
   const naming = modules.filter((name) => /REPEATED_PROGRESS|repeated_progress/.test(codeOf(name)));
   assert.deepEqual(naming, ['notice-channels.mjs']);

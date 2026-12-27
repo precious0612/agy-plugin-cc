@@ -2,7 +2,7 @@
 /** @file Checks what the command, agent and skill templates of the plugin tell a model to do. */
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { PLUGIN_ROOT } from '../helpers.mjs';
@@ -18,7 +18,7 @@ const WAYS_OUT = [
 const namesWayOut = (text) => WAYS_OUT.some((pattern) => pattern.test(text));
 
 test(nameOf('A2-01'), { todo: true }, () => {
-  const templates = ['commands', 'agents', 'skills'].flatMap((folder) =>
+  const templates = ['commands', 'agents', 'skills'].filter((folder) => existsSync(join(PLUGIN_ROOT, folder))).flatMap((folder) =>
     readdirSync(join(PLUGIN_ROOT, folder), { recursive: true })
       .map(String)
       .filter((name) => name.endsWith('.md'))

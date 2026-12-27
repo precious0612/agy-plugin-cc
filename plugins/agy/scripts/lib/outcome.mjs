@@ -43,9 +43,9 @@ import { validate } from './schema-check.mjs';
  *
  * @typedef {object} ClassifyInput
  * @property {'review' | 'task' | 'gate' | 'seed'} kind - The job kind.
- * @property {object} request - The content of `request.json`.
+ * @property {object} request - The request of the job.
  * @property {import('./agy-events.mjs').RunFacts | null} runFacts - The facts of the agy run, or null when no agy process started.
- * @property {import('./supervision.mjs').SupervisionFacts | null} supervisionFacts - The facts of the supervision loop: stops with their reasons, lease and slot waits.
+ * @property {object | null} supervisionFacts - The facts of the supervision loop: stops with their reasons, lease and slot waits.
  * @property {object | null} jobFacts - The kind and preflight facts: cancel record, preparation failure, conflict facts, review input bounds, task writes and seed ledger checks.
  * @property {Expectation} expectation - What the job expects from a successful run.
  */

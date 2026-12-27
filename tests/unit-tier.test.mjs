@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks which test files the unit tier takes and that a file which starts a program never slips in. */
+/** @file Checks which test files each run of the suite takes, and that a file which starts a program never slips into the unit tier. */
 
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { starterOf, unitFiles } from './unit-tier.mjs';
 
 const { REPO_ROOT, makeTempDir } = helpers;
 const TESTS = join(REPO_ROOT, 'tests');
-const HARMLESS = ['REPO_ROOT', 'PLUGIN_ROOT', 'FIXTURES', 'makeTempDir', 'parseNdjson'];
+const HARMLESS = ['REPO_ROOT', 'PLUGIN_ROOT', 'FIXTURES', 'makeTempDir', 'parseNdjson', 'waitFor', 'alive'];
 
 /**
  * Classifies the first of some synthetic modules.
@@ -24,7 +24,7 @@ const classify = (modules) => {
 };
 
 test('Unit tier: a file that starts nothing belongs to it, also with harmless helpers, plugin modules and an import cycle', () => {
-  assert.equal(classify({ 'a.test.mjs': "import { test } from 'node:test';\nimport { makeTempDir, parseNdjson as lines } from './helpers.mjs';\nimport { prune } from '../plugins/agy/scripts/lib/state-prune.mjs';\n" }), null);
+  assert.equal(classify({ 'a.test.mjs': "import { test } from 'node:test';\nimport { makeTempDir, parseNdjson as lines } from './helpers.mjs';\nimport { start } from '../plugins/agy/scripts/lib/backend-print.mjs';\n" }), null);
   assert.equal(classify({ 'a.test.mjs': "import { b } from './fixtures/b.mjs';\n", 'fixtures/b.mjs': "import { a } from '../a.test.mjs';\n" }), null);
 });
 
@@ -63,6 +63,12 @@ test('Unit tier: npm run test:unit runs it, and the list holds pure tests and no
   const { scripts } = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.equal(scripts['test:unit'], 'node tests/unit-tier.mjs');
   const names = unitFiles().map((file) => basename(file));
-  for (const name of ['env.test.mjs', 'D-task-request.test.mjs', 'R-fingerprint.test.mjs', 'A-retention.test.mjs']) assert.ok(names.includes(name), name);
-  for (const name of ['C-runs.test.mjs', 'B-reaper.test.mjs', 'hooks.test.mjs', 'fix-G5-transfer-privacy-quota.test.mjs']) assert.ok(!names.includes(name), name);
+  for (const name of ['env.test.mjs', 'mcp.test.mjs', 'B-supervision.test.mjs']) assert.ok(names.includes(name), name);
+  for (const name of ['agent-run.test.mjs', 'start.test.mjs', 'executor.test.mjs']) assert.ok(!names.includes(name), name);
+});
+
+test('npm test runs the parallel suite first and then the serial files one at a time', () => {
+  const { scripts } = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+  const guard = 'node --test --import ./tests/agy-guard.mjs';
+  assert.equal(scripts.test, `${guard} "tests/**/*.test.mjs" && ${guard} --test-concurrency=1 "tests/**/*.serial.mjs"`);
 });

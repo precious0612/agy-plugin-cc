@@ -9,7 +9,7 @@ import { classify } from './outcome.mjs';
  * @typedef {object} SeedJobFacts
  * @property {boolean} [cancelRequested] - Whether `cancel.json` existed when the worker classified the job.
  * @property {{failureClass: string, message: string}} [preparation] - The failure before any agy process, such as `transfer_superseded`.
- * @property {{ledgerNumberAtPreview: number, newestLedgerNumber: number, newer?: import('./state-transfers.mjs').LedgerRecord | null} | undefined} transfer - The ledger numbers that the seed read under the transfer lease, and the newer record when one exists; absent when the seed stopped before that read.
+ * @property {{ledgerNumberAtPreview: number, newestLedgerNumber: number, newer?: object | null} | undefined} transfer - The ledger numbers that the seed read under the transfer lease, and the newer record when one exists; absent when the seed stopped before that read.
  */
 
 /** Whether the outcome dispatcher applies the slots of this module; the owning package sets it once the slots are implemented. */

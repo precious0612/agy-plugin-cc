@@ -173,7 +173,7 @@ export const taskWriteProfile = Object.freeze({
   /**
    * Returns the pinned flags of a write task: `--mode accept-edits`, `--sandbox` and the requested `--effort`.
    *
-   * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+   * @param {import('./backend-print.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The flags.
    */
   argv: (runSpec) => ['--mode', 'accept-edits', '--sandbox', ...effortFlag(runSpec)],
@@ -214,7 +214,7 @@ export const taskReadOnlyProfile = Object.freeze({
   /**
    * Returns the pinned flags of a read-only task: the sandbox flag when selected and the requested effort.
    *
-   * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
+   * @param {import('./backend-print.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The flags.
    */
   argv: (runSpec) => [...reviewProfile.argv(runSpec), ...effortFlag(runSpec)],

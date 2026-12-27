@@ -10,21 +10,9 @@ import { test } from 'node:test';
 import { endOf } from '../plugins/agy/scripts/lib/executor.mjs';
 import { toolchainProblem } from '../plugins/agy/scripts/lib/executor-toolchain.mjs';
 import { STAND_IN, prepare } from './executor-stage.mjs';
-import { makeTempDir } from './helpers.mjs';
+import { alive, makeTempDir, waitFor } from './helpers.mjs';
 
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const pidsIn = (path) => readFileSync(path, 'utf8').trim().split('\n').map(Number);
-const settled = async (holds) => {
-  for (let tries = 0; tries < 100 && !holds(); tries += 1) await new Promise((done) => setTimeout(done, 20));
-  return holds();
-};
 
 test('Executor: a command runs once for its release, and nothing else starts it', async (t) => {
   const { executor, shell, copy } = prepare(t);
@@ -147,7 +135,7 @@ test('Executor: the time limit ends the command and its children', async (t) => 
     assert.ok(report.durationMs >= 2950 && report.durationMs < 8000, `${name}: ${report.durationMs} ms`);
     const pids = pidsIn(join(copy, 'pids'));
     assert.equal(pids.length, 2, `${name}: the command and its child had started`);
-    assert.ok(await settled(() => !pids.some(alive)), `${name}: nothing is left`);
+    assert.ok(await waitFor(() => !pids.some(alive)), `${name}: nothing is left`);
   }));
 });
 
@@ -156,12 +144,12 @@ test('Executor: a cancel ends the command and its children, and a second or late
     const { run, copy } = prepare(t);
     const stop = new AbortController();
     const running = run(line, {}, { signal: stop.signal });
-    assert.ok(await settled(() => existsSync(join(copy, 'pids')) && pidsIn(join(copy, 'pids')).length === 2), name);
+    assert.ok(await waitFor(() => existsSync(join(copy, 'pids')) && pidsIn(join(copy, 'pids')).length === 2), name);
     stop.abort();
     stop.abort();
     const report = await running;
     assert.deepEqual([report.ended, report.signal], ['cancel', 'SIGKILL'], name);
-    assert.ok(await settled(() => !pidsIn(join(copy, 'pids')).some(alive)), name);
+    assert.ok(await waitFor(() => !pidsIn(join(copy, 'pids')).some(alive)), name);
   }
   const { run } = prepare(t);
   const late = new AbortController();
@@ -190,7 +178,7 @@ test('Executor: a child that is left behind ends with the command', async (t) =>
   const report = await run('sleep 30 & echo $! > pids; echo done');
   assert.deepEqual([report.ended, report.exitCode, report.stdout], ['exit', 0, { text: 'done\n', cut: false }]);
   assert.ok(report.durationMs < 5000);
-  assert.ok(await settled(() => !pidsIn(join(copy, 'pids')).some(alive)));
+  assert.ok(await waitFor(() => !pidsIn(join(copy, 'pids')).some(alive)));
 });
 
 test('Executor: a child in its own session that keeps the output open cannot hold the report back, and nobody claims that it stopped', async (t) => {

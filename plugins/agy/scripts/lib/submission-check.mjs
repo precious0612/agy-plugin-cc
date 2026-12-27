@@ -4,6 +4,7 @@
 import { ABILITIES, BACKEND_RIGHTS, GUARANTEES } from './abilities.mjs';
 import { authorize } from './authorize.mjs';
 import { confinementOf, noticeOf } from './discovery.mjs';
+import { rememberedLimits } from './remembered-limits.mjs';
 import { parseRequest } from './request.mjs';
 import { spaceOf } from './space.mjs';
 import { lookAtState } from './state-root.mjs';
@@ -16,8 +17,7 @@ const refusedAs = ({ code, reason, remedy }) => ({ code, reason, remedy });
 const blocked = (refusal) => ({ report: { status: 'BLOCKED', ...refusedAs(refusal) }, space: null });
 const passed = (isPrepared, since, space) => ({ report: { status: 'PASSED', write: 'NOT_RUN', note: NOT_WRITTEN, isPrepared, protectedSince: since === null ? null : new Date(since).toISOString() }, space });
 
-const stateOf = ({ binding, workspaces }) => {
-  const found = binding.ok ? lookAtState(binding.instance, { workspaces }) : binding;
+const stateOf = (found) => {
   if (!found.ok) return blocked(found);
   if (found.state === null) return passed(false, null, null);
   const space = spaceOf(found.state, null);
@@ -25,11 +25,13 @@ const stateOf = ({ binding, workspaces }) => {
 };
 
 // The limits that are known before a start. What only the start can find out is named among the assumptions.
-const decisionOn = (request, { binding, confinement }) => {
+const decisionOn = (request, { binding, confinement }, state) => {
   if (!binding.ok) return binding;
   const { limits, policy } = binding.instance;
+  const remembered = rememberedLimits(state, binding.instance);
+  if (!remembered.ok) return remembered;
   return authorize(request, {
-    limits: { installation: limits, caller: limits, remembered: null, parent: null },
+    limits: { installation: limits, caller: limits, remembered: remembered.limits, parent: null },
     hostMode: binding.instance.kind === 'host' ? 'default' : 'none',
     backend: { confined: confinement.ok, rights: BACKEND_RIGHTS, guarantees: GUARANTEES },
     predecessor: null,
@@ -78,8 +80,10 @@ export const checkSubmission = (situation, raw) => {
   const parsed = parseRequest(raw, {});
   if (!parsed.ok) return parsed;
   const { request } = parsed;
-  const { report: state, space } = stateOf(situation);
-  const decision = decisionOn(request, situation);
+  const { binding, workspaces } = situation;
+  const found = binding.ok ? lookAtState(binding.instance, { workspaces }) : binding;
+  const { report: state, space } = stateOf(found);
+  const decision = decisionOn(request, situation, found.ok ? found.state : null);
   return {
     ok: true,
     wouldStart: false,

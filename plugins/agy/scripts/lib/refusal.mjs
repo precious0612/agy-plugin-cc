@@ -35,6 +35,8 @@ export const REMEDIES = Object.freeze({
   approval_required: 'Approve exactly this prepared request.',
   notice_missing: 'Announce exactly this action, then start it.',
   already_released: 'Prepare a new attempt.',
+  start_expired: 'Prepare a new attempt; the right to start holds for a moment only.',
+  start_failed: 'Look at the reason, then prepare a new attempt.',
   cancelled: 'Prepare a new attempt.',
   state_integrity_unproven: 'Start new work; the records of this one cannot be trusted.',
   precondition_missing: 'Supply the independent verdict that the installation asks for.',

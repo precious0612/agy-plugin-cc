@@ -3,8 +3,11 @@
 
 import { isSealedForm } from './submission.mjs';
 
-/** The most bytes that a record takes which closes something: the creation, the seal or the withdrawal of an object, and a cancel. */
+/** The most bytes that a record takes which closes something: the creation, the seal or the withdrawal of an object, a cancel, and the end of a run. */
 export const CLOSING_BYTES = 1024;
+
+/** How a run can end. A stopped one was ended by a rule of the component, a refused one never reached the agent. */
+export const OUTCOMES = Object.freeze(['completed', 'failed', 'cancelled', 'stopped', 'refused']);
 
 /** The kinds of material that a task can own. */
 export const CLASSES = Object.freeze(['exchange', 'log', 'snapshot', 'copy', 'changeset', 'run', 'recovery']);
@@ -15,6 +18,7 @@ const isDigest = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(v
 const isAction = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value);
 const isObject = (value) => typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
 const isInode = (value) => typeof value === 'string' && /^\d{1,20}$/.test(value);
+const isVersion = (value) => typeof value === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(value);
 const isOneOf = (values) => (value) => values.includes(value);
 // The own proof of a channel: a few whole numbers whose meaning only the channel knows.
 const isEvidence = (value) =>
@@ -31,17 +35,28 @@ const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{
  * when it was complete, and what the channel itself needs to judge it. A start and a cancel also name the task
  * and the attempt, so the same attempt cannot start again under a form that was sealed anew.
  *
+ * A run has five records in this order: the release, with which the server gives the one right to
+ * start; `begun`, with which one supervisor takes it; `spawned`, right before the agent gets the
+ * text; `received`, once the agent confirmed it with its first step; and `ended`, which can follow
+ * any of the last three. Without `received` nobody knows whether the agent took the text.
+ *
  * @typedef {{kind: 'prepared', at: number, sealed: import('./submission.mjs').SealedForm}
  *   | {kind: 'notice', form: string, action: string, channel: string, at: number, evidence: Record<string, number>}
  *   | {kind: 'receipt', form: string, action: string, at: number}
  *   | {kind: 'approval', form: string, source: 'native_prompt', at: number}
  *   | {kind: 'release', form: string, task: string, attempt: number, action: string, at: number}
  *   | {kind: 'cancel', form: string, task: string, attempt: number, at: number}
+ *   | {kind: 'begun', form: string, task: string, attempt: number, at: number, pid: number}
+ *   | {kind: 'spawned', form: string, task: string, attempt: number, at: number, pid: number, version: string}
+ *   | {kind: 'received', form: string, task: string, attempt: number, at: number, bytes: number, digest: string}
+ *   | {kind: 'ended', form: string, task: string, attempt: number, at: number, outcome: string, code: string}
  *   | {kind: 'object_registered', at: number, object: string, area: 'state' | 'work', path: string, class: string, shape: 'file' | 'tree', bytes: number, entries: number}
  *   | {kind: 'object_created', at: number, object: string, dev: string, ino: string}
  *   | {kind: 'object_sealed', at: number, object: string, bytes: number, entries: number, taken: number, digest: string}
  *   | {kind: 'object_withdrawn', at: number, object: string}} TaskRecord
  */
+
+const ATTEMPT = Object.freeze({ form: isDigest, task: isDigest, attempt: isCount, at: isWhole });
 
 const FIELDS = new Map(Object.entries({
   prepared: { at: isWhole, sealed: isSealedForm },
@@ -49,8 +64,12 @@ const FIELDS = new Map(Object.entries({
   receipt: { form: isDigest, action: isAction, at: isWhole },
   // WHY: the list of sources is closed, so no text of a model, a log or another program can ever count as an approval.
   approval: { form: isDigest, source: isOneOf(['native_prompt']), at: isWhole },
-  release: { form: isDigest, task: isDigest, attempt: isCount, action: isAction, at: isWhole },
-  cancel: { form: isDigest, task: isDigest, attempt: isCount, at: isWhole },
+  release: { ...ATTEMPT, action: isAction },
+  cancel: ATTEMPT,
+  begun: { ...ATTEMPT, pid: isCount },
+  spawned: { ...ATTEMPT, pid: isCount, version: isVersion },
+  received: { ...ATTEMPT, bytes: isWhole, digest: isDigest },
+  ended: { ...ATTEMPT, outcome: isOneOf(OUTCOMES), code: isAction },
   object_registered: { at: isWhole, object: isObject, area: isOneOf(['state', 'work']), path: isPlace, class: isOneOf(CLASSES), shape: isOneOf(['file', 'tree']), bytes: isWhole, entries: isCount },
   object_created: { at: isWhole, object: isObject, dev: isInode, ino: isInode },
   object_sealed: { at: isWhole, object: isObject, bytes: isWhole, entries: isCount, taken: isWhole, digest: isDigest },
@@ -93,6 +112,7 @@ export const isTaskRecord = (record) => {
  * @property {string} key - The key of the task.
  * @property {readonly import('./submission.mjs').SealedForm[]} forms - The prepared forms in their order.
  * @property {readonly number[]} cancelled - The cancelled attempts.
+ * @property {readonly {attempt: number, stage: 'released' | 'begun' | 'spawned' | 'received' | 'ended'}[]} runs - How far the run of each released attempt got.
  * @property {readonly TaskObject[]} objects - The objects in the order of their registration.
  */
 
@@ -102,7 +122,20 @@ export const isTaskRecord = (record) => {
  * @param {string} key - The key of the task.
  * @returns {TaskView} The empty view.
  */
-export const emptyView = (key) => ({ key, forms: [], cancelled: [], objects: [] });
+export const emptyView = (key) => ({ key, forms: [], cancelled: [], runs: [], objects: [] });
+
+/** The action of a release that starts the agent. */
+export const RUN = 'run';
+
+const stageOf = (view, attempt) => view.runs.find((run) => run.attempt === attempt)?.stage;
+
+/**
+ * Tells whether a run of a task can still be at work. A supervisor that was killed leaves its run in this state, because nobody knows then what it left behind.
+ *
+ * @param {TaskView} view - What the records say.
+ * @returns {boolean} True for a released attempt without an end.
+ */
+export const isAtWork = ({ runs }) => runs.some(({ stage }) => stage !== 'ended');
 
 const isWithin = (one, other) => one === other || one.startsWith(`${other}/`);
 const collide = (one, other) => one.area === other.area && (isWithin(one.path, other.path) || isWithin(other.path, one.path));
@@ -118,6 +151,13 @@ const onForm = (view, { form }) => (view.forms.some(({ digest }) => digest === f
 const onAttempt = (view, { form, task, attempt }) =>
   view.forms.some((one) => one.digest === form && one.task.key === task && one.task.attempt === attempt) ? { view } : { problem: 'A record names an attempt that was not prepared.' };
 
+const onRun = (from, stage) => (view, record) => {
+  const { problem } = onAttempt(view, record);
+  if (problem) return { problem };
+  if (!from.includes(stageOf(view, record.attempt))) return { problem: `A run cannot be ${stage} now.` };
+  return { view: { ...view, runs: view.runs.map((run) => (run.attempt === record.attempt ? { ...run, stage } : run)) } };
+};
+
 const EFFECTS = {
   prepared: (view, { sealed }) => {
     if (sealed.task.key !== view.key || view.forms.some(({ task }) => task.id !== sealed.task.id)) return { problem: 'A form belongs to another task.' };
@@ -127,9 +167,19 @@ const EFFECTS = {
   notice: onForm,
   receipt: onForm,
   approval: onForm,
-  release: onAttempt,
+  release: (view, record) => {
+    const { problem } = onAttempt(view, record);
+    if (problem || record.action !== RUN) return problem ? { problem } : { view };
+    if (stageOf(view, record.attempt) !== undefined) return { problem: 'An attempt was released twice.' };
+    return { view: { ...view, runs: [...view.runs, { attempt: record.attempt, stage: 'released' }] } };
+  },
+  begun: onRun(['released'], 'begun'),
+  spawned: onRun(['begun'], 'spawned'),
+  received: onRun(['spawned'], 'received'),
+  ended: onRun(['begun', 'spawned', 'received'], 'ended'),
   cancel: (view, record) => {
     if (view.cancelled.includes(record.attempt)) return { problem: 'An attempt was cancelled twice.' };
+    if (stageOf(view, record.attempt) === 'ended') return { problem: 'An attempt that has ended was cancelled.' };
     const { problem } = onAttempt(view, record);
     return problem ? { problem } : { view: { ...view, cancelled: [...view.cancelled, record.attempt] } };
   },
@@ -155,16 +205,19 @@ const EFFECTS = {
 export const follow = (view, record) => EFFECTS[record.kind](view, record);
 
 const OWED_BY_OBJECT = { registered: 2, created: 1, sealed: 0, withdrawn: 0 };
+// A run can end only after it was taken, so a released one needs both records.
+const OWED_BY_RUN = { released: 2, begun: 1, spawned: 1, received: 1, ended: 0 };
 
 /**
  * Counts the records that a task still needs to close what it began.
  *
  * @param {TaskView} view - What the records say.
- * @returns {number} One for each attempt that may still be cancelled, and the open steps of each object.
+ * @returns {number} One for each attempt that may still be cancelled, and the open steps of each run and each object.
  */
-export const owed = ({ forms, cancelled, objects }) => {
-  const attempts = new Set(forms.map(({ task }) => task.attempt));
-  return attempts.size - cancelled.length + objects.reduce((sum, { state }) => sum + OWED_BY_OBJECT[state], 0);
+export const owed = (view) => {
+  const cancellable = Array.from(new Set(view.forms.map(({ task }) => task.attempt))).filter((attempt) => !view.cancelled.includes(attempt) && stageOf(view, attempt) !== 'ended');
+  const open = [...view.runs.map(({ stage }) => OWED_BY_RUN[stage]), ...view.objects.map(({ state }) => OWED_BY_OBJECT[state])];
+  return open.reduce((sum, count) => sum + count, cancellable.length);
 };
 
 /**
