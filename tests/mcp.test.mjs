@@ -159,6 +159,17 @@ test('only so many calls run at the same time, and one more is refused without a
   assert.equal((await client.finish()).length, MOST_CALLS + 1);
 });
 
+test('no message holds a character at which a reader of lines could cut it, and its text stays the same', async () => {
+  const text = 'a\u2028b\u2029c\\u2028\r\n\u0085';
+  const client = connected(async () => ({ ok: true, text }));
+  const written = [];
+  client.output.on('data', (chunk) => written.push(chunk));
+  client.say(asking(1, 'tools/call', { name: 'one' }));
+  const [{ result }] = await client.finish();
+  assert.equal(result.structuredContent.text, text);
+  assert.doesNotMatch(Buffer.concat(written).toString('utf8'), /[\u2028\u2029\r]/);
+});
+
 test('messages may arrive in any pieces, and what is no text or no JSON does not disturb the next one', async () => {
   const client = connected();
   const bytes = Buffer.from(`${JSON.stringify(asking('é😀', 'tools/call', { name: 'one', arguments: { text: 'ü\r\n' } }))}\r\n`);

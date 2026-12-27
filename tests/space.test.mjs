@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { openJournal } from '../plugins/agy/scripts/lib/journal.mjs';
 import { MOST_DEPTH, MOST_ENTRIES, fingerprintOf, sizeOf } from '../plugins/agy/scripts/lib/measure.mjs';
 import { USES, basisOf, mayUse } from '../plugins/agy/scripts/lib/record-trust.mjs';
-import { correct, giveBack, note, reservationsIn as presentIn, reserve, spaceOf } from '../plugins/agy/scripts/lib/space.mjs';
+import { correct, giveBack, note, reservationsIn as presentIn, reserve, spaceOf, wouldFit } from '../plugins/agy/scripts/lib/space.mjs';
 import { LIMITS, MOST, counted, hintsOf, judge, nameOf, reservationOf, usageOf } from '../plugins/agy/scripts/lib/space-rule.mjs';
 import { addObject, areaFolder, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
 import { NOW } from './authorization-stage.mjs';
@@ -78,6 +78,21 @@ test('a refused reservation leaves nothing, whether a limit, the disk or somethi
   writeFileSync(join(state.folder, 'space', '.DS_Store'), '');
   assert.equal(spaceOf(state, null).ok, true);
   assert.deepEqual(reservationsIn(state).filter((name) => !name.startsWith('.')), kept);
+});
+
+test('whether several objects would fit is judged for all of them together, like their reservations, and nothing is noted', (t) => {
+  const state = stateOf(t);
+  const before = readdirSync(state.folder);
+  const limits = limitsWith({ task: { bytes: 30, entries: 3 }, installation: { bytes: 45, entries: 9 } });
+  const codeOf = (plans, task = KEYS[0], freeOf = () => 1000) => { const { ok, code } = wouldFit(state, task, plans, { limits, freeOf }); return ok ? 'ok' : code; };
+  const ten = { bytes: 10, entries: 1 };
+  assert.deepEqual([codeOf([ten, ten, ten]), codeOf([ten, ten, { ...ten, bytes: 11 }]), codeOf([ten, ten, { ...ten, entries: 2 }])], ['ok', 'quota_exceeded', 'quota_exceeded']);
+  assert.deepEqual([codeOf([ten, ten], KEYS[0], () => 20), codeOf([ten, ten], KEYS[0], () => 19)], ['ok', 'quota_exceeded']);
+  assert.deepEqual(readdirSync(state.folder), before);
+  note(state, reservation({ bytes: 20, task: KEYS[1] }));
+  assert.deepEqual([codeOf([ten, ten]), codeOf([ten, ten, ten]), codeOf([ten], KEYS[1]), codeOf([ten, ten], KEYS[1])], ['ok', 'quota_exceeded', 'ok', 'quota_exceeded']);
+  writeFileSync(join(state.folder, 'space', 'note.txt'), '');
+  assert.equal(codeOf([ten]), 'state_unavailable');
 });
 
 test('a correction makes exactly the due sizes count, whatever was noted before, and touches no other object', (t) => {

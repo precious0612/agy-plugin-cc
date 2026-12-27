@@ -82,7 +82,7 @@ export const ABILITIES = Object.freeze([
   }),
   ability('resume', {
     built: true,
-    limits: [everywhere('A conversation goes on only inside its own task, with no more rights than it had and only while everything that it was offered is still open.')],
+    limits: [everywhere('A conversation goes on only inside its own task and with its own project, with no more rights than it had and only while everything that it was offered is still open.')],
     untested: ['A second turn of a conversation inside the confinement.', 'A conversation that goes on in another folder than the one where it began.'],
   }),
 ]);

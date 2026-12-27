@@ -40,7 +40,7 @@ export const KEYWORDS = Object.freeze([...CHECKED]);
 
 const MOST_LEVELS = 50;
 
-const isList = (value, fits) => Array.isArray(value) && value.every(fits);
+const isList = (value, fits) => Array.isArray(value) && value.every((one) => fits(one));
 const isTextValue = (value) => typeof value === 'string';
 
 const FORMS = Object.freeze({

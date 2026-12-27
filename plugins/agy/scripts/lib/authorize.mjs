@@ -12,7 +12,7 @@ import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, pathCovers, rightsProble
  * @property {Record<'installation' | 'caller' | 'remembered' | 'parent', import('./rights.mjs').Rights | null>} limits - The limit of the installation, of the caller, of what the installation once declared, and of a parent task. Only the last two may be null, which states that there is none.
  * @property {string} hostMode - The permission mode of the host, or `none` for a caller without modes.
  * @property {{confined: boolean, rights: import('./rights.mjs').Rights, guarantees: string[]}} backend - What the backend can do here and which guarantees something enforces.
- * @property {{rights: import('./rights.mjs').Rights} | null} predecessor - The recorded rights of the job that the request resumes.
+ * @property {{rights: import('./rights.mjs').Rights, named: readonly string[]} | null} predecessor - The recorded rights of the attempt that the request resumes, and the files and folders that it named.
  * @property {{trusted: boolean, standing: import('./rights.mjs').Rights, narrower: boolean}} policy - Whether the policy of the installation is protected, which rights it grants without a question, and whether it accepts less than asked.
  */
 
@@ -22,7 +22,7 @@ import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, pathCovers, rightsProble
  * @typedef {object} Decision
  * @property {true} ok - Marks the decision.
  * @property {import('./rights.mjs').Rights} effective - What the task may do.
- * @property {string[]} named - The files and folders that the request itself named for reading, as far as the task may read them, without the whole workspace. They grant nothing more; they only tell which files are wanted although git ignores them.
+ * @property {string[]} named - The files and folders that the request itself named for reading, as far as the task may read them, without the whole workspace; for a resumed one that names none, those of the earlier attempt. They grant nothing more; they only tell which files are wanted although git ignores them.
  * @property {string[]} omitted - The rights that the task gets less of than asked or inherited.
  * @property {string[]} needsApproval - The rights that a person must approve before the start.
  */
@@ -65,7 +65,7 @@ const unusable = (request, { limits, backend, predecessor }) => {
   const unknown = LIMIT_NAMES.find((name) => limitProblem(limits, name) !== null);
   if (unknown) return refuse('limit_unknown', `The limit of the ${unknown} cannot be used: ${limitProblem(limits, unknown)}.`);
   if (rightsProblem(backend.rights) !== null || !Array.isArray(backend.guarantees)) return refuse('limit_unknown', 'The abilities of the backend are not completely known.');
-  if (request.resume && rightsProblem(predecessor?.rights) !== null) return refuse('resume_unavailable', 'The rights of the earlier task are not known.');
+  if (request.resume && (rightsProblem(predecessor?.rights) !== null || !Array.isArray(predecessor.named))) return refuse('resume_unavailable', 'The rights of the earlier task are not known.');
   const missing = request.require.findIndex((name) => !backend.guarantees.includes(name));
   return missing === -1 ? null : refuse('capability_unavailable', `Nothing here enforces demand ${missing + 1}. Enforced are: ${backend.guarantees.join(', ') || 'none'}.`);
 };
@@ -118,5 +118,10 @@ export const authorize = (request, circumstances) => {
   if (request.resume && exceeding(predecessor.rights, effective).some((right) => CONTENT_RIGHTS.includes(right))) {
     return refuse('resume_outdated', 'The earlier conversation may hold material beyond the rights of this task.');
   }
-  return Object.freeze({ ok: true, effective, named: Object.freeze(namedIn(request.asked, effective)), omitted: Object.freeze(over.map(({ right }) => right)), needsApproval: Object.freeze(approvalNeededFor(effective, policy)) });
+  const named = request.resume && !Object.hasOwn(request.asked, 'read') ? predecessor.named : namedIn(request.asked, effective);
+  // WHY: a named file is read although git ignores it, so naming one more would show the conversation something that it was not allowed before.
+  if (request.resume && named.some((entry) => !predecessor.named.some((outer) => pathCovers(outer, entry)))) {
+    return refuse('resume_widens', 'The request names a file or folder that the earlier attempt did not name.', 'Start a new conversation for it.');
+  }
+  return Object.freeze({ ok: true, effective, named: Object.freeze(named), omitted: Object.freeze(over.map(({ right }) => right)), needsApproval: Object.freeze(approvalNeededFor(effective, policy)) });
 };

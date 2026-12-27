@@ -2,7 +2,7 @@
 /** @file Runs agy in print mode: start, hand-over of the text, line decoding, census and drain. */
 
 import process from 'node:process';
-import { createInterface } from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { encodeTurn, noticeOf, toEvent, toFacts } from './agy-events.mjs';
 import { binaryIdentity, sameIdentity } from './agy-install.mjs';
 import { startupFacts } from './agy-signatures.mjs';
@@ -159,22 +159,40 @@ const handOver = async (child, text, decision) => {
 /**
  * Reads a stream line by line and keeps reading when the handler of a line fails.
  *
+ * WHY: only a line break ends a line. The line reader of Node.js also ends one at U+2028 and U+2029, which an event of agy can hold inside a text.
+ *
  * @param {import('node:stream').Readable} stream - The stream.
  * @param {(line: string) => void} onLine - The handler of one line.
  * @param {(error: Error) => void} onFailure - Records a failed handler call.
- * @returns {Promise<void>} Settles when the stream closes.
+ * @returns {Promise<void>} Settles when all writers have closed the stream.
  */
 const lineReader = (stream, onLine, onFailure) => {
-  const reader = createInterface({ input: stream, crlfDelay: Infinity });
-  reader.on('line', (line) => {
+  const decoder = new StringDecoder('utf8');
+  // PERF: the pieces of a long line are joined once, at its end.
+  let pieces = [];
+  const tell = () => {
+    const line = pieces.join('');
+    pieces = [];
     try {
-      onLine(line);
+      onLine(line.endsWith('\r') ? line.slice(0, -1) : line);
     } catch (error) {
       // WHY: a throw in a stream callback would end the program, and with it the supervision and containment of agy.
       onFailure(error);
     }
+  };
+  stream.on('data', (chunk) => {
+    const [first, ...others] = decoder.write(chunk).split('\n');
+    pieces.push(first);
+    for (const next of others) {
+      tell();
+      pieces.push(next);
+    }
   });
-  return new Promise((resolve) => reader.once('close', resolve));
+  return new Promise((resolve) => stream.once('end', () => {
+    pieces.push(decoder.end());
+    if (pieces.some((piece) => piece !== '')) tell();
+    resolve();
+  }));
 };
 
 /**

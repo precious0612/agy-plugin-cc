@@ -57,6 +57,19 @@ test('a program that was exchanged or taken away gets no text, whenever that hap
   assert.deepEqual((await runHere(placeOf(t, { script: answering('', updater) }))).report, refused);
 });
 
+test('only a line break ends a line of agy, wherever its output is cut, and the last line needs none', async (t) => {
+  // The whole output leaves in pieces of a few bytes, which also cut characters, and holds each separator that is no line break.
+  const script = answering(`const events = [{ event: 'init', conversation_id: 'c', init: { cwd: process.cwd(), agent: after('--agent'), permission_mode: 'request-review' } }, { event: 'result', result: { status: 'SUCCESS', num_turns: 1, response: 'a\\u2028é😀\\u2029b\\u0085c' } }];
+    const { writeSync } = await import('node:fs');
+    writeSync(1, JSON.stringify(events[0]) + '\\r\\n\\n');
+    await new Promise((done) => process.stdin.once('data', done));
+    const rest = Buffer.from(JSON.stringify(events[1]));
+    for (let at = 0; at < rest.length; at += 3) { writeSync(1, rest.subarray(at, at + 3)); await new Promise((done) => setTimeout(done, 1)); }
+    process.exit(0);`);
+  const { report } = await runHere(placeOf(t, { script }));
+  assert.deepEqual([report.facts.response, report.facts.decodeFailures ?? 0], ['a\u2028é😀\u2029b\u0085c', 0]);
+});
+
 test('an answer counts only when agy ended by itself, in time and without an error', async (t) => {
   const answered = async (rest, limitMs) => versionIn(await askAgent(process.execPath, ['-e', `console.log('1.6.4'); ${rest}`], { launch: spawnDetached, env: {}, cwd: makeTempDir(t), limitMs }));
   assert.deepEqual([await answered('', 30_000), await answered('process.exitCode = 1;', 30_000), await answered('setInterval(() => {}, 1000);', 2500)], ['1.6.4', null, null]);

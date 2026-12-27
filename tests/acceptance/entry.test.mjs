@@ -93,7 +93,9 @@ test(nameOf('S1-05'), (t) => {
   const place = placeOf(t);
   const before = everythingIn(place.base);
   const [open, closed] = [[], CLOSED].map((node) => talk(place, ['--instance', place.file], [CHECK], { node }));
-  assert.deepEqual(contentOf(closed, 'check'), contentOf(open, 'check'), 'the answer needs no start and no write');
+  // The free room of the disk changes by itself between the two calls.
+  const [first, second] = [open, closed].map((said) => JSON.parse(JSON.stringify(contentOf(said, 'check'), (name, value) => (name === 'freeOnDisk' ? typeof value : value))));
+  assert.deepEqual(second, first, 'the answer needs no start and no write');
   assert.ok(!JSON.stringify([open, closed]).includes(PRIVATE_TEXT));
   assert.deepEqual([everythingIn(place.base), everythingIn(place.at.records)], [before, []]);
 });

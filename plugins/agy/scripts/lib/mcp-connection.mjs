@@ -49,7 +49,10 @@ const linesOf = async function* (input) {
   }
 };
 
-// Sends one message after the other, and tells for each whether the system took it for the client. `settled` tells when it took all of them, or that the client is gone.
+// WHY: many programs that read line by line also end a line at these two characters, which JSON allows inside a text.
+const lineOf = (message) => `${JSON.stringify(message).replaceAll('\u2028', String.raw`\u2028`).replaceAll('\u2029', String.raw`\u2029`)}\n`;
+
+// Sends one message after the other. `settled` waits for all that were handed in so far, and tells whether the system took the last of them for the client.
 const writerTo = (output, whenGone) => {
   let [isGone, last] = [false, Promise.resolve(true)];
   const gone = new Promise((done) => {
@@ -61,16 +64,15 @@ const writerTo = (output, whenGone) => {
     output.on('error', end);
     output.on('close', end);
   });
-  const write = (message) => {
+  const write = async (message) => {
     if (isGone) return false;
     const taken = new Promise((done) => {
-      output.write(`${JSON.stringify(message)}\n`, (error) => done(!error));
+      output.write(lineOf(message), (error) => done(!error));
     });
     return Promise.race([gone.then(() => false), taken]);
   };
   const send = (message) => {
     last = last.then(() => write(message));
-    return last;
   };
   return { isGone: () => isGone, send, settled: () => last };
 };
@@ -118,7 +120,8 @@ export const serve = async ({ input, output, server, call, report }) => {
     const say = async (text) => {
       if (signal.aborted || isAnswered) return false;
       count += 1;
-      return writer.send(progressOf(progressToken, count, text));
+      writer.send(progressOf(progressToken, count, text));
+      return writer.settled();
     };
     return { say: progressToken === null ? null : say, end: () => { isAnswered = true; } };
   };

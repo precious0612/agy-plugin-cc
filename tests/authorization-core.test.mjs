@@ -105,11 +105,12 @@ const anyCall = (random) => {
     ...(random() < 0.4 ? RESUMING : {}),
   };
   const wide = () => (random() < 0.5 ? ALL_RIGHTS : anyRights(random));
+  const named = (random() < 0.7 ? asked.read ?? [] : some(random, PATHS)).filter((entry) => entry !== './');
   const around = circumstances({
     limits: limitsOf({ installation: wide(), caller: wide(), remembered: random() < 0.5 ? null : wide(), parent: random() < 0.5 ? null : wide() }),
     hostMode: pick(random, ['default', 'none', 'auto', 'plan', 'later-mode']),
     backend: { confined: true, rights: wide(), guarantees: [] },
-    predecessor: { rights: wide() },
+    predecessor: { rights: wide(), named },
     policy: anyPolicy(random),
   });
   return { fields, around };
@@ -133,6 +134,7 @@ test('effective rights are the wish cut by every limit, and never more than any 
     assert.deepEqual(meaning(answer.effective), expected);
     for (const term of termsOf(call)) assert.deepEqual(exceeding(answer.effective, term), []);
     if (readsOnly) assert.deepEqual({ ...answer.effective, ...UNCHANGING }, { ...answer.effective });
+    if (call.fields.resume) for (const file of FILES) assert.ok(!allowsFile(answer.named, file) || allowsFile(call.around.predecessor.named, file), `${file} is named for the first time`);
     for (const name of answer.omitted) {
       const optional = call.fields.optional.includes(name) && call.around.policy.trusted && call.around.policy.narrower;
       assert.ok(optional || !Object.hasOwn(call.fields.rights, name), `${name} was asked for and got less without permission`);
@@ -169,7 +171,7 @@ const damaged = (random, value, path) => {
 };
 const DAMAGED_PLACES = [
   ['limits'], ['limits', 'installation'], ['limits', 'caller'], ['limits', 'installation', 'write'], ['limits', 'caller', 'domains'], ['hostMode'], ['backend'],
-  ['backend', 'confined'], ['backend', 'rights'], ['backend', 'rights', 'commands'], ['predecessor'], ['predecessor', 'rights'], ['policy'], ['policy', 'trusted'], ['policy', 'standing'], ['policy', 'narrower'],
+  ['backend', 'confined'], ['backend', 'rights'], ['backend', 'rights', 'commands'], ['predecessor'], ['predecessor', 'rights'], ['predecessor', 'named'], ['policy'], ['policy', 'trusted'], ['policy', 'standing'], ['policy', 'narrower'],
 ];
 
 test('damage to anything around a request never turns a refusal into a grant and never spares an approval', () => {
@@ -185,17 +187,25 @@ test('damage to anything around a request never turns a refusal into a grant and
 });
 
 test('a conversation that saw more than the task may see now cannot go on, and one that only changed less can', () => {
-  const earlier = { rights: { ...NO_RIGHTS, read: ['src/'], write: ['src/'], domains: ['docs.example.com'], commands: true } };
+  const earlier = { rights: { ...NO_RIGHTS, read: ['src/'], write: ['src/'], domains: ['docs.example.com'], commands: true }, named: ['src/'] };
   const decide = (fields, around) => codeOf(authorize(requestOf({ ...RESUMING, ...fields }), circumstances({ predecessor: earlier, ...around })));
   assert.equal(decide({}), 'ok');
   assert.equal(decide({ rights: { write: [], commands: false } }), 'ok');
   assert.equal(decide({}, { hostMode: 'plan' }), 'ok');
   for (const name of ['webSearch', 'connectors', 'extensions']) {
-    const held = { predecessor: { rights: { ...earlier.rights, [name]: true } } };
+    const held = { predecessor: { ...earlier, rights: { ...earlier.rights, [name]: true } } };
     assert.deepEqual([decide({}, held), decide({ rights: { [name]: false } }, held)], ['ok', 'resume_outdated'], name);
   }
   assert.equal(decide({ rights: { read: ['src/lib/'] } }), 'resume_outdated');
   assert.equal(decide({}, { limits: limitsOf({ installation: { ...ALL_RIGHTS, domains: [] } }) }), 'resume_outdated');
+});
+
+test('a resumed request keeps the files that were named before, and names no other one', () => {
+  const resumed = (named, read) => authorize(requestOf({ ...RESUMING, ...(read ? { rights: { read } } : {}) }), circumstances({ predecessor: { rights: { ...NO_RIGHTS, read: ['./'] }, named } }));
+  assert.deepEqual([resumed(['dist/']).named, resumed(['dist/'], ['./']).named, resumed(['dist/'], ['./', 'dist/x.log']).named], [['dist/'], [], ['dist/x.log']]);
+  // Git may ignore it, and then the conversation never had it.
+  for (const [named, more] of [[[], 'local.cfg'], [['dist/x/'], 'dist/'], [['dist/x.log'], 'dist/y.log']]) assert.equal(codeOf(resumed(named, ['./', more])), 'resume_widens', more);
+  for (const named of [undefined, null, 'dist/']) assert.equal(codeOf(resumed(named)), 'resume_unavailable', String(named));
 });
 
 test('a host mode without changes stops every right that could change something, and says which mode it was', () => {
@@ -512,7 +522,7 @@ test('a verdict counts from its first to before its last moment, and only from a
   const endless = verdictOn(form, { expiresAt: null });
   assert.equal(problem({ ...endless, payload: { ...endless.payload, expiresAt: Infinity } }), 'precondition_untrusted');
   const fresh = verdictOn(form);
-  const resumed = sealedOf(RESUMING, { predecessor: { rights: NO_RIGHTS } });
+  const resumed = sealedOf(RESUMING, { predecessor: { rights: NO_RIGHTS, named: [] } });
   for (const other of [resumed, sealedOf({ options: { model: 'model-b' } }), sealedOf({ context: '' }), sealedOf({ outputSchema: { type: 'object' } })]) assert.equal(verdictProblem(other, fresh, [publicKey], NOW).code, 'precondition_mismatch');
   assert.equal(verdictProblem(sealedOf({ task: { id: 'task-1', attempt: 2 } }), fresh, [publicKey], NOW), null);
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });

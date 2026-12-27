@@ -32,7 +32,19 @@ const ANSWER = Object.freeze({ area: 'state', class: 'exchange', shape: 'file', 
 
 const readsFiles = ({ effective }) => effective.read.length > 0;
 
-const roomFor = (form) => (readsFiles(form) ? { ...RUN_FOLDER, bytes: RUN_FOLDER.bytes + VIEW_LIMITS.bytes, entries: RUN_FOLDER.entries + VIEW_LIMITS.files } : RUN_FOLDER);
+/**
+ * Lists what a run keeps on the disk, with the upper sizes.
+ *
+ * @param {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @returns {{answer: object, folder: object}} The file for the answer, and the folder in which agy works.
+ */
+export const objectsOf = (form) => {
+  const copy = readsFiles(form) ? VIEW_LIMITS : { bytes: 0, files: 0 };
+  return {
+    answer: { ...ANSWER, path: answerFileOf(form.task.attempt) },
+    folder: { ...RUN_FOLDER, path: runFolderOf(form.task.attempt), bytes: RUN_FOLDER.bytes + copy.bytes, entries: RUN_FOLDER.entries + copy.files },
+  };
+};
 
 const CLASS = Object.freeze(['task', 'task-read-only']);
 
@@ -109,9 +121,9 @@ const copyProject = async ({ workspace, effective, named }, files, env) => {
  *
  * @returns {Promise<{ok: true, order: object, isolation: import('./agent-isolation.mjs').Isolation, given: object} | import('./refusal.mjs').Refusal>} The parts of the run, and what the model service can get to see; or the refusal, after which nothing starts.
  */
-const prepareRun = async ({ form, texts, program, attempts }, folder, { state, isolate, env }) => {
+const prepareRun = async ({ form, texts, program, conversation }, folder, { state, isolate, env }) => {
   const folders = layOut(folder);
-  const { key, attempt } = form.task;
+  const { key } = form.task;
   const hasProject = readsFiles(form);
   const view = hasProject ? await copyProject(form, folders.files, env) : { ok: true, manifest: null };
   if (!view.ok) return view;
@@ -121,8 +133,8 @@ const prepareRun = async ({ form, texts, program, attempts }, folder, { state, i
   };
   const context = kept(join(folders.files, CONTEXT), texts.context);
   const schema = kept(join(folders.settings, 'answer-schema.json'), texts.outputSchema);
-  const agent = agentOf({ conversation: attempts[0], files: folders.files, hasProject, hasContext: context !== null });
-  const earlier = attempts.filter((one) => one < attempt).map((one) => join(dirname(folder), runFolderOf(one), 'files'));
+  const agent = agentOf({ conversation: conversation.first, files: folders.files, hasProject, hasContext: context !== null });
+  const earlier = conversation.ran.map((one) => join(dirname(folder), runFolderOf(one), 'files'));
   const opened = openHome(state, key, agent);
   if (!opened.ok) return opened;
   const { home } = opened;
@@ -185,11 +197,12 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
     if (changed) return ended('refused', changed.code);
 
     // WHY: room for the answer is taken first. A shortage then refuses the start, instead of losing what the model has already said.
-    const answer = addObject(state, journal, { ...ANSWER, path: answerFileOf(attempt) }, { now });
+    const objects = objectsOf(form);
+    const answer = addObject(state, journal, objects.answer, { now });
     if (!answer.ok) return ended('refused', answer.code);
-    const folder = addObject(state, journal, { ...roomFor(form), path: runFolderOf(attempt) }, { now });
-    const attempts = conversationOf(journal.look().view, attempt);
-    const ready = folder.ok ? await prepareRun({ form, texts, program, attempts }, folder.path, { state, isolate, env }) : folder;
+    const folder = addObject(state, journal, objects.folder, { now });
+    const conversation = conversationOf(journal.look(), attempt);
+    const ready = folder.ok ? await prepareRun({ form, texts, program, conversation }, folder.path, { state, isolate, env }) : folder;
     const report = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {
       isolation: ready.isolation,
       env,

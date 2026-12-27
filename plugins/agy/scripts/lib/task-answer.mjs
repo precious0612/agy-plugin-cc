@@ -60,7 +60,7 @@ export const leftBy = (state, view, attempt) => {
   return read?.status === 'valid' ? { status: 'valid', content: read.value } : { status: 'changed', content: null };
 };
 
-const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
 /**
  * Builds what shows the places of the private copy as places of the project.
@@ -72,8 +72,8 @@ const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * @returns {(text: string) => string} Changes a text that agy wrote.
  */
 export const placesShown = (state, key) => {
-  const copy = new RegExp(`(?:file://)?${literally(areaFolder(state, key, 'work'))}/run-\\d+/files(?:/project)?(/|(?![\\w.-]))`, 'g');
-  const data = new RegExp(`${literally(dirname(state.folder))}(?:/[\\w./-]*)?`, 'g');
+  const copy = new RegExp(String.raw`(?:file://)?${literally(areaFolder(state, key, 'work'))}/run-\d+/files(?:/project)?(/|(?![\w.-]))`, 'g');
+  const data = new RegExp(String.raw`${literally(dirname(state.folder))}(?:/[\w./-]*)?`, 'g');
   return (text) => text.replaceAll(copy, (_, slash) => (slash === '/' ? '' : '.')).replaceAll(data, '<plugin data>');
 };
 

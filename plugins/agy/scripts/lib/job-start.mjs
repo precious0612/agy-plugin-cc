@@ -9,6 +9,7 @@ import { DELEGATION_MARKER, proxiesOutOfReach, proxiesWithPassword } from './agy
 import { isSignedIn, notSignedIn } from './agy-home.mjs';
 import { binaryIdentity, resolve } from './agy-install.mjs';
 import { presentProblem, writeGrant } from './grant.mjs';
+import { objectsOf } from './job-supervisor.mjs';
 import { channelsOf } from './notice-channels.mjs';
 import { verdictProblem } from './precondition.mjs';
 import { onDisk } from './private-folder.mjs';
@@ -17,6 +18,7 @@ import { refuse } from './refusal.mjs';
 import { mayRelease } from './release-rule.mjs';
 import { rememberLimits } from './remembered-limits.mjs';
 import { NO_RIGHTS, exceeding } from './rights.mjs';
+import { wouldFit } from './space.mjs';
 import { areSealed } from './submission.mjs';
 import { RUN } from './task-records.mjs';
 import { closedToAgents } from './user-rules.mjs';
@@ -81,14 +83,17 @@ const unbuilt = ({ effective, workspace }) => {
 };
 
 // What would stop the supervisor later, as far as the files and the environment show it. The supervisor looks at the rules of the user again.
-const obstacleFor = ({ effective, workspace }, state, env) => {
+const obstacleFor = (form, state, env) => {
+  const { effective, workspace, task } = form;
   const [proxy] = proxiesWithPassword(env);
   if (proxy !== undefined) return refuse('capability_unavailable', `The variable ${proxy} holds a password or a user name, and agy would get it.`, 'Use a proxy address without them, for example a proxy on this machine.');
   const [far] = process.platform === 'darwin' ? proxiesOutOfReach(env) : [];
   if (far !== undefined) return refuse('capability_unavailable', `The variable ${far} names a proxy that agy cannot reach in its isolation on macOS.`, 'Use a proxy on this machine or one on port 443.');
   if (!isSignedIn(state)) return notSignedIn();
   const rules = effective.read.length > 0 ? closedToAgents(env.HOME ?? homedir(), workspace) : { ok: true };
-  return rules.ok ? null : rules;
+  if (!rules.ok) return rules;
+  const room = wouldFit(state, task.key, Object.values(objectsOf(form)));
+  return room.ok ? null : room;
 };
 
 /**

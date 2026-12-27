@@ -138,5 +138,5 @@ export const hintsOf = (usage, limits) => Object.keys(SCOPES).filter((scope) => 
  */
 export const judge = (usage, limits) => {
   const full = Object.keys(SCOPES).find((scope) => isAbove(usage[scope], limits[scope]));
-  return full === undefined ? { ok: true, hints: hintsOf(usage, limits) } : refuse('quota_exceeded', `The space of ${SCOPES[full]} does not hold this object.`);
+  return full === undefined ? { ok: true, hints: hintsOf(usage, limits) } : refuse('quota_exceeded', `The space of ${SCOPES[full]} has no room for this.`);
 };

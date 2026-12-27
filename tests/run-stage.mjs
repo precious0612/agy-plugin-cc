@@ -27,7 +27,7 @@ export const FAST = Object.freeze({
  * WHY: some hosts give none, and then nobody can tell which programs a run started and whether they
  * have ended. The checks of the project run where there is one.
  */
-export const NEEDS_LIST = Object.freeze({ skip: process.env.CI === undefined && spawnSync('ps', ['-A']).status !== 0 && 'this host gives no list of programs' });
+export const NEEDS_LIST = Object.freeze({ skip: process.env.CI === undefined && spawnSync('/bin/ps', ['-A']).status !== 0 && 'this host gives no list of programs' });
 
 /** An isolation that isolates nothing, so that the stand-in runs on every host. */
 export const OPEN = Object.freeze({ ok: true, provider: 'none', limits: [], setup: spawnDetached, run: spawnDetached });

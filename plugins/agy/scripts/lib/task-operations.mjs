@@ -3,6 +3,7 @@
 
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CLAIM_MS } from './grant.mjs';
@@ -129,9 +130,12 @@ export const openTasks = (situation, port = {}) => {
   const shownThrough = async (lines, { say, signal }) => {
     const [name, channel] = Object.entries(channels)[0];
     if (say === null) return notShown('The client asked for no messages about this call, so the notice cannot reach the user.', 'Send a progress token with the call.');
-    const limit = AbortSignal.any([signal, AbortSignal.timeout(noticeMs)]);
-    const ended = new Promise((done) => { limit.addEventListener('abort', () => done(null), { once: true }); });
-    const shown = await Promise.race([ended, channel.show(lines, { say, now, pause: (ms) => pause(ms, limit) }).catch(() => null)]);
+    const over = new AbortController();
+    const limit = AbortSignal.any([signal, over.signal]);
+    // WHY: a plain timer keeps this program alive until the limit; the one of AbortSignal.timeout does not.
+    const late = sleep(noticeMs, null, { signal: limit }).catch(() => null);
+    const shown = await Promise.race([late, channel.show(lines, { say, now, pause: (ms) => pause(ms, limit) }).catch(() => null)]);
+    over.abort();
     if (signal.aborted) return refuse('cancelled', 'The call was given up before the start.');
     return shown === null ? notShown('The notice did not go out as a whole, so nothing started.', 'Submit the same request again.') : { ok: true, name, ...shown };
   };
@@ -171,10 +175,11 @@ export const openTasks = (situation, port = {}) => {
   const wait = async ({ task, seconds = WAIT.usual }, { signal }) => {
     const attempt = found(task);
     if (!attempt.ok) return attempt;
-    const until = now() + seconds * SECOND;
+    // WHY: this clock only goes forward, so a corrected time of day makes no wait longer.
+    const until = performance.now() + seconds * SECOND;
     for (;;) {
       const report = reported(attempt);
-      const left = until - now();
+      const left = until - performance.now();
       if (!report.ok || report.isOver || left <= 0 || signal.aborted) return report;
       await pause(Math.min(LOOK_AGAIN_MS, left), signal).catch(() => {});
     }
@@ -213,22 +218,28 @@ export const openTasks = (situation, port = {}) => {
 
   const changedAt = (state, key) => lstatSync(join(state.folder, 'tasks', key, 'journal'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
-  // Only the newest tasks are read, whatever the number of the others.
+  const entryOf = (attempt) => {
+    const report = reported(attempt);
+    return report.ok ? { task: report.task, state: report.state, code: report.code, at: report.at } : { task: { id: attempt.form.task.id }, state: 'unknown', code: report.code, reason: report.reason };
+  };
+
+  // WHY: the folder of a task does not tell whose it is. So the search passes over the tasks of other callers without a word about them, and only counts records that nobody can read.
   const listed = () => {
     const open = opened();
-    if (!open.ok) return open.code === 'state_unavailable' && binding.ok ? { ok: true, tasks: [], unread: 0 } : open;
+    if (!open.ok) return open.code === 'state_unavailable' && binding.ok ? { ok: true, tasks: [], hasMore: false, unreadable: 0 } : open;
     const { state } = open;
-    const keys = taskKeysIn(state).map((key) => ({ key, at: changedAt(state, key) })).sort((one, other) => other.at - one.at);
-    const newest = keys.slice(0, MOST_LISTED).map(({ key }) => {
+    const newest = taskKeysIn(state).map((key) => ({ key, at: changedAt(state, key) })).sort((one, other) => other.at - one.at);
+    const own = [];
+    let unreadable = 0;
+    for (const { key } of newest) {
+      if (own.length > MOST_LISTED) break;
       const journal = journalOf(state, key);
       const look = journal.look();
-      if (!look.ok) return { state: 'unknown', code: look.code, reason: look.reason };
-      const form = look.view.forms.at(-1);
-      if (form?.caller !== binding.instance.caller || form.instance !== state.instance) return null;
-      const report = reported({ state, journal, form });
-      return report.ok ? { task: report.task, state: report.state, code: report.code, at: report.at } : { task: { id: form.task.id }, state: 'unknown', code: report.code, reason: report.reason };
-    });
-    return { ok: true, tasks: newest.filter((entry) => entry !== null), unread: Math.max(0, keys.length - MOST_LISTED) };
+      const form = look.ok ? look.view.forms.at(-1) : undefined;
+      if (!look.ok) unreadable += 1;
+      if (form?.caller === binding.instance.caller && form.instance === state.instance) own.push({ state, journal, form });
+    }
+    return { ok: true, tasks: own.slice(0, MOST_LISTED).map(entryOf), hasMore: own.length > MOST_LISTED, unreadable };
   };
 
   return Object.freeze({ plan, start, wait, status, result, cancel });

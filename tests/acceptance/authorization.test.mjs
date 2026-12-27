@@ -134,17 +134,17 @@ test(nameOf('S2-19'), () => {
   }
   for (const name of ['installation', 'caller']) assert.equal(codeOf(decide({ rights }, { limits: limitsOf({ [name]: null }) })), 'limit_unknown', name);
   assert.equal(codeOf(decide({ rights }, { backend: { confined: true, rights: narrow, guarantees: [] } })), 'capability_unavailable');
-  assert.equal(codeOf(decide({ rights, ...RESUMING }, { predecessor: { rights: narrow } })), 'resume_widens');
+  assert.equal(codeOf(decide({ rights, ...RESUMING }, { predecessor: { rights: narrow, named: [] } })), 'resume_widens');
   assert.equal(codeOf(decide({ rights: { write: ['./'] } }, { hostMode: 'plan' })), 'plan_mode');
 });
 
 test(nameOf('A1-04'), () => {
-  const readOnly = { predecessor: { rights: READ_ONLY } };
+  const readOnly = { predecessor: { rights: READ_ONLY, named: [] } };
   assert.deepEqual(decide(RESUMING, readOnly).effective, READ_ONLY);
   assert.equal(codeOf(decide({ ...RESUMING, rights: { write: ['./'] } }, readOnly)), 'resume_widens');
   assert.equal(codeOf(decide({ ...RESUMING, rights: { write: ['./'] }, labels: { role: 'writer' } }, readOnly)), 'resume_widens');
   assert.equal(codeOf(decide(RESUMING)), 'resume_unavailable');
-  assert.equal(codeOf(decide(RESUMING, { predecessor: { rights: null } })), 'resume_unavailable');
+  assert.equal(codeOf(decide(RESUMING, { predecessor: { rights: null, named: [] } })), 'resume_unavailable');
   for (const hostMode of ['plan', 'unheard-of', undefined, null]) assert.equal(codeOf(decide({ rights: { write: ['./'] } }, { hostMode })), 'plan_mode', String(hostMode));
   assert.deepEqual(exceeding(decide({ rights: { read: ['./'] } }, { hostMode: undefined }).effective, READ_ONLY), []);
 });

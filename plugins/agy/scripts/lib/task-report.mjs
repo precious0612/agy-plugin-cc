@@ -117,6 +117,9 @@ const textReached = ({ spawned, received, ended }, { left }, state) => {
   return spawned === undefined && (ended !== undefined || ['waiting', 'cancelled'].includes(state)) ? 'no' : 'unknown';
 };
 
+// Whether agy was started for the task itself. Before that the component may have asked it for its version and its rules, which carries nothing of the task.
+const taskRan = ({ spawned, ended }, state) => (spawned === undefined && ended === undefined && state === 'unknown' ? 'unknown' : spawned !== undefined);
+
 const openPointsOf = (checks, { form, left }, reached, isOver) => {
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
   const { given, report } = left.content ?? {};
@@ -173,7 +176,7 @@ export const reportOf = (facts) => {
     version: form.digest,
     ...end,
     isOver,
-    effects: { agyRan: own.spawned !== undefined, textReached: reached, project: 'The run had no way to write in it.' },
+    effects: { taskRan: taskRan(own, end.state), textReached: reached, project: 'The run had no way to write in it.' },
     at: { released: timeOf(own.release), ended: timeOf(own.ended) },
     notice: own.notice === undefined ? null : { channel: own.notice.channel, at: timeOf(own.notice), note: 'It was sent where the user can see it. Nobody can tell whether it was read.' },
     run: runOf(facts),

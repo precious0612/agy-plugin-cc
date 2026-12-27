@@ -18,7 +18,7 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f
  */
 export const columnsOf = (line) => Array.from(line).reduce((sum, letter) => sum + (WIDE.test(letter) ? 2 : 1), 0);
 
-const fitted = (write) => LENGTHS.map(write).find((line) => columnsOf(line) <= MOST_COLUMNS) ?? write(LENGTHS.at(-1));
+const fitted = (write) => LENGTHS.map((length) => write(length)).find((line) => columnsOf(line) <= MOST_COLUMNS) ?? write(LENGTHS.at(-1));
 
 /**
  * Finds the language of the person from the settings of the system.
@@ -26,7 +26,7 @@ const fitted = (write) => LENGTHS.map(write).find((line) => columnsOf(line) <= M
  * @param {Record<string, string | undefined>} env - The environment.
  * @returns {'en' | 'zh'} Chinese where the system says so, English everywhere else.
  */
-export const languageIn = ({ LC_ALL, LC_MESSAGES, LANG }) => (/^zh/i.test([LC_ALL, LC_MESSAGES, LANG].find((value) => value) ?? '') ? 'zh' : 'en');
+export const languageIn = ({ LC_ALL, LC_MESSAGES, LANG }) => (/^zh/i.test([LC_ALL, LC_MESSAGES, LANG].find(Boolean) ?? '') ? 'zh' : 'en');
 
 const isGranted = (right) => (Array.isArray(right) ? right.length > 0 : right);
 
@@ -57,16 +57,25 @@ const named = (text, most) => {
   return letters.length > most ? `${letters.slice(0, most - 1).join('')}…` : letters.join('');
 };
 
+const inBrackets = (open, text, close) => (text === null ? '' : `${open}${text}${close}`);
+const inSeries = (comma, ...parts) => parts.filter((part) => part !== null).join(comma);
+
 const PHRASES = Object.freeze({
   en: Object.freeze({
     files: (project) => `agy reads a copy of ${project}: no changes, web or commands; no secrets or ignored files.`,
     text: 'agy answers a text task: no files, no web, no commands.',
-    more: ({ task, role, model, effort, minutes, goesOn }) => `Goes to its model service. Task ${task}${role ? ` (${role})` : ''}, ${model ?? 'default model'}${effort ? `, ${effort}` : ''}, ${goesOn ? 'resumed, ' : ''}${minutes} min. Starts now.`,
+    more: ({ task, role, model, effort, minutes, goesOn }) => {
+      const how = inSeries(', ', model ?? 'default model', effort, goesOn ? 'resumed' : null, `${minutes} min`);
+      return `Goes to its model service. Task ${task}${inBrackets(' (', role, ')')}, ${how}. Starts now.`;
+    },
   }),
   zh: Object.freeze({
     files: (project) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。`,
     text: 'agy 将处理一段文字：不读文件，不联网查资料，不执行命令。',
-    more: ({ task, role, model, effort, minutes, goesOn }) => `内容会发给它的模型服务。任务 ${task}${role ? `（${role}）` : ''}，${model ?? '默认模型'}${effort ? `，${effort}` : ''}，${goesOn ? '续接，' : ''}最长 ${minutes} 分钟。即将开始。`,
+    more: ({ task, role, model, effort, minutes, goesOn }) => {
+      const how = inSeries('，', model ?? '默认模型', effort, goesOn ? '续接' : null, `最长 ${minutes} 分钟`);
+      return `内容会发给它的模型服务。任务 ${task}${inBrackets('（', role, '）')}，${how}。即将开始。`;
+    },
   }),
 });
 

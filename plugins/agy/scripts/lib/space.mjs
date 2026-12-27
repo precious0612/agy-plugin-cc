@@ -57,6 +57,25 @@ export const note = (state, reservation) => writeFileSync(join(privateFolder(fol
  */
 export const reservationsIn = (state) => namesIn(state).map((name) => parsed(name));
 
+const judged = (state, reservations, { task, bytes }, { limits = LIMITS, freeOf = freeBytes }) => {
+  const verdict = judge(usageOf(reservations, task), limits);
+  return verdict.ok && freeOf(state) < bytes ? refuse('quota_exceeded', 'The disk has less free space than this may need.', 'Make room on the disk; the component deletes nothing for it.') : verdict;
+};
+
+/**
+ * Finds out whether new objects of a task would get their space now. It reserves nothing, so another program can still be faster.
+ *
+ * @param {import('./state-root.mjs').OpenState} state - The open state.
+ * @param {string} task - The key of the task.
+ * @param {readonly import('./space-rule.mjs').Size[]} plans - The upper sizes of the objects.
+ * @param {{limits?: import('./space-rule.mjs').Limits, freeOf?: (state: object) => number}} [circumstances] - The limits, and how to ask for the free bytes of the disk.
+ * @returns {{ok: true, hints: string[]} | import('./refusal.mjs').Refusal} The hints, or the refusal that a reservation would get.
+ */
+export const wouldFit = (state, task, plans, circumstances = {}) => onDisk(() => {
+  const wanted = plans.map(({ bytes, entries }, index) => ({ task, object: `wanted-${index}`, bytes, entries, stage: 'reserved' }));
+  return judged(state, [...reservationsIn(state), ...wanted], { task, bytes: wanted.reduce((sum, { bytes }) => sum + bytes, 0) }, circumstances);
+});
+
 /**
  * Reserves the space of a registered object before anything is created.
  *
@@ -69,12 +88,11 @@ export const reservationsIn = (state) => namesIn(state).map((name) => parsed(nam
  * @returns {{ok: true, hints: string[]} | import('./refusal.mjs').Refusal} The hints, or the refusal, after which nothing is reserved.
  * @throws {Error} When the disk refuses a step; the reservation is taken back then.
  */
-export const reserve = (state, plan, { limits = LIMITS, freeOf = freeBytes } = {}) => {
+export const reserve = (state, plan, circumstances = {}) => {
   const reservation = { ...plan, stage: 'reserved' };
   note(state, reservation);
   try {
-    const verdict = judge(usageOf(reservationsIn(state), plan.task), limits);
-    const answer = verdict.ok && freeOf(state) < plan.bytes ? refuse('quota_exceeded', 'The disk has less free space than this object may need.', 'Make room on the disk; the component deletes nothing for it.') : verdict;
+    const answer = judged(state, reservationsIn(state), plan, circumstances);
     if (!answer.ok) remove(state, reservation);
     return answer;
   } catch (error) {

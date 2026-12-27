@@ -48,23 +48,37 @@ const workspaceFor = ({ workspace, asked }, workspaces) => {
   return { ok: true, path: workspaces.length === 1 ? workspaces[0] : '' };
 };
 
-const NEW_CONVERSATION = Object.freeze({ ok: true, conversation: null, rights: null });
-
-const earlierConversation = (request, workspace, state, look, env) => {
-  if (request.resume === null) return NEW_CONVERSATION;
+/**
+ * Finds the conversation that a request goes on with, and the project that it works on.
+ *
+ * WHY: what a conversation has seen stays in it. So a resumed one stays with its project, and what it saw there is judged by the rules that hold for that project now.
+ *
+ * @returns {{ok: true, workspace: string, from: import('./submission.mjs').SealedForm | null, conversation: string | null} | import('./refusal.mjs').Refusal} The project folder, and for a resumed conversation the earlier attempt and the id that agy gave to it; or the refusal.
+ */
+const originOf = (request, workspaces, state, look, env) => {
+  if (request.resume === null) {
+    const project = workspaceFor(request, workspaces);
+    return project.ok ? { ok: true, workspace: project.path, from: null, conversation: null } : project;
+  }
+  const from = look.view.forms.find(({ task }) => task.attempt === request.resume);
+  if (from === undefined) return refuse('resume_unavailable', 'This task has no such attempt.');
+  const { workspace } = from;
+  if (request.workspace !== null && request.workspace !== basename(workspace)) return refuse('resume_widens', 'A conversation stays with the project in which it began.', 'Start a new conversation for the other project.');
+  if (workspace !== '' && !workspaces.includes(workspace)) return refuse('resume_unavailable', 'The installation does not serve the project of this conversation any more.');
   const rules = workspace === '' ? { ok: true, closed: [] } : closedToAgents(env.HOME ?? homedir(), workspace);
   if (!rules.ok) return rules;
   const answerOf = (attempt) => leftBy(state, look.view, attempt).content;
-  return conversationFor(look, { attempt: request.task.attempt, resume: request.resume }, answerOf, isClosedBy(rules.closed));
+  const goesOn = conversationFor(look, { attempt: request.task.attempt, resume: request.resume }, answerOf, isClosedBy(rules.closed));
+  return goesOn.ok ? { ok: true, workspace, from, conversation: goesOn.conversation } : goesOn;
 };
 
-const decisionOn = (request, { binding, confinement }, remembered, earlier) => {
+const decisionOn = (request, { binding, confinement }, remembered, from) => {
   const { kind, limits, policy } = binding.instance;
   return authorize(request, {
     limits: { installation: limits, caller: limits, remembered, parent: null },
     hostMode: kind === 'host' ? 'default' : 'none',
     backend: { confined: confinement.ok, rights: BACKEND_RIGHTS, guarantees: GUARANTEES },
-    predecessor: earlier.rights === null ? null : { rights: earlier.rights },
+    predecessor: from === null ? null : { rights: from.effective, named: from.named },
     policy,
   });
 };
@@ -92,20 +106,18 @@ export const planTask = (situation, { request: raw, verdict = null }, { env, now
   const { state } = found;
   const { instance } = binding;
 
-  const workspace = workspaceFor(request, workspaces);
-  if (!workspace.ok) return against(workspace);
   const remembered = rememberedLimits(state, instance);
   if (!remembered.ok) return against(remembered);
   const id = request.task.id ?? `task-${randomBytes(DRAWN_BYTES).toString('hex')}`;
   const look = journalOf(state, taskKey({ instance: state.instance, caller: instance.caller, id })).look();
   if (!look.ok) return against(look);
-  const earlier = earlierConversation(request, workspace.path, state, look, env);
-  if (!earlier.ok) return against(earlier);
-  const decision = decisionOn(request, situation, remembered.limits, earlier);
+  const origin = originOf(request, workspaces, state, look, env);
+  if (!origin.ok) return against(origin);
+  const { workspace, from, conversation } = origin;
+  const decision = decisionOn(request, situation, remembered.limits, from);
   if (!decision.ok) return against(decision);
 
-  const origin = { instance: state.instance, caller: instance.caller, workspace: workspace.path };
-  const form = seal(origin, { ...request, task: { ...request.task, id } }, decision, earlier.conversation);
+  const form = seal({ instance: state.instance, caller: instance.caller, workspace }, { ...request, task: { ...request.task, id } }, decision, conversation);
   const { attempt } = form.task;
   const isKnown = look.view.forms.some(({ digest }) => digest === form.digest);
   // What was started before needs no check any more: the same request only gives the task as it stands.

@@ -46,15 +46,19 @@ const rootOf = (view, attempt) => {
 };
 
 /**
- * Lists the attempts that belong to one conversation.
+ * Finds out which attempts make up the conversation of an attempt.
  *
- * @param {import('./task-records.mjs').TaskView} view - What the records of the task say.
- * @param {number} attempt - One of its attempts.
- * @returns {number[]} All of them in their order; the first one began the conversation.
+ * An attempt that was given up or refused before agy started for it is no part of the conversation,
+ * because nothing of it can have come in.
+ *
+ * @param {{view: import('./task-records.mjs').TaskView, records: import('./task-records.mjs').TaskRecord[]}} look - What the records of the task say.
+ * @param {number} attempt - The attempt.
+ * @returns {{first: number, ran: number[]}} The attempt that began the conversation, and all attempts for which agy was started, in their order.
  */
-export const conversationOf = (view, attempt) => {
-  const root = rootOf(view, attempt);
-  return view.forms.map(({ task }) => task.attempt).filter((one) => rootOf(view, one) === root).sort((one, other) => one - other);
+export const conversationOf = ({ view, records }, attempt) => {
+  const first = rootOf(view, attempt);
+  const ran = records.filter((record) => record.kind === 'spawned' && rootOf(view, record.attempt) === first).map((record) => record.attempt);
+  return { first, ran };
 };
 
 /**
@@ -66,13 +70,12 @@ export const conversationOf = (view, attempt) => {
  * @param {{view: import('./task-records.mjs').TaskView, records: import('./task-records.mjs').TaskRecord[]}} look - What the records of the task say.
  * @param {{attempt: number, resume: number}} request - The new attempt and the earlier one.
  * @param {(attempt: number) => object | null} answerOf - Gives what an attempt left, or null when that cannot be read.
- * @param {(path: string) => boolean} isClosed - Tells for a file of the project whether the user's own rules close it now.
- * @returns {{ok: true, conversation: string, rights: import('./rights.mjs').Rights} | import('./refusal.mjs').Refusal} The conversation with the rights that it had, or the refusal.
+ * @param {(path: string) => boolean} isClosed - Tells for a file of the project of the conversation whether the user's own rules close it now.
+ * @returns {{ok: true, conversation: string} | import('./refusal.mjs').Refusal} The id that agy gave to the conversation, or the refusal.
  */
-export const conversationFor = ({ view, records }, { attempt, resume }, answerOf, isClosed) => {
-  const form = formOf(view, resume);
-  if (!form) return refuse('resume_unavailable', 'This task has no such attempt.');
-  const members = conversationOf(view, resume).filter((one) => one < attempt);
+export const conversationFor = (look, { attempt, resume }, answerOf, isClosed) => {
+  const { records } = look;
+  const members = conversationOf(look, resume).ran.filter((one) => one < attempt);
   const ends = members.map((one) => endOfAttempt(records, one));
   if (ends.includes(undefined)) return refuse('resume_unavailable', 'An attempt of this conversation is still at work, or nobody knows how it ended.');
   if (ends.some(({ code }) => code === 'foreign_step')) return refuse('resume_unavailable', 'The conversation took a step outside of its rights.');
@@ -82,5 +85,5 @@ export const conversationFor = ({ view, records }, { attempt, resume }, answerOf
   if (answers.includes(null) || !isReceived || !isConversation(conversation)) return refuse('resume_unavailable', 'That attempt left no conversation that can go on.');
   const offered = answers.flatMap(({ given }) => given?.project?.files ?? []);
   if (offered.some(({ path }) => isClosed(path))) return refuse('resume_outdated', 'A rule of yours now closes a file that the conversation was offered.', 'Start a new conversation.');
-  return { ok: true, conversation, rights: form.effective };
+  return { ok: true, conversation };
 };

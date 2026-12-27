@@ -81,9 +81,11 @@ test('a run that never happened leaves an answer that says so, with the reason, 
 
 test('a lack of space refuses the start and never costs an answer that the model already gave', async (t) => {
   const place = installed(t);
+  // The room was there when the server looked, and somebody else takes it before the supervisor comes.
+  const grant = await claimed(place);
   const taken = addObject(place.state, place.journal, { area: 'work', path: 'earlier', class: 'run', shape: 'tree', bytes: 200 * 1024 * 1024, entries: 1 }, { now: Date.now });
   assert.equal(taken.ok, true);
-  assert.deepEqual([(await use(place, await claimed(place))).code, countsOf(place)], ['quota_exceeded', [0, 0, 0, []]]);
+  assert.deepEqual([(await use(place, grant)).code, countsOf(place)], ['quota_exceeded', [0, 0, 0, []]]);
 });
 
 test('a grant that cannot be used leaves no record, and one that was used is used up', async (t) => {

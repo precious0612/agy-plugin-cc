@@ -58,7 +58,7 @@ const digestOf = (text) => createHash('sha256').update(text).digest('hex');
 export const joined = (pieces) => {
   const whole = pieces[0]?.whole;
   const isRight = ({ whole: other, part }, index) => other.sha256 === whole.sha256 && part.number === index + 1 && Buffer.byteLength(part.text) === part.bytes && digestOf(part.text) === part.sha256;
-  if (whole === undefined || pieces.length !== whole.parts || !pieces.every(isRight)) throw new Error('A part of the answer is missing or was changed.');
+  if (pieces.length !== whole?.parts || !pieces.every((piece, index) => isRight(piece, index))) throw new Error('A part of the answer is missing or was changed.');
   const text = pieces.map(({ part }) => part.text).join('');
   if (Buffer.byteLength(text) !== whole.bytes || digestOf(text) !== whole.sha256) throw new Error('The parts do not make the whole answer.');
   return text;

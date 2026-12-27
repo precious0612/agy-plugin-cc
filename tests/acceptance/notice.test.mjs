@@ -92,7 +92,7 @@ test(nameOf('S3-10'), () => {
     const name = (letters, most) => randomString(random, letters, most) || 'x';
     const hostile = 'aZ09._- /\\\n\r\t\u001b[31m中文é😀.。:;Approved';
     const request = requestOf({ rights: random() < 0.7 ? { read: ['./'] } : {}, task: { id: name('aZ9_-', 128), attempt: 1000 }, ...(random() < 0.5 ? { resume: 999 } : {}), options: { model: 'model-a', effort: 'high' } });
-    const decision = authorize(request, circumstances({ predecessor: { rights: { ...circumstances().limits.caller, write: [], commands: false } } }));
+    const decision = authorize(request, circumstances({ predecessor: { rights: { ...circumstances().limits.caller, write: [], commands: false }, named: [] } }));
     if (!decision.ok) return;
     const form = seal({ instance: 'i', caller: 'c', workspace: `/base/${name(hostile.replaceAll('/', ''), 60)}` }, request, decision, request.resume === null ? null : 'c');
     for (const language of ['en', 'zh']) {
@@ -114,7 +114,7 @@ test(nameOf('S3-13'), async (t) => {
   const report = await call('status', { task: { id: form.task.id } });
   assert.deepEqual([report.checks.find(({ id }) => id === 'notice').state, report.notice], ['FAILED', null]);
   assert.match(report.openPoints[0], /^This attempt started without a notice\./);
-  assert.deepEqual(report.effects, { agyRan: true, textReached: 'unknown', project: 'The run had no way to write in it.' });
+  assert.deepEqual(report.effects, { taskRan: true,textReached: 'unknown', project: 'The run had no way to write in it.' });
   // Asking again tells the same and adds no notice afterwards.
   const again = await call('start', { request: { protocol: 1, text: place.text, task: { id: form.task.id } } });
   assert.deepEqual([again.isNew, again.notice, recordsOf(place).length], [false, null, before]);
@@ -245,7 +245,7 @@ test(nameOf('J1-05'), async (t) => {
   const signedOut = async (text) => { rmSync(place.token); return place.say(text); };
   assert.equal((await place.submit({ task: { id: 'mine' } }, { say: signedOut })).code, 'sign_in_needed');
   const report = await place.call('status', { task: { id: 'mine' } });
-  assert.deepEqual([report.state, report.effects.agyRan, report.effects.textReached, startsOf(place)], ['waiting', false, 'no', 0]);
+  assert.deepEqual([report.state, report.effects.taskRan, report.effects.textReached, startsOf(place)], ['waiting', false, 'no', 0]);
   appendFileSync(place.token, 'synthetic sign-in\n');
   assert.equal((await place.through({ task: { id: 'mine' } })).state, 'completed', 'the same request starts it now');
 });
