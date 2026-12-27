@@ -3,26 +3,26 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { confine, guardedPath, storedPath } from '../../plugins/agy/scripts/lib/confine.mjs';
+import { LIMITS, confine, guardedPath, storedPath } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { forAll, randomString } from '../generators.mjs';
 import { makeTempDir } from '../helpers.mjs';
 import { SECRET, describeTree, finish, listenOutside, runConfined, stage } from './stage.mjs';
 
-const PROVIDER = { darwin: 'sandbox-exec', linux: 'bubblewrap' }[process.platform];
+const HOLDS = { darwin: { ok: true, provider: 'sandbox-exec', limits: [LIMITS.PROCESS_ENVIRONMENTS] }, linux: { ok: true, provider: 'bubblewrap', limits: [LIMITS.VM_SOCKETS, LIMITS.KERNEL_KEYRING] } }[process.platform];
 const NONE = Object.freeze({ read: [], write: [], keep: [], deny: [], network: false, services: [] });
 const nativeWith = (reserved) => (rules, program) => confine(rules, program, reserved);
 const shell = (script, cwd, ...args) => ({ command: '/bin/sh', args: ['-c', script, 'sh', ...args], cwd });
 
 test('Confinement check: the rules of agy and of the executor hold on this host', async (t) => {
   const place = stage(t);
-  assert.deepEqual(await checkConfinement(nativeWith(place.reserved), place.executor, makeTempDir(t)), { ok: true, provider: PROVIDER, localServices: false });
-  assert.deepEqual(await checkConfinement(nativeWith(place.reserved), place.agy, makeTempDir(t)), { ok: true, provider: PROVIDER, localServices: true });
+  assert.deepEqual(await checkConfinement(nativeWith(place.reserved), place.executor, makeTempDir(t)), { ...HOLDS, localServices: false });
+  assert.deepEqual(await checkConfinement(nativeWith(place.reserved), place.agy, makeTempDir(t)), { ...HOLDS, localServices: true });
 });
 
 test('Confinement check: the check fails as soon as one deny rule is missing', async (t) => {
@@ -31,9 +31,12 @@ test('Confinement check: the check fails as soon as one deny rule is missing', a
     return checkConfinement(nativeWith([]), { ...NONE, read: [folder], deny: deny ? [{ path: join(folder, 'outside'), kind: 'folder' }] : [] }, folder);
   };
   const blind = (lost) => (rules, program) => confine({ ...rules, [lost]: [] }, program, []);
-  const guardedFault = { ok: false, code: 'confinement_unavailable', reason: 'the program changed a protected path inside its work folder' };
-  for (const lost of ['keep', 'deny']) assert.deepEqual(await checkConfinement(blind(lost), NONE, makeTempDir(t)), guardedFault, lost);
-  assert.deepEqual(await answerFor(true), { ok: true, provider: PROVIDER, localServices: false });
+  for (const lost of ['keep', 'deny']) {
+    const answer = await checkConfinement(blind(lost), NONE, makeTempDir(t));
+    assert.equal(answer.ok, false, lost);
+    assert.match(answer.reason, lost === 'keep' ? /changed a protected path/ : /changed a protected path|read a file outside its view/, lost);
+  }
+  assert.deepEqual(await answerFor(true), { ...HOLDS, localServices: false });
   assert.deepEqual(await answerFor(false), { ok: false, code: 'confinement_unavailable', reason: 'the program read a file outside its view' });
 });
 
@@ -125,7 +128,7 @@ test('Confinement: the program cannot replace its own work folder by a link', as
   const place = stage(t);
   const run = await runConfined(place.executor, shell('cd /; rm -rf "$1"; rmdir "$1"; mv "$1" "$1-old"; ln -s "$2" "$1"; echo tried', place.work, place.work, place.state), place.reserved);
   assert.equal(run.stdout, 'tried\n', run.stderr);
-  assert.equal(storedPath(place.work).path, place.work);
+  assert.equal(storedPath(place.work), place.work);
 });
 
 test('Confinement: a guarded path under another letter case is protected, and a grant through a link opens the real folder only', async (t) => {
@@ -144,8 +147,10 @@ test('Confinement: a guarded path under another letter case is protected, and a 
 test('Confinement: a program outside every grant does not start', async (t) => {
   const place = stage(t);
   const tool = join(place.home, 'tool');
-  cpSync('/bin/echo', tool, { dereference: true });
-  const start = shell('"$1" started; echo tried', place.work, tool);
+  // WHY: on some Linux systems the small tools are one program that depends on its name, so a copy under another name does not work.
+  copyFileSync(process.platform === 'darwin' ? '/bin/echo' : '/usr/bin/perl', tool);
+  chmodSync(tool, 0o755);
+  const start = shell(process.platform === 'darwin' ? '"$1" started; echo tried' : `"$1" -e 'print "started\n"'; echo tried`, place.work, tool);
   assert.equal((await finish(start)).stdout, 'started\ntried\n');
   for (const kind of ['executor', 'agy']) assert.equal((await runConfined(place[kind], start, place.reserved)).stdout, 'tried\n', kind);
 });

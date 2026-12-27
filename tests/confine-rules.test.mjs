@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { confine, guardedPath, storedPath } from '../plugins/agy/scripts/lib/confine.mjs';
+import { LIMITS, confine, guardedPath, storedPath } from '../plugins/agy/scripts/lib/confine.mjs';
 import { agyRules, executorRules, isWithin } from '../plugins/agy/scripts/lib/confine-rules.mjs';
 import { forAll, randomString } from './generators.mjs';
 import { makeTempDir } from './helpers.mjs';
@@ -259,7 +259,7 @@ test('Confinement: one complete Linux command line', () => {
     '--perms 0000 --tmpfs /srv/work/token --remount-ro /srv/work/token --remount-ro / --chdir /srv/work -- /bin/tool --flag value',
   ].join(' ');
   assert.equal(text, `${isolation} ${system} ${task}`);
-  assert.deepEqual([line.provider, line.command, line.cwd, line.env], ['bubblewrap', '/usr/bin/bwrap', '/srv/work', { LANG: 'C' }]);
+  assert.deepEqual([line.provider, line.limits, line.command, line.cwd, line.env], ['bubblewrap', [LIMITS.VM_SOCKETS, LIMITS.KERNEL_KEYRING], '/usr/bin/bwrap', '/srv/work', { LANG: 'C' }]);
   assert.equal(lineOf({ ...SAMPLE, network: false }, 'linux', TOOL).args.join(' '), `${isolation} --unshare-net ${system} ${task}`);
 });
 
@@ -270,7 +270,7 @@ test('Confinement: one complete macOS command line', () => {
     '-D', 'READ0=/srv/view', '-D', 'WRITE0=/srv/work', '-D', 'KEEP0=/srv/work/a/settings', '-D', `DENY0=${STATE}`, '-D', 'DENY1=/srv/work/token',
   ]);
   assert.deepEqual(line.args.slice(at + 2), ['--', '/bin/tool', '--flag', 'value']);
-  assert.deepEqual([line.provider, line.command, line.cwd], ['sandbox-exec', '/usr/bin/sandbox-exec', '/srv/work']);
+  assert.deepEqual([line.provider, line.limits, line.command, line.cwd], ['sandbox-exec', [LIMITS.PROCESS_ENVIRONMENTS], '/usr/bin/sandbox-exec', '/srv/work']);
   const shortened = (profile) => profile.split('\n').map((text) => (text.startsWith('(allow sysctl-read (sysctl-name "') || /^\(allow file-read\* (?:\(literal|process-exec\* file-map-executable \(subpath "\/usr)/.test(text) ? `${text.slice(0, 40)}...` : text));
   const base = [
     '(version 1)', '(deny default)', '(allow process-fork)', '(allow signal process-info* (target same-sandbox))',

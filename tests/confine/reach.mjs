@@ -33,5 +33,6 @@ export const ROUTES = Object.freeze(['process', 'shell', 'hook', 'connector', 's
 
 if (process.argv[1] === SELF) {
   const [planText, route] = process.argv.slice(2);
-  await (route ? reach(JSON.parse(planText), route) : everyRoute(planText));
+  if (route) await reach(JSON.parse(planText), route);
+  else await everyRoute(planText);
 }

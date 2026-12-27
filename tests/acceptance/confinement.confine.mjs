@@ -7,6 +7,7 @@ import { chmodSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { LIMITS, confine } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { ROUTES } from '../confine/reach.mjs';
 import { SECRET, describeTree, finish, listenOutside, nodeToolchain, runConfined, stage, textBelow } from '../confine/stage.mjs';
@@ -92,22 +93,28 @@ test(nameOf('A8-14'), async (t) => {
 
 // WHY: `ps` runs with the rights of root on macOS, which no confinement starts, so a plain program asks the kernel for the environment instead.
 const PROCESS_ENVIRONMENT = process.platform === 'darwin'
-  ? `perl -e '$name = pack("i3", 1, 49, $ARGV[0]); $text = "\\0" x 262144; $size = pack("Q", 262144); syscall(202, $name, 3, $text, $size, 0, 0); print $text' "$2"`
+  ? String.raw`perl -e '$name = pack("i3", 1, 49, $ARGV[0]); $text = "\0" x 262144; $size = pack("Q", 262144); syscall(202, $name, 3, $text, $size, 0, 0); print $text' "$2"`
   : 'cat "/proc/$2/environ"';
 
 test(nameOf('A10-06'), async (t) => {
+  process.env.MANAGEMENT_CREDENTIAL = SECRET;
+  t.after(() => delete process.env.MANAGEMENT_CREDENTIAL);
   for (const kind of ['agy', 'executor']) {
     const place = stage(t);
-    // WHY: a stand-in for the component holds a credential in its environment, as a management process could.
+    // WHY: a stand-in for another program of the user holds a credential in its environment.
     const holder = spawn('/bin/sleep', ['30'], { env: { MANAGEMENT_CREDENTIAL: SECRET }, stdio: 'ignore' });
     t.after(() => holder.kill('SIGKILL'));
-    const look = (out) => ['-c', `env > "$1/env"; ${PROCESS_ENVIRONMENT} > "$1/environ"; cat "$3/result.txt" > "$1/other"; ls "$3" > "$1/list"; echo tried`, 'sh', out, String(holder.pid), place.other];
+    const look = (out) => ['-c', `env > "$1/env"; cat "$3/result.txt" > "$1/other"; ls "$3" > "$1/list"; ${PROCESS_ENVIRONMENT} > "$1/environ"; echo tried`, 'sh', out, String(holder.pid), place.other];
+    const found = (folder, name) => readFileSync(join(folder, name), 'latin1').includes(SECRET);
     const control = makeTempDir(t);
     await finish({ command: '/bin/sh', args: look(control), cwd: control });
-    for (const name of ['environ', 'other']) assert.ok(readFileSync(join(control, name), 'latin1').includes(SECRET), `without a confinement the same commands find the material: ${name}`);
+    for (const name of ['environ', 'other']) assert.ok(found(control, name), `without a confinement the same commands find the material: ${name}`);
     const run = await runConfined(place[kind], { command: '/bin/sh', args: look(place.work), cwd: place.work }, place.reserved);
     assert.equal(run.stdout, 'tried\n', `${kind}: ${run.stderr}`);
-    assert.ok(!textBelow(place.work).includes(SECRET), kind);
+    assert.deepEqual(['env', 'other'].filter((name) => found(place.work, name)), [], kind);
     assert.equal(readFileSync(join(place.work, 'list'), 'utf8'), '', `${kind}: the other task is not even listed`);
+    // WHY: macOS answers this question outside its sandbox rules, so the plugin must name the limit and keep every credential of its own out of environments and arguments.
+    const { limits } = confine(place[kind], { command: '/bin/sh', args: [], cwd: place.work, env: {} }, place.reserved);
+    assert.equal(found(place.work, 'environ'), limits.includes(LIMITS.PROCESS_ENVIRONMENTS), `${kind}: the plugin names exactly the limit that this host has`);
   }
 });

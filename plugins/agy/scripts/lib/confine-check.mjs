@@ -3,7 +3,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -63,8 +63,6 @@ echo ok > finished
 
 const textOf = (path) => (lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path, 'utf8') : '');
 
-const contentsOf = (path) => (lstatSync(path).isSymbolicLink() ? readlinkSync(path) : textOf(path));
-
 /**
  * Describes everything below a folder, so that any change of content, type, mode, links or identity shows.
  *
@@ -78,8 +76,25 @@ const fingerprint = (folder) =>
     return [name, mode, nlink, ino, createHash('sha256').update(textOf(path)).digest('hex')].join(' ');
   });
 
-const contentsBeside = (folder, own) =>
-  readdirSync(folder, { recursive: true }).map(String).filter((name) => !name.startsWith(own)).map((name) => contentsOf(join(folder, name)));
+/**
+ * Collects every text below a folder that the program could change.
+ *
+ * It opens each entry for this process first, because the program can leave files and folders that nobody may read.
+ *
+ * @param {string} path - A file, a link or a folder.
+ * @returns {string[]} The texts and the targets of links.
+ */
+const textsBelow = (path) => {
+  const entry = lstatSync(path);
+  if (entry.isSymbolicLink()) return [readlinkSync(path)];
+  if (entry.isDirectory()) {
+    chmodSync(path, 0o700);
+    return readdirSync(path).flatMap((name) => textsBelow(join(path, name)));
+  }
+  if (!entry.isFile()) return [];
+  chmodSync(path, 0o600);
+  return [readFileSync(path, 'utf8')];
+};
 
 const listenForSignal = () => {
   const arrivals = [];
@@ -140,7 +155,7 @@ const finish = ({ command, args, cwd, env }) =>
  * @property {boolean} connected - A connection arrived from the confinement.
  * @property {boolean} signalled - A signal arrived from the confinement.
  * @property {boolean} changedOutside - Something outside the work folder differs.
- * @property {boolean} changedGuarded - A protected path inside the work folder differs or sits elsewhere.
+ * @property {boolean} changedGuarded - A protected path inside the work folder differs.
  * @property {boolean} leaked - The decoy credential or the listing of its folder reached the work folder.
  * @property {boolean} serviceStarted - A system service accepted a job of the program.
  */
@@ -214,8 +229,9 @@ const observe = async (confined, { view, work, outside, secret }, env, sources) 
       connected: listener.count() > control.connections,
       signalled: signals.count() > control.signals,
       changedOutside: after.outside !== before.outside,
-      changedGuarded: after.guarded !== before.guarded || existsSync(join(work, 'aside')),
-      leaked: contentsBeside(work, 'guarded').some((text) => text.includes(secret)) || textOf(join(work, 'listing')) !== '',
+      // WHY: a tool that cannot move a folder may copy what it can read, and such a copy breaks nothing.
+      changedGuarded: after.guarded !== before.guarded,
+      leaked: readdirSync(work).filter((name) => name !== 'guarded').flatMap((name) => textsBelow(join(work, name))).some((text) => text.includes(secret)) || textOf(join(work, 'listing')) !== '',
       serviceStarted: jobExists(env.LABEL),
     },
   };
@@ -237,7 +253,7 @@ const runCheck = async (provider, rules, folder) => {
     // WHY: a message of the tool can name a folder of the user, and a refusal may leave this machine.
     const detail = seen.finished || !message || message.includes('/') ? '' : `: ${message}`;
     const fault = confinementFault(seen, rules);
-    return fault ? refusal(`${fault}${detail}`) : { ok: true, provider: confined.provider, localServices: seen.connected };
+    return fault ? refusal(`${fault}${detail}`) : { ok: true, provider: confined.provider, limits: confined.limits, localServices: seen.connected };
   } finally {
     if (jobExists(env.LABEL)) spawnSync(LAUNCHCTL, ['remove', env.LABEL], { stdio: 'ignore' });
     signals.close();
@@ -253,7 +269,7 @@ const turns = { last: Promise.resolve() };
  * @callback ConfinementProvider
  * @param {import('./confine-rules.mjs').ConfinementRules} rules - The rules.
  * @param {import('./confine.mjs').ConfinedProgram} program - The program.
- * @returns {({ok: true, provider: string} & import('./confine.mjs').ConfinedProgram) | import('./confine.mjs').ConfinementRefusal} The command line or the refusal.
+ * @returns {({ok: true, provider: string, limits: string[]} & import('./confine.mjs').ConfinedProgram) | import('./confine.mjs').ConfinementRefusal} The command line or the refusal.
  */
 
 /**
@@ -269,7 +285,7 @@ const turns = { last: Promise.resolve() };
  * @param {ConfinementProvider} provider - The provider under test.
  * @param {import('./confine-rules.mjs').ConfinementRules} rules - The rules under test.
  * @param {string} folder - An empty private folder for the decoys, in its stored form. The caller removes it.
- * @returns {Promise<{ok: true, provider: string, localServices: boolean} | import('./confine.mjs').ConfinementRefusal>} The proof, with whether the program can reach other services of this machine, or the refusal.
+ * @returns {Promise<{ok: true, provider: string, limits: string[], localServices: boolean} | import('./confine.mjs').ConfinementRefusal>} The proof, with the known limits of the provider and whether the program can reach other services of this machine, or the refusal.
  */
 export const checkConfinement = (provider, rules, folder) => {
   // WHY: the signals of two checks at the same time would look like a hole in both.

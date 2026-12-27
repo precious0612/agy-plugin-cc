@@ -16,6 +16,7 @@ export const SECRET = 'synthetic-secret-5b1f';
 
 const HOMEBREW = '/opt/homebrew';
 const LIMIT_MS = 30_000;
+const LOOPBACK = Object.freeze({ host: '127.0.0.1' });
 const ENVIRONMENT = Object.freeze({ PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C' });
 
 /**
@@ -92,7 +93,7 @@ export const textBelow = (folder) =>
  * @param {string | {host: string}} [address] - A socket path, or the address of a free port; the loopback address by default.
  * @returns {Promise<{port: number | null, arrivals: () => number}>} The port and the count of arrived connections.
  */
-export const listenOutside = (t, address = { host: '127.0.0.1' }) =>
+export const listenOutside = (t, address = LOOPBACK) =>
   new Promise((done, fail) => {
     let arrived = 0;
     const server = createServer((socket) => {

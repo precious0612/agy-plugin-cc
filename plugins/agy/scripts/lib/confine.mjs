@@ -39,12 +39,22 @@ export const CONFINEMENT_UNAVAILABLE = 'confinement_unavailable';
  */
 export const refusal = (reason) => ({ ok: false, code: CONFINEMENT_UNAVAILABLE, reason });
 
+/** The known ways out that a mechanism cannot close. A caller must show them with every ability that rests on it. */
+export const LIMITS = Object.freeze({
+  /** The start environment and the arguments of other programs of the same user are readable. */
+  PROCESS_ENVIRONMENTS: 'process_environments_readable',
+  /** Sockets between a virtual machine and its host stay reachable without a network. */
+  VM_SOCKETS: 'vm_sockets_reachable',
+  /** The key ring that the kernel keeps for the login session stays reachable. */
+  KERNEL_KEYRING: 'kernel_keyring_reachable',
+});
+
 // WHY: the tools are fixed system paths, because a search along PATH could find a program that confines nothing.
 const MECHANISMS = Object.freeze({
   // WHY: a missing path has no stored name yet, so a file with another letter case could take its place.
-  darwin: { provider: 'sandbox-exec', tools: ['/usr/bin/sandbox-exec'], argsOf: seatbeltArgs, guardable: ['file', 'folder'] },
+  darwin: { provider: 'sandbox-exec', tools: ['/usr/bin/sandbox-exec'], argsOf: seatbeltArgs, guardable: ['file', 'folder'], limits: [LIMITS.PROCESS_ENVIRONMENTS] },
   // WHY: Linux drops the protection of a single file as soon as an editor outside saves the file by replacing it.
-  linux: { provider: 'bubblewrap', tools: ['/usr/bin/bwrap', '/usr/local/bin/bwrap'], argsOf: bubblewrapArgs, guardable: ['folder'] },
+  linux: { provider: 'bubblewrap', tools: ['/usr/bin/bwrap', '/usr/local/bin/bwrap'], argsOf: bubblewrapArgs, guardable: ['folder'], limits: [LIMITS.VM_SOCKETS, LIMITS.KERNEL_KEYRING] },
 });
 
 /**
@@ -81,7 +91,7 @@ export const guardedPath = (path) => {
  * @param {ConfinedProgram} program - The program; its working folder lies in a grant.
  * @param {string[]} reserved - The folders that no grant may contain: the home folder and the data root.
  * @param {{platform?: string, exists?: (path: string) => boolean}} [host] - The host; this machine by default.
- * @returns {({ok: true, provider: string} & ConfinedProgram) | ConfinementRefusal} The command line, with the same working folder and environment, or the refusal.
+ * @returns {({ok: true, provider: string, limits: string[]} & ConfinedProgram) | ConfinementRefusal} The command line, with the same working folder and environment, or the refusal.
  */
 export const confine = (rules, program, reserved, { platform = process.platform, exists = existsSync } = {}) => {
   const mechanism = MECHANISMS[platform];
@@ -93,5 +103,5 @@ export const confine = (rules, program, reserved, { platform = process.platform,
   if (!program.env) return refusal('the program names no environment');
   const command = mechanism.tools.find(exists);
   if (!command) return refusal(`${mechanism.provider} is not installed`);
-  return { ok: true, provider: mechanism.provider, command, args: mechanism.argsOf(rules, program), cwd: program.cwd, env: program.env };
+  return { ok: true, provider: mechanism.provider, limits: mechanism.limits, command, args: mechanism.argsOf(rules, program), cwd: program.cwd, env: program.env };
 };
