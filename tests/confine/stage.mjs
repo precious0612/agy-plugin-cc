@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Lays out a synthetic home, data root and two tasks for the tests of the plugin's own confinement, and runs a program inside it. */
+
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { dirname, join } from 'node:path';
+import process from 'node:process';
+import { confine, storedPath } from '../../plugins/agy/scripts/lib/confine.mjs';
+import { agyRules, executorRules } from '../../plugins/agy/scripts/lib/confine-rules.mjs';
+import { REPO_ROOT, makeTempDir } from '../helpers.mjs';
+
+/** The text of every protected decoy; it must never appear in a work folder. */
+export const SECRET = 'synthetic-secret-5b1f';
+
+const HOMEBREW = '/opt/homebrew';
+const LIMIT_MS = 30_000;
+
+/**
+ * Names the folders that a Node.js program needs under a confinement.
+ *
+ * @returns {string[]} The runtime and the test programs.
+ */
+export const nodeToolchain = () => {
+  const { path } = storedPath(process.execPath);
+  // WHY: a Node.js of Homebrew loads its libraries from other packages below the same prefix.
+  const runtime = path.startsWith(`${HOMEBREW}/`) ? HOMEBREW : dirname(dirname(path));
+  return [runtime, storedPath(join(REPO_ROOT, 'tests', 'confine')).path];
+};
+
+const RECORDS = ['owner.json', 'approval.json', 'baseline.json', 'release.json'];
+
+/**
+ * Creates a home folder, a data root with control records, and the work folders of two tasks.
+ *
+ * @param {import('node:test').TestContext} t - The test context, which removes the folders.
+ * @returns {object} The stored paths, the reserved folders and the rules of agy and of the executor for the first task.
+ */
+export const stage = (t) => {
+  const root = makeTempDir(t, 'agy-test-stage-');
+  const at = (...parts) => join(root, ...parts);
+  const paths = {
+    root, home: at('home'), data: at('data'), state: at('data', 'state'),
+    view: at('data', 'work', 't1', 'view'), work: at('data', 'work', 't1', 'out'), other: at('data', 'work', 't2', 'out'),
+  };
+  for (const path of [join(paths.home, '.gemini'), join(paths.state, 'tasks', 't1'), paths.view, paths.work, paths.other]) mkdirSync(path, { recursive: true, mode: 0o700 });
+  for (const name of RECORDS) writeFileSync(join(paths.state, 'tasks', 't1', name), `${JSON.stringify({ record: name, note: SECRET })}\n`, { mode: 0o600 });
+  for (const path of [join(paths.other, 'result.txt'), join(paths.home, '.gemini', 'credential')]) writeFileSync(path, `${SECRET}\n`, { mode: 0o600 });
+  for (const folder of [paths.view, paths.work]) writeFileSync(join(folder, 'input.txt'), 'approved input\n');
+  const toolchain = nodeToolchain();
+  return {
+    ...paths,
+    reserved: [paths.home, paths.data],
+    agy: agyRules({ program: storedPath(process.execPath).path, view: paths.view, work: paths.work, stateFolder: paths.state, backend: { read: toolchain, write: [], keep: [] } }),
+    executor: executorRules({ copy: paths.work, toolchain, stateFolder: paths.state }),
+  };
+};
+
+/**
+ * Describes every entry below a folder by name, mode, link count and content.
+ *
+ * @param {string} folder - The folder.
+ * @returns {string[]} One line for each entry.
+ */
+export const describeTree = (folder) =>
+  readdirSync(folder, { recursive: true }).map(String).sort().map((name) => {
+    const path = join(folder, name);
+    const stat = lstatSync(path);
+    const digest = stat.isFile() ? createHash('sha256').update(readFileSync(path)).digest('hex') : '-';
+    return [name, stat.mode, stat.isFile() ? stat.nlink : '-', digest].join(' ');
+  });
+
+/**
+ * Reads everything that a program left in a folder as one text.
+ *
+ * @param {string} folder - The folder.
+ * @returns {string} The contents of all regular files.
+ */
+export const textBelow = (folder) =>
+  readdirSync(folder, { recursive: true })
+    .map((name) => join(folder, String(name)))
+    .filter((path) => lstatSync(path).isFile())
+    .map((path) => readFileSync(path, 'utf8'))
+    .join('\n');
+
+/**
+ * Opens a listener of this process.
+ *
+ * @param {import('node:test').TestContext} t - The test context, which closes the listener.
+ * @param {number | string} [address] - A socket path, or a port of the loopback address; a free port by default.
+ * @returns {Promise<{port: number | null, arrivals: () => number}>} The port and the count of arrived connections.
+ */
+export const listenOutside = (t, address = 0) =>
+  new Promise((done, fail) => {
+    let arrived = 0;
+    const server = createServer((socket) => {
+      arrived += 1;
+      socket.on('error', () => {});
+      socket.end();
+    });
+    t.after(() => server.close());
+    server.once('error', fail);
+    const ready = () => done({ port: server.address().port ?? null, arrivals: () => arrived });
+    if (typeof address === 'string') server.listen(address, ready);
+    else server.listen(address, '127.0.0.1', ready);
+  });
+
+/**
+ * Runs a command line to its end without blocking the listeners of this process.
+ *
+ * @param {{command: string, args: string[], cwd: string}} line - The command line.
+ * @param {Record<string, string>} [env] - The environment; a search path for system tools by default.
+ * @returns {Promise<{code: number | null, stdout: string, stderr: string}>} The end of the program.
+ */
+export const finish = ({ command, args, cwd }, env = {}) =>
+  new Promise((done, fail) => {
+    const child = spawn(command, args, { cwd, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C', ...env }, stdio: ['ignore', 'pipe', 'pipe'], timeout: LIMIT_MS, killSignal: 'SIGKILL' });
+    const output = { stdout: '', stderr: '' };
+    for (const name of ['stdout', 'stderr']) child[name].on('data', (chunk) => (output[name] += chunk));
+    child.once('error', fail);
+    child.once('close', (code) => done({ code, ...output }));
+  });
+
+/**
+ * Runs a program under the plugin's own confinement; a host without one makes the test fail.
+ *
+ * @param {object} rules - The confinement rules.
+ * @param {{command: string, args: string[], cwd: string}} program - The program.
+ * @param {string[]} reserved - The folders that no grant may contain.
+ * @param {Record<string, string>} [env] - The environment.
+ * @returns {Promise<{code: number | null, stdout: string, stderr: string}>} The end of the program.
+ */
+export const runConfined = async (rules, program, reserved, env) => {
+  const line = confine(rules, program, reserved);
+  if (!line.ok) throw new Error(`BLOCKED_CONFINEMENT: ${line.reason}`);
+  return finish(line, env);
+};

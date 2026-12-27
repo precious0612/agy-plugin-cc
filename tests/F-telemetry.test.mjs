@@ -9,8 +9,8 @@ import { PLUGIN_ROOT } from './helpers.mjs';
 
 const SCRIPTS = join(PLUGIN_ROOT, 'scripts');
 const NETWORK_MODULES = ['http', 'https', 'http2', 'tls', 'dgram'];
-// WHY: the execution context probes a loopback listen to detect the sandbox, and it is the only module that may load node:net.
-const NET_USERS = new Set(['lib/context.mjs']);
+// WHY: the execution context probes a loopback listen to detect the sandbox, and the confinement check listens on loopback for a connection that must not arrive.
+const NET_USERS = ['lib/confine-check.mjs', 'lib/context.mjs'];
 
 const walk = (dir) =>
   readdirSync(dir).flatMap((name) => {
@@ -37,6 +37,12 @@ test('no plugin script calls fetch or opens a WebSocket', () => {
   for (const { name, code } of scripts) assert.doesNotMatch(code, /\bfetch\s*\(|\bWebSocket\b|\bXMLHttpRequest\b/, name);
 });
 
-test('only the execution context loads node:net', () => {
-  for (const { name, code } of scripts.filter((script) => !NET_USERS.has(script.name))) assert.equal(loads(code, 'net'), false, name);
+test('only the two loopback listeners load node:net, and they take nothing from it that can connect', () => {
+  const users = scripts.filter(({ code }) => loads(code, 'net'));
+  assert.deepEqual(users.map(({ name }) => name).sort(), NET_USERS);
+  for (const { name, code } of users) {
+    assert.match(code, /^import \{ createServer \} from 'node:net';$/m, name);
+    assert.equal(code.match(/node:net/g).length, 1, name);
+    for (const [, target] of code.matchAll(/\.listen\(([^)]*)/g)) assert.match(target, /127\.0\.0\.1/, name);
+  }
 });

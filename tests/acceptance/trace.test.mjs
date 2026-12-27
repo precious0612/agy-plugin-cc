@@ -30,7 +30,8 @@ const withoutBlockComments = (text) => text.split('/*').map((part, index) => (in
 const testedIdsIn = (text) => Array.from(withoutBlockComments(text).matchAll(REGISTRATION), (match) => match[2]);
 
 const testedIds = readdirSync(FOLDER)
-  .filter((name) => name.endsWith('.test.mjs'))
+  // WHY: the cases that need a real confinement run in the CI job for it, not in the parallel suite.
+  .filter((name) => name.endsWith('.test.mjs') || name.endsWith('.confine.mjs'))
   .flatMap((name) => testedIdsIn(readFileSync(join(FOLDER, name), 'utf8')));
 
 test('Acceptance list: every case has an id, a step and a title of its own', () => {

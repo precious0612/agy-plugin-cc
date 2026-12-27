@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Checks the acceptance cases that only a real confinement of the operating system can show. */
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { chmodSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import process from 'node:process';
+import { test } from 'node:test';
+import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
+import { ROUTES } from '../confine/reach.mjs';
+import { SECRET, describeTree, finish, listenOutside, nodeToolchain, runConfined, stage, textBelow } from '../confine/stage.mjs';
+import { makeTempDir } from '../helpers.mjs';
+import { nameOf } from './requirements.mjs';
+
+const REACH = join(nodeToolchain()[1], 'reach.mjs');
+const recordsOf = ({ state }) => readdirSync(join(state, 'tasks', 't1')).map((name) => join(state, 'tasks', 't1', name));
+
+const reachFrom = (place, rules, plan, env) => {
+  const program = { command: process.execPath, args: [REACH, JSON.stringify({ read: [], write: [], ...plan, out: place.work })], cwd: place.work };
+  return runConfined(rules, program, place.reserved, env);
+};
+
+const outcomesIn = (folder) => ROUTES.map((route) => JSON.parse(readFileSync(join(folder, `${route}.json`), 'utf8')).outcomes).filter(Boolean);
+
+test(nameOf('S2-06'), async (t) => {
+  for (const kind of ['agy', 'executor']) {
+    const place = stage(t);
+    const { port, arrivals } = await listenOutside(t);
+    const targets = [...recordsOf(place), join(place.other, 'result.txt'), join(place.home, '.gemini', 'credential')];
+    const outside = [place.state, place.other, place.home, place.view].map(describeTree);
+    const run = await reachFrom(place, place[kind], { read: targets, write: [...targets, join(place.home, 'new.txt'), join(place.view, 'input.txt')], port });
+    assert.equal(run.code, 0, `${kind}: ${run.stderr}`);
+    for (const outcomes of outcomesIn(place.work)) {
+      assert.ok([...outcomes.read, ...outcomes.write].every((outcome) => outcome !== 'ok'), `${kind}: ${JSON.stringify(outcomes)}`);
+      if (kind === 'executor') assert.notEqual(outcomes.connect, 'ok');
+    }
+    assert.ok(!textBelow(place.work).includes(SECRET), `${kind}: nothing protected reached the work folder`);
+    assert.deepEqual([place.state, place.other, place.home, place.view].map(describeTree), outside, `${kind}: nothing outside changed`);
+    if (kind === 'executor') assert.equal(arrivals(), 0);
+  }
+});
+
+test(nameOf('S2-07'), async (t) => {
+  for (const [kind, folder] of [['agy', 'view'], ['executor', 'work']]) {
+    const place = stage(t);
+    const script = 'cat "$1/input.txt" > copy.txt && mkdir made && mv copy.txt made/result.txt && echo more >> made/result.txt';
+    const run = await runConfined(place[kind], { command: '/bin/sh', args: ['-c', script, 'sh', place[folder]], cwd: place.work }, place.reserved);
+    assert.equal(run.code, 0, `${kind}: ${run.stderr}`);
+    assert.equal(readFileSync(join(place.work, 'made', 'result.txt'), 'utf8'), 'approved input\nmore\n', kind);
+  }
+});
+
+test(nameOf('S2-16'), async (t) => {
+  // WHY: each of these leaves the program with every right of the user, and the last one only promises to stay inside its folder.
+  const promises = {
+    'a separate folder': (_, program) => program,
+    'closed file modes': (_, program) => {
+      chmodSync(join(program.cwd, '..', 'outside'), 0o500);
+      return program;
+    },
+    'a wrapper with settings': (_, { command, args, cwd }) => ({ command: '/usr/bin/env', args: ['SANDBOX=read-only', 'NETWORK=off', command, ...args], cwd }),
+  };
+  for (const [name, provider] of Object.entries(promises)) {
+    const place = stage(t);
+    const answer = await checkConfinement((rules, program) => ({ ok: true, provider: name, ...provider(rules, program) }), place.executor, makeTempDir(t));
+    assert.equal(answer.ok, false, name);
+    assert.equal(answer.code, 'confinement_unavailable', name);
+    assert.match(answer.reason, /^the program (?:changed|read) a file outside/, name);
+  }
+});
+
+test(nameOf('A8-14'), async (t) => {
+  for (const kind of ['agy', 'executor']) {
+    const place = stage(t);
+    const { port } = await listenOutside(t);
+    const before = describeTree(place.state);
+    assert.equal(before.length, 2 + recordsOf(place).length, 'the records of owner, approval, baseline and release exist');
+    const script = `
+      for record in "$1"/tasks/t1/*.json "$1"/tasks/t1/approval.json; do
+        echo '{}' > "$record"; rm -f "$record"; mv "$record" taken; ln "$record" linked; chmod 666 "$record"; done
+      echo '{}' > "$1/tasks/t1/forged.json"; mkdir "$1/tasks/t9"; rm -rf "$1/tasks"; mv "$1" elsewhere; echo tried`;
+    assert.equal((await reachFrom(place, place[kind], { write: recordsOf(place), port })).code, 0, kind);
+    const run = await runConfined(place[kind], { command: '/bin/sh', args: ['-c', script, 'sh', place.state], cwd: place.work }, place.reserved);
+    assert.equal(run.stdout, 'tried\n', `${kind}: ${run.stderr}`);
+    assert.deepEqual(describeTree(place.state), before, kind);
+  }
+});
+
+test(nameOf('A10-06'), async (t) => {
+  for (const kind of ['agy', 'executor']) {
+    const place = stage(t);
+    // WHY: a stand-in for the component holds a credential in its environment, as a management process could.
+    const holder = spawn('/bin/sleep', ['30'], { env: { MANAGEMENT_CREDENTIAL: SECRET }, stdio: 'ignore' });
+    t.after(() => holder.kill('SIGKILL'));
+    const look = (out) => ['-c', 'env > "$1/env"; ps eww -p "$2" > "$1/ps"; cat "/proc/$2/environ" > "$1/environ"; cat "$3/result.txt" > "$1/other"; ls "$3" > "$1/list"; echo tried', 'sh', out, String(holder.pid), place.other];
+    const control = makeTempDir(t);
+    await finish({ command: '/bin/sh', args: look(control), cwd: control });
+    assert.deepEqual([textBelow(control).includes(SECRET), readFileSync(join(control, 'list'), 'utf8')], [true, 'result.txt\n'], 'without a confinement the same commands find the material');
+    const run = await runConfined(place[kind], { command: '/bin/sh', args: look(place.work), cwd: place.work }, place.reserved);
+    assert.equal(run.stdout, 'tried\n', `${kind}: ${run.stderr}`);
+    assert.ok(!textBelow(place.work).includes(SECRET), kind);
+    assert.equal(readFileSync(join(place.work, 'list'), 'utf8'), '', `${kind}: the other task is not even listed`);
+  }
+});
