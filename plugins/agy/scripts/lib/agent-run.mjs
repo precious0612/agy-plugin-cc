@@ -66,7 +66,17 @@ export const layOut = (folder) => {
  * @typedef {{state: 'refused' | 'cancelled' | 'lost', code: string, reached: import('./diagnosis.mjs').Reached} | {state: 'ran', reached: 'task', version: string, facts: object, stop: object | null, foreign: string | null, writers: 'stopped' | 'unproven', processes: object[], startup: object, billing: object}} RunReport
  */
 
-const writersAfter = ({ groupAliveAtEnd, survivors, finalCensus }) => (groupAliveAtEnd === false && survivors.length === 0 && finalCensus.isRead ? 'stopped' : 'unproven');
+/**
+ * Tells whether every program of a run is known to have ended.
+ *
+ * WHY: a program is met only in a list in which agy stands as well. So after a list that could not be
+ * read, or without any list that names agy, one that nobody met can still be writing.
+ *
+ * @param {import('./backend-print.mjs').PrintDrain} drain - What was found after the end of agy.
+ * @returns {'stopped' | 'unproven'} The answer.
+ */
+export const writersAfter = ({ groupAliveAtEnd, survivors, wasListed, failures }) =>
+  (groupAliveAtEnd === false && survivors.length === 0 && wasListed && failures.every(({ check }) => check !== 'census') ? 'stopped' : 'unproven');
 
 const linesOf = (text, source) => (text ?? '').split('\n').filter((line) => line.trim() !== '').map((line) => ({ source, text: line }));
 

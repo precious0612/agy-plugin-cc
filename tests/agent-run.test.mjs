@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { askAgent, versionIn } from '../plugins/agy/scripts/lib/agent-questions.mjs';
+import { writersAfter } from '../plugins/agy/scripts/lib/agent-run.mjs';
 import { endOf } from '../plugins/agy/scripts/lib/job-supervisor.mjs';
 import { spawnDetached } from '../plugins/agy/scripts/lib/process.mjs';
 import { FIXTURES, makeTempDir } from './helpers.mjs';
@@ -302,7 +303,12 @@ test('the log of agy stays only as a masked copy where agy cannot write, also wh
   }
 });
 
-test('programs that cannot be listed are never called stopped', async (t) => {
+test('programs are called stopped only when each list could be read, agy stood in one, and none is left', async (t) => {
+  const fine = { groupAliveAtEnd: false, survivors: [], wasListed: true, failures: [] };
+  assert.equal(writersAfter(fine), 'stopped');
+  assert.equal(writersAfter({ ...fine, failures: [{ check: 'signal' }] }), 'stopped', 'a signal that found nobody any more');
+  for (const change of [{ groupAliveAtEnd: true }, { groupAliveAtEnd: null }, { survivors: [{}] }, { wasListed: false }, { failures: [{ check: 'signal' }, { check: 'census' }] }]) assert.equal(writersAfter({ ...fine, ...change }), 'unproven', JSON.stringify(change));
+  // A host that gives no list proves nothing, whatever the run looked like.
   const { report } = await runHere(placeOf(t));
-  assert.equal(report.writers, report.facts.drain.finalCensus.isRead ? 'stopped' : 'unproven');
+  assert.equal(report.writers, NEEDS_LIST.skip ? 'unproven' : 'stopped', JSON.stringify(report.facts.drain));
 });

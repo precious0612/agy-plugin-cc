@@ -7,7 +7,7 @@ import { encodeTurn, noticeOf, toEvent, toFacts } from './agy-events.mjs';
 import { binaryIdentity, sameIdentity } from './agy-install.mjs';
 import { startupFacts } from './agy-signatures.mjs';
 import { commandTool } from './agy-tools.mjs';
-import { census, groupAlive, identity, killTreeIfSame, signalGroup, signalGroupIfSame } from './process.mjs';
+import { census, groupAlive, killTreeIfSame, signalGroup, signalGroupIfSame } from './process.mjs';
 import { redact } from './redact.mjs';
 import { stop } from './refusal.mjs';
 import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.mjs';
@@ -62,7 +62,8 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  * @property {boolean} pipesClosed - Whether both pipes closed within the pipe bound.
  * @property {'natural' | 'stop'} end - A natural end, which waits for the recorded groups first, or a stop, which contains at once.
  * @property {import('./supervision.mjs').LedgerEntry[]} survivors - The recorded processes still alive after the final census.
- * @property {{at: string, liveMembers: number, isRead: boolean}} finalCensus - The final census of the recorded processes; without a read list it proves nothing.
+ * @property {{at: string, liveMembers: number}} finalCensus - The final census of the recorded processes.
+ * @property {boolean} wasListed - Whether agy itself stood in a census. Its other processes are found only through it.
  * @property {object[]} failures - The failed signals and census reads with their reasons.
  * @property {string} completedAt - When containment ended, in ISO 8601.
  */
@@ -96,7 +97,6 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  */
 
 const POSIX = process.platform !== 'win32';
-const POLL_MS = 50;
 const MIB = 1024 * 1024;
 
 // The most output of one run that is taken, unless a caller sets other limits. Everything that agy says is kept in memory until the run ends.
@@ -119,15 +119,6 @@ const settlesWithin = (promise, boundMs) =>
   });
 
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
-
-const IDENTITY_READS = 3;
-
-const identityWithRetry = async (pid, left = IDENTITY_READS) => {
-  const found = await identity(pid);
-  if (found || left <= 1) return found;
-  await delay(POLL_MS);
-  return identityWithRetry(pid, left - 1);
-};
 
 const isoOrNull = (ms) => (ms === null ? null : iso(ms));
 
@@ -286,8 +277,9 @@ const runTracker = ({ platform, limits, version, emit, agyPid, whenFirst, whenRe
   };
   const takeCensus = async () => {
     const snapshot = await safeCensus();
-    // WHY: a failed identity read at the spawn leaves agy unrecorded; the census child of this program with agy's pid records it instead.
-    state.agy ??= snapshot.entries.find((entry) => entry.identity.pid === agyPid && entry.parentPid === process.pid)?.identity ?? null;
+    // WHY: the program that was started can hand over to agy, which keeps the number and changes the name. Until its end was seen the number belongs to nobody else, so each list names it anew.
+    const listed = snapshot.entries.find((entry) => entry.identity.pid === agyPid && entry.parentPid === process.pid);
+    if (listed && (state.agy === null || !state.exited)) state.agy = listed.identity;
     // WHY: agy writes a step event before it starts the step's processes, so the lines that arrived during the census are read first.
     await yieldToReads();
     if (snapshot.error) state.failures.push({ check: 'census', at: iso(snapshot.takenAtMs), reason: snapshot.error });
@@ -405,7 +397,7 @@ const waitForEmpty = async (tracker, planOf, boundMs, pollMs) => {
  * @param {object} tracker - The run tracker.
  * @param {'natural' | 'stop'} end - How the run ended.
  * @param {import('./supervision.mjs').Bounds} limits - The bounds of the run.
- * @returns {Promise<{signals: object[], survivors: object[], finalCensus: {at: string, liveMembers: number, isRead: boolean}}>} The containment report.
+ * @returns {Promise<{signals: object[], survivors: object[], finalCensus: {at: string, liveMembers: number}}>} The containment report.
  */
 const contain = async (tracker, end, limits) => {
   // WHY: containment runs after the exit event, so agy itself is reaped, also when a failed census cannot show it gone.
@@ -415,14 +407,11 @@ const contain = async (tracker, end, limits) => {
   const terms = waited.live.length > 0 ? await endPlan(waited, 'SIGTERM') : [];
   const afterTerm = terms.length > 0 ? await waitForEmpty(tracker, planOf, limits.descendantGraceMs, poll) : waited;
   const kills = afterTerm.live.length > 0 ? await endPlan(afterTerm, 'SIGKILL') : [];
-  const lookNow = async () => {
-    const snapshot = await tracker.censusNow();
-    return { ...planOf(snapshot), isRead: !snapshot.error };
-  };
+  const lookNow = async () => planOf(await tracker.censusNow());
   const final = await lookNow();
   const retries = final.live.length > 0 ? await endPlan(final, 'SIGKILL') : [];
   const settled = retries.length > 0 ? await delay(limits.census.survivorRecheckMs).then(lookNow) : final;
-  return { signals: [...terms, ...kills, ...retries], survivors: settled.live, finalCensus: { at: iso(), liveMembers: settled.live.length, isRead: settled.isRead } };
+  return { signals: [...terms, ...kills, ...retries], survivors: settled.live, finalCensus: { at: iso(), liveMembers: settled.live.length } };
 };
 
 /**
@@ -540,9 +529,6 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
     if (promptSent) tracker.state.promptSentAtMs = Date.now();
     // A failure of the hand-over reaches the caller with the facts of the run.
   }).catch(() => {});
-  const processIdentity = await identityWithRetry(child.pid);
-  // WHY: the census at init can fill the identity during the failed reads, and a failed read must not erase it.
-  tracker.state.agy = processIdentity ? { pid: processIdentity.pid, startedAt: processIdentity.startedAt, command: processIdentity.command } : tracker.state.agy;
   void tracker.censusNow().then(tracker.schedule);
   const facts = (async () => {
     const exit = await exited;
@@ -565,6 +551,7 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
       end,
       survivors: contained.survivors,
       finalCensus: contained.finalCensus,
+      wasListed: tracker.state.ledger.some(({ origin }) => origin === 'agy'),
       failures: [...tracker.state.failures, ...contained.signals.filter((signal) => !signal.sent).map((signal) => ({ check: 'signal', pid: signal.pid, reason: signal.reason }))],
       completedAt: iso(),
     };
