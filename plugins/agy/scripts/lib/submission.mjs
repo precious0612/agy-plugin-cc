@@ -17,6 +17,7 @@ import { parseTaskId, taskKey } from './task-identity.mjs';
  * @property {string} workspace - The workspace that the paths refer to.
  * @property {{id: string, key: string, attempt: number}} task - The task, its local key and the attempt.
  * @property {import('./rights.mjs').Rights} effective - What the task may do.
+ * @property {string[]} named - The files and folders that the request itself named for reading, without the whole workspace. Only these are read although git ignores them.
  * @property {string[]} omitted - The rights that the task gets less of than asked or inherited.
  * @property {string[]} needsApproval - The rights that a person must approve.
  * @property {string[]} require - The guarantees without which the task must not start.
@@ -39,7 +40,7 @@ const partOf = (text) => ({ sha256: textDigest(text), bytes: Buffer.byteLength(t
  * @param {import('./authorize.mjs').Decision} decision - The decision on exactly this request.
  * @returns {Readonly<SealedForm>} The sealed form.
  */
-export const seal = ({ instance, caller, workspace }, request, { effective, omitted, needsApproval }) => {
+export const seal = ({ instance, caller, workspace }, request, { effective, named, omitted, needsApproval }) => {
   const content = {
     protocol: PROTOCOL,
     operation: 'task',
@@ -48,6 +49,7 @@ export const seal = ({ instance, caller, workspace }, request, { effective, omit
     workspace,
     task: { id: request.task.id, key: taskKey({ instance, caller, id: request.task.id }), attempt: request.task.attempt },
     effective,
+    named,
     omitted,
     needsApproval,
     require: request.require,
@@ -82,6 +84,7 @@ const FORM_FIELDS = Object.freeze({
   workspace: isText,
   task: isPlain,
   effective: (value) => rightsProblem(value) === null,
+  named: (value) => rightsProblem({ read: value }, { asked: true }) === null && !value.includes('./'),
   omitted: isNames,
   needsApproval: isNames,
   require: (value) => Array.isArray(value) && value.every(isText),
@@ -112,4 +115,4 @@ export const isSealedForm = (value) =>
  * @param {SealedForm} form - The form.
  * @returns {{version: string, scope: string}} The two digests.
  */
-export const versionOf = ({ input, resume, options, effective }) => ({ version: digestOf({ input, resume, options }), scope: digestOf(effective) });
+export const versionOf = ({ input, resume, options, effective, named }) => ({ version: digestOf({ input, resume, options }), scope: digestOf({ effective, named }) });

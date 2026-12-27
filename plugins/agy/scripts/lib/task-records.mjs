@@ -16,6 +16,9 @@ const isAction = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$
 const isObject = (value) => typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
 const isInode = (value) => typeof value === 'string' && /^\d{1,20}$/.test(value);
 const isOneOf = (values) => (value) => values.includes(value);
+// The own proof of a channel: a few whole numbers whose meaning only the channel knows.
+const isEvidence = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length <= 8 && Object.entries(value).every(([name, number]) => /^[a-zA-Z]\w{0,31}$/.test(name) && isWhole(number));
 // WHY: small letters alone keep two places from being one on a disk that does not tell letter cases apart.
 const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{0,63}(?:\.[a-z0-9]{1,8})?)(?:\/[a-z0-9][a-z0-9_-]{0,63}(?:\.[a-z0-9]{1,8})?){0,3}$/.test(value);
 
@@ -24,11 +27,12 @@ const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{
  *
  * An object is a file or folder that the task owns: it is registered with its place and its upper
  * size, then created, then sealed with its real size and digest; or it is withdrawn before it
- * exists. A record on a form names the form by its digest. A start and a cancel also name the task
+ * exists. A record on a form names the form by its digest. A notice names its channel, the moment
+ * when it was complete, and what the channel itself needs to judge it. A start and a cancel also name the task
  * and the attempt, so the same attempt cannot start again under a form that was sealed anew.
  *
  * @typedef {{kind: 'prepared', at: number, sealed: import('./submission.mjs').SealedForm}
- *   | {kind: 'notice', form: string, action: string, firstAt: number, lastAt: number, messages: number}
+ *   | {kind: 'notice', form: string, action: string, channel: string, at: number, evidence: Record<string, number>}
  *   | {kind: 'receipt', form: string, action: string, at: number}
  *   | {kind: 'approval', form: string, source: 'native_prompt', at: number}
  *   | {kind: 'release', form: string, task: string, attempt: number, action: string, at: number}
@@ -41,7 +45,7 @@ const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{
 
 const FIELDS = new Map(Object.entries({
   prepared: { at: isWhole, sealed: isSealedForm },
-  notice: { form: isDigest, action: isAction, firstAt: isWhole, lastAt: isWhole, messages: isCount },
+  notice: { form: isDigest, action: isAction, channel: isAction, at: isWhole, evidence: isEvidence },
   receipt: { form: isDigest, action: isAction, at: isWhole },
   // WHY: the list of sources is closed, so no text of a model, a log or another program can ever count as an approval.
   approval: { form: isDigest, source: isOneOf(['native_prompt']), at: isWhole },
@@ -65,14 +69,6 @@ export const isTaskRecord = (record) => {
   const known = Object.entries(fields);
   return Object.keys(record).length === known.length + 1 && known.every(([name, fits]) => fits(record[name]));
 };
-
-/**
- * Names the moment for which a record speaks.
- *
- * @param {TaskRecord} record - The record.
- * @returns {number} The time in milliseconds; for a notice that of its last message.
- */
-export const timeOf = (record) => record.at ?? record.lastAt;
 
 /**
  * An object of a task as its records describe it.

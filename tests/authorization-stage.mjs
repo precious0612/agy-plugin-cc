@@ -109,22 +109,41 @@ export const startOf = (form, fields = {}) => ({ kind: 'release', form: form.dig
 export const cancelOf = (form, fields = {}) => ({ kind: 'cancel', form: form.digest, task: form.task.key, attempt: form.task.attempt, at: NOW - 1, ...fields });
 
 /**
- * Builds a notice that ran for three seconds and ended just now.
+ * The channels of a stand-in host. The first shows a notice at once and as long as anybody needs it; the second shows it for one second; the third can fail to show it.
  *
- * @param {object} form - The sealed form.
- * @param {object} [fields] - The fields that differ.
- * @returns {object} The record.
+ * WHY: the core must work with any host, so its tests use none of the real ones.
  */
-export const noticeFor = (form, fields = {}) => ({ kind: 'notice', form: form.digest, action: 'run', firstAt: NOW - 3000, lastAt: NOW - 1000, messages: 3, ...fields });
+export const CHANNELS = Object.freeze({
+  lasting: Object.freeze({ level: 'channel_emitted', wasGiven: () => true, isCurrent: () => true }),
+  brief: Object.freeze({ level: 'channel_emitted', wasGiven: () => true, isCurrent: ({ at }, moment) => moment - at <= 1000 }),
+  unsure: Object.freeze({ level: 'host_receipt', wasGiven: ({ evidence }) => evidence.shown === 1, isCurrent: ({ evidence }) => evidence.shown === 1 }),
+});
 
 /**
- * Builds an approval of a sealed form.
+ * Builds a notice that was complete two seconds ago and still counts.
  *
  * @param {object} form - The sealed form.
  * @param {object} [fields] - The fields that differ.
  * @returns {object} The record.
  */
-export const approvalOf = (form, fields = {}) => ({ kind: 'approval', form: form.digest, source: 'native_prompt', at: NOW - 5000, ...fields });
+export const noticeFor = (form, fields = {}) => ({ kind: 'notice', form: form.digest, action: 'run', channel: 'lasting', at: NOW - 2000, evidence: {}, ...fields });
+
+/**
+ * Builds an approval of a sealed form that was given after the notice.
+ *
+ * @param {object} form - The sealed form.
+ * @param {object} [fields] - The fields that differ.
+ * @returns {object} The record.
+ */
+export const approvalOf = (form, fields = {}) => ({ kind: 'approval', form: form.digest, source: 'native_prompt', at: NOW - 1000, ...fields });
+
+/**
+ * Builds what counts at the moment of a start, as the installation and the component supply it.
+ *
+ * @param {object} [fields] - The parts that differ.
+ * @returns {object} The moment.
+ */
+export const momentOf = (fields = {}) => ({ now: NOW, channels: CHANNELS, approvalMs: 600_000, verdict: null, verdictKeys: null, ...fields });
 
 /**
  * Creates a signer of verdicts.

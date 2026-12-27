@@ -423,7 +423,4 @@ test('records count as protected only when every fact speaks for it', () => {
   ];
   for (const [fields, parts] of doubts) assert.equal(basisOf(facts(fields, parts)), 'unprotected', JSON.stringify([fields, parts]));
   assert.equal(basisOf(facts({ look: { records: [], files: [], folders: [] } })), 'unprotected', 'no record proves nothing');
-  const notice = facts();
-  notice.look.records[1] = { kind: 'notice', firstAt: 50, lastAt: 200 };
-  assert.equal(basisOf(notice), 'protected', 'a notice speaks for the time of its last message');
 });

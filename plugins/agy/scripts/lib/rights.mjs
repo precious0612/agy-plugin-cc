@@ -25,7 +25,14 @@ const HOST_LIMIT = 253;
 const ASKED_ENTRIES = 200;
 const KNOWN_ENTRIES = 2000;
 
-const pathCovers = (outer, inner) => outer === WORKSPACE || outer === inner || (outer.endsWith('/') && inner.startsWith(outer));
+/**
+ * Tells whether one path entry covers another.
+ *
+ * @param {string} outer - An entry such as `./`, `src/` or `README.md`.
+ * @param {string} inner - Another entry, or a path in the workspace.
+ * @returns {boolean} True when everything that `inner` means lies in `outer`.
+ */
+export const pathCovers = (outer, inner) => outer === WORKSPACE || outer === inner || (outer.endsWith('/') && inner.startsWith(outer));
 const domainCovers = (outer, inner) => outer === inner || (outer.startsWith('*.') && inner.endsWith(outer.slice(1)));
 
 // WHY: control characters could break or reverse a line, so a notice would show another path than the one that is meant. A path is no pattern, so `*` and `?` would grant something other than their writer expects.

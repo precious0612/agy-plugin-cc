@@ -8,12 +8,12 @@ import { authorize } from '../plugins/agy/scripts/lib/authorize.mjs';
 import { canonicalJson, digestOf } from '../plugins/agy/scripts/lib/canonical.mjs';
 import { verdictProblem } from '../plugins/agy/scripts/lib/precondition.mjs';
 import { REMEDIES, refuse } from '../plugins/agy/scripts/lib/refusal.mjs';
-import { APPROVAL_MS, NOTICE_FRESH_MS, NOTICE_MS, NOTICE_SPREAD_MS, mayRelease } from '../plugins/agy/scripts/lib/release-rule.mjs';
+import { mayRelease } from '../plugins/agy/scripts/lib/release-rule.mjs';
 import { TEXT_LIMIT, parseRequest } from '../plugins/agy/scripts/lib/request.mjs';
 import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, rightsProblem } from '../plugins/agy/scripts/lib/rights.mjs';
 import { settledState } from '../plugins/agy/scripts/lib/settlement.mjs';
 import { isIntact, versionOf } from '../plugins/agy/scripts/lib/submission.mjs';
-import { ALL_RIGHTS, NOW, OPTIONS, approvalOf, cancelOf, chainOf, circumstances, limitsOf, noticeFor, rawRequest, requestOf, sealedOf, signer, startOf } from './authorization-stage.mjs';
+import { ALL_RIGHTS, CHANNELS, NOW, OPTIONS, approvalOf, cancelOf, chainOf, circumstances, limitsOf, momentOf, noticeFor, rawRequest, requestOf, sealedOf, signer, startOf } from './authorization-stage.mjs';
 import { forAll } from './generators.mjs';
 
 const PATHS = ['./', 'src/', 'src/lib/', 'src/lib/a.mjs', 'src/b.mjs', 'srcs/', 'docs/', 'README.md', 'src'];
@@ -55,6 +55,19 @@ test('the meet of two rights allows exactly what both allow, in its shortest for
       assert.deepEqual([inOthers, meet[name]], [[], [...new Set(meet[name])].sort()], name);
     }
   });
+});
+
+test('what a request names for reading stays known beside a wider right, grants nothing more and binds the verdict', () => {
+  const namedOf = (read, around) => authorize(requestOf({ rights: { read } }), circumstances(around)).named;
+  assert.deepEqual(namedOf(['./', 'dist/x/', 'a.log', 'dist/x/']), ['a.log', 'dist/x/']);
+  assert.deepEqual([namedOf(['./']), namedOf([]), namedOf(['src/'])], [[], [], ['src/']]);
+  // The entries of a limit are no wish of the request, and what a limit takes away is not named either.
+  const limited = { limits: limitsOf({ installation: { ...ALL_RIGHTS, read: ['src/', 'dist/'] } }), policy: { trusted: true, standing: NO_RIGHTS, narrower: true } };
+  assert.deepEqual(authorize(requestOf({ rights: { read: ['./', 'dist/x/', 'docs/'] }, optional: ['read'] }), circumstances(limited)).named, ['dist/x/']);
+  const [plain, named] = [sealedOf({ rights: { read: ['./'] } }), sealedOf({ rights: { read: ['./', 'dist/'] } })];
+  assert.deepEqual([plain.effective, plain.named, named.named], [named.effective, [], ['dist/']]);
+  assert.notEqual(plain.digest, named.digest);
+  assert.notEqual(versionOf(plain).scope, versionOf(named).scope);
 });
 
 test('combined lists that no later step would accept are refused at once', () => {
@@ -279,38 +292,139 @@ test('a digest ignores the order of keys and nothing else', () => {
 test('a sealed form tells a missing context from an empty one', () => {
   assert.equal(sealedOf().input.context, null);
   assert.equal(sealedOf({ context: '' }).input.context.bytes, 0);
+  assert.equal(isIntact(sealedOf({ context: '' })), true);
 });
 
-const release = (form, records, moment = {}) => codeOf(mayRelease(form, 'run', chainOf(records), { now: NOW, verdict: null, verdictKeys: null, ...moment }));
+const answer = (form, records, moment = {}, action = 'run') => mayRelease(form, action, chainOf(records), momentOf(moment));
+const release = (...call) => codeOf(answer(...call));
 
-test('a notice counts only for its form and action, often enough, long enough and recent', () => {
+test('a notice counts only for its form and action, when its channel says so, and only through a channel that the installation accepts', () => {
   const form = sealedOf();
-  const withNotice = (fields) => release(form, [noticeFor(form, fields)]);
+  const withNotice = (fields, moment) => release(form, [noticeFor(form, fields)], moment);
   assert.equal(withNotice({}), 'ok');
-  assert.equal(withNotice({ firstAt: NOW - NOTICE_MS, lastAt: NOW }), 'ok');
-  assert.equal(withNotice({ firstAt: NOW - 60_000, lastAt: NOW - NOTICE_FRESH_MS }), 'ok');
-  assert.equal(withNotice({ lastAt: NOW - 3000 + NOTICE_SPREAD_MS }), 'ok');
-  const useless = [{ firstAt: NOW - NOTICE_MS + 1 }, { messages: 2 }, { lastAt: NOW - 3000 }, { lastAt: NOW - 3000 + NOTICE_SPREAD_MS - 1 }, { firstAt: NOW - 60_000, lastAt: NOW - NOTICE_FRESH_MS - 1 }, { lastAt: NOW + 1 }, { firstAt: NOW - 4000, lastAt: NOW - 5000 }, { action: 'version' }, { form: sealedOf({ text: 'other' }).digest }];
+  assert.equal(withNotice({ at: NOW }), 'ok', 'at once, without any delay');
+  assert.equal(withNotice({ at: 0 }), 'ok', 'the core knows no age; only the channel does');
+  assert.equal(withNotice({ channel: 'brief', at: NOW - 1000 }), 'ok');
+  const useless = [{ at: NOW + 1 }, { channel: 'brief', at: NOW - 1001 }, { channel: 'unknown' }, { channel: 'constructor' }, { channel: 'to_string' }, { action: 'version' }, { form: sealedOf({ text: 'other' }).digest }];
   for (const fields of useless) assert.equal(withNotice(fields), 'notice_missing', JSON.stringify(fields));
   assert.equal(release(form, []), 'notice_missing');
+  const nowhere = answer(form, [noticeFor(form)], { channels: {} });
+  assert.deepEqual([nowhere.code, nowhere.reason], ['notice_missing', 'No verified channel can show a notice on this host.']);
+  // The host is examined before anybody is asked to approve something that could not start.
+  const changing = sealedOf({ rights: { write: ['src/'] } });
+  for (const records of [[], [noticeFor(changing), approvalOf(changing)]]) for (const channels of [{}, undefined, null]) assert.equal(release(changing, records, { channels }), 'notice_missing');
+});
+
+test('a faulty channel opens nothing and does not stop the component', async () => {
+  const [plain, changing] = [sealedOf(), sealedOf({ rights: { write: ['src/'] } })];
+  const sound = CHANNELS.lasting;
+  const answers = [undefined, null, 0, 1, 'yes', {}, [], Promise.resolve(true)];
+  const failsLater = async () => { throw new Error('lost'); };
+  const faulty = [
+    null, {}, 'x', ...answers.map((value) => ({ wasGiven: () => value, isCurrent: () => value })),
+    { wasGiven: () => { throw new Error('x'); }, isCurrent: () => { throw new Error('x'); } }, { wasGiven: failsLater, isCurrent: failsLater },
+  ];
+  for (const lasting of faulty) {
+    assert.equal(release(plain, [noticeFor(plain)], { channels: { lasting } }), 'notice_missing', JSON.stringify(lasting));
+    assert.equal(release(changing, [noticeFor(changing), approvalOf(changing)], { channels: { lasting } }), 'approval_required', JSON.stringify(lasting));
+  }
+  // Each question decides on its own part alone.
+  assert.equal(release(changing, [noticeFor(changing), approvalOf(changing)], { channels: { lasting: { ...sound, wasGiven: () => false } } }), 'approval_required');
+  assert.equal(release(changing, [noticeFor(changing), approvalOf(changing)], { channels: { lasting: { ...sound, isCurrent: () => false } } }), 'notice_missing');
+  // A promise that fails and that nobody listens to would end this program within one turn.
+  await new Promise((resolve) => { setImmediate(resolve); });
 });
 
 test('a receipt neither helps nor hinders, and an approval is no notice', () => {
   const changing = sealedOf({ rights: { write: ['src/'] } });
-  const receipt = (form) => ({ kind: 'receipt', form: form.digest, action: 'run', at: NOW - 1 });
-  assert.equal(release(changing, [receipt(changing)]), 'approval_required');
-  assert.equal(release(changing, [receipt(changing), noticeFor(changing)]), 'approval_required');
-  assert.equal(release(changing, [approvalOf(changing), receipt(changing)]), 'notice_missing');
-  assert.equal(release(changing, [approvalOf(changing), noticeFor(changing)]), 'ok');
-  assert.equal(release(changing, [approvalOf(changing), receipt(changing), noticeFor(changing)]), 'ok');
+  const receipt = { kind: 'receipt', form: changing.digest, action: 'run', at: NOW - 1500 };
+  const [notice, approval] = [noticeFor(changing), approvalOf(changing)];
+  assert.equal(release(changing, [receipt]), 'approval_required');
+  assert.equal(release(changing, [receipt, notice]), 'approval_required');
+  assert.notEqual(release(changing, [approval, receipt]), 'ok');
+  for (const records of [[notice, approval], [notice, receipt, approval], [receipt, notice, approval], [notice, approval, receipt]]) assert.equal(release(changing, records), 'ok');
 });
 
-test('an approval holds for ten minutes and for its own form', () => {
+test('an approval holds as long as the installation says and for its own form', () => {
   const form = sealedOf({ rights: { commands: true } });
-  const withApproval = (fields) => release(form, [approvalOf(form, fields), noticeFor(form)]);
+  const withApproval = (fields, moment) => release(form, [noticeFor(form, { at: 0 }), approvalOf(form, fields)], moment);
   assert.equal(withApproval({ at: NOW }), 'ok');
-  assert.equal(withApproval({ at: NOW - APPROVAL_MS + 1 }), 'ok');
-  for (const fields of [{ at: NOW - APPROVAL_MS }, { at: NOW + 1 }, { form: sealedOf({ rights: { commands: true }, task: { id: 'task-1', attempt: 2 } }).digest }]) assert.equal(withApproval(fields), 'approval_required', JSON.stringify(fields));
+  assert.equal(withApproval({ at: NOW - 600_000 + 1 }), 'ok');
+  assert.equal(withApproval({ at: NOW - 60_000 }, { approvalMs: 60_000 }), 'approval_required');
+  assert.equal(withApproval({ at: NOW - 60_000 }, { approvalMs: undefined }), 'approval_required', 'without a lifetime nothing holds');
+  for (const fields of [{ at: NOW - 600_000 }, { at: NOW + 1 }, { form: sealedOf({ rights: { commands: true }, task: { id: 'task-1', attempt: 2 } }).digest }]) assert.equal(withApproval(fields), 'approval_required', JSON.stringify(fields));
+});
+
+test('an approval counts only after a complete notice of the same action', () => {
+  const form = sealedOf({ rights: { write: ['src/'] } });
+  const [notice, approval] = [noticeFor(form), approvalOf(form)];
+  for (const action of ['run', 'version', 'import']) {
+    const own = { ...notice, action };
+    assert.equal(release(form, [own, approval], {}, action), 'ok', action);
+    const blind = answer(form, [approval, own], {}, action);
+    assert.deepEqual([blind.code, blind.reason], ['approval_required', 'No complete notice of this action came before the approval.'], action);
+    const others = [
+      [approval], [approval, own, own], [{ ...own, action: 'other' }, approval, own], [{ ...own, form: sealedOf().digest }, approval, own], [{ ...own, channel: 'unknown' }, approval, own],
+      // The journal says one thing and the times another: both must say that the notice came first.
+      [{ ...own, at: approval.at + 1 }, approval], [own, { ...approval, at: own.at - 1 }],
+      // The first notice never reached the person, and the second came after the decision.
+      [{ ...own, channel: 'unsure' }, approval, own],
+    ];
+    for (const records of others) assert.equal(release(form, records, {}, action), 'approval_required', `${action}: ${JSON.stringify(records.map(({ kind, at, action: name, channel }) => [kind, at, name, channel]))}`);
+  }
+  // The reason tells a missing approval from one that came too early.
+  const reasonOf = (records) => answer(form, records).reason;
+  for (const records of [[], [notice], [notice, approvalOf(form, { at: 0 })]]) assert.equal(reasonOf(records), 'A person must approve: write.', JSON.stringify(records.map(({ kind }) => kind)));
+  for (const records of [[approval], [approval, notice]]) assert.equal(reasonOf(records), 'No complete notice of this action came before the approval.');
+  assert.equal(release(form, [{ ...notice, channel: 'unsure', evidence: { shown: 1 } }, approval]), 'ok');
+  assert.equal(release(form, [notice, { ...approval, at: notice.at }]), 'ok', 'a native prompt can show the notice and take the answer at one moment');
+  assert.equal(release(form, [approval, notice, approval]), 'ok', 'a new approval after the notice counts');
+});
+
+test('whether an approved action needs a second notice at its start is the decision of the channel', () => {
+  const form = sealedOf({ rights: { write: ['src/'] } });
+  const early = noticeFor(form, { channel: 'brief', at: NOW - 5000 });
+  const approval = approvalOf(form, { at: NOW - 4500 });
+  assert.equal(release(form, [early, approval]), 'notice_missing', 'the brief notice is gone');
+  assert.equal(release(form, [early, approval, noticeFor(form, { channel: 'brief', at: NOW - 100 })]), 'ok');
+  // The person took five minutes. The approval counts, because the notice had come first.
+  const slow = noticeFor(form, { channel: 'brief', at: NOW - 400_000 });
+  assert.equal(release(form, [slow, approvalOf(form, { at: NOW - 100_000 }), noticeFor(form, { channel: 'brief', at: NOW })]), 'ok');
+  assert.equal(release(form, [{ ...early, channel: 'lasting' }, approval]), 'ok');
+});
+
+test('for any records an action starts only after its own notice and, where one is needed, an approval in between', () => {
+  forAll(6000, 361, (random) => {
+    const needsApproval = random() < 0.7;
+    const form = sealedOf(needsApproval ? { rights: { write: ['src/'] } } : {});
+    const time = () => NOW - 3000 + Math.floor(random() * 3200);
+    const records = Array.from({ length: 1 + Math.floor(random() * 6) }, () => pick(random, [
+      noticeFor(form, { at: time(), channel: pick(random, ['lasting', 'brief', 'unsure', 'unknown']), action: pick(random, ['run', 'run', 'version']), evidence: { shown: random() < 0.5 ? 1 : 0 } }), approvalOf(form, { at: time() }), { kind: 'receipt', form: form.digest, action: 'run', at: time() },
+    ]));
+    const trusted = records.flatMap((_, index) => (random() < 0.8 ? [index] : []));
+    const wasShown = ({ kind, action, channel, at, evidence }, index, moment) => trusted.includes(index) && kind === 'notice' && action === 'run' && at <= moment && (['lasting', 'brief'].includes(channel) || (channel === 'unsure' && evidence.shown === 1));
+    const isAnnounced = records.some((record, index) => wasShown(record, index, NOW) && (record.channel !== 'brief' || NOW - record.at <= 1000));
+    const isApproved = records.some((approval, at) => trusted.includes(at) && approval.kind === 'approval' && approval.at <= NOW && records.some((record, index) => index < at && wasShown(record, index, approval.at)));
+    const got = mayRelease(form, 'run', chainOf(records, trusted), momentOf()).ok;
+    assert.equal(got, isAnnounced && (isApproved || !needsApproval), JSON.stringify({ needsApproval, trusted, records: records.map(({ kind, at, action, channel }) => [kind, at - NOW, action, channel]) }));
+  });
+});
+
+test('nothing that a caller, a text or a record says chooses the channel or its rules', () => {
+  const fields = ['notice', 'notices', 'channel', 'channels', 'noticePolicy', 'policy', 'approvalMs', 'host', 'surface'];
+  for (const name of fields) {
+    for (const value of ['lasting', { channel: 'lasting' }, true]) assert.equal(parseRequest(rawRequest({ [name]: value }), OPTIONS).code, 'invalid_request', name);
+    assert.equal(parseRequest(rawRequest({ options: { [name]: 'lasting' } }), OPTIONS).code, 'unsupported_option', name);
+    assert.equal(parseRequest(rawRequest({ labels: { [name]: 'lasting' } }), OPTIONS).code, 'invalid_request', name);
+    assert.equal(parseRequest(rawRequest({ limits: { [name]: 0 } }), OPTIONS).code, 'invalid_request', name);
+  }
+  // Labels are for display alone: they change neither the sealed form nor what counts as a notice.
+  const plain = sealedOf();
+  const labelled = sealedOf({ labels: { client: 'claude-code', role: 'terminal' } });
+  assert.equal(labelled.digest, plain.digest);
+  assert.ok(!Object.keys(plain).some((name) => fields.includes(name)));
+  const claim = noticeFor(plain, { channel: 'claimed', evidence: { messages: 1000, lead_ms: 0 } });
+  assert.equal(release(plain, [claim]), 'notice_missing');
 });
 
 test('one action of a form starts once, another one needs its own notice, and a cancel ends everything', () => {
@@ -343,7 +457,7 @@ test('a missing, damaged, doubled or moved record never opens an action', () => 
   forAll(4000, 317, (random) => {
     const form = sealedOf(random() < 0.5 ? {} : { rights: { write: ['src/'] } });
     const pool = [
-      noticeFor(form), approvalOf(form), noticeFor(form, { messages: 1 }), approvalOf(form, { at: NOW - APPROVAL_MS }),
+      noticeFor(form), approvalOf(form), noticeFor(form, { channel: 'brief' }), approvalOf(form, { at: NOW - 600_000 }),
       { kind: 'receipt', form: form.digest, action: 'run', at: NOW }, cancelOf(form), startOf(form),
     ];
     const { head, records } = chainOf(some(random, pool, 0.5));
@@ -356,9 +470,9 @@ test('a missing, damaged, doubled or moved record never opens an action', () => 
     const broken = pick(random, [
       records.filter((_, index) => index !== at), [...records, target], records.length > 1 ? records.toReversed() : [], 'none', undefined,
       replaced(null), replaced({ ...target, [field]: undefined }), replaced({ ...target, [field]: 'Not valid' }), replaced({ ...target, extra: true }), replaced({ ...target, [field]: [target[field]] }),
-      replaced({ ...target, form: 'a'.repeat(64) }), replaced({ ...target, [target.at === undefined ? 'lastAt' : 'at']: NOW - 500 }), replaced(approvalOf(form, { at: NOW - 7 })), replaced(noticeFor(form, { messages: 9 })),
+      replaced({ ...target, form: 'a'.repeat(64) }), replaced({ ...target, at: NOW - 500 }), replaced(approvalOf(form, { at: NOW - 7 })), replaced(noticeFor(form, { evidence: { messages: 9 } })),
     ]);
-    assert.equal(codeOf(mayRelease(form, 'run', { head, records: broken }, { now: NOW, verdict: null, verdictKeys: null })), 'state_integrity_unproven', JSON.stringify(broken));
+    assert.equal(codeOf(mayRelease(form, 'run', { head, records: broken, trusted: new Set(records.keys()) }, momentOf())), 'state_integrity_unproven', JSON.stringify(broken));
   });
 });
 
@@ -367,13 +481,15 @@ test('a record of a wrong kind or type is refused even when its head fits, so it
   const notice = noticeFor(form);
   const wrong = [
     { ...cancelOf(form), kind: ['cancel'] }, { ...startOf(form), kind: ['release'] }, { ...cancelOf(form), kind: { toString: 1 } }, { ...cancelOf(form), kind: 'constructor' }, { ...cancelOf(form), kind: 'Cancel' }, { ...cancelOf(form), kind: null },
-    { ...notice, firstAt: -1 }, { ...notice, firstAt: NOW - 3000.5 }, { ...notice, messages: 3.5 }, { ...notice, messages: 0 }, { ...notice, form: [form.digest] }, { ...startOf(form), attempt: 0 }, { ...cancelOf(form), task: 'task-1' }, { ...notice, action: ['run'] },
+    { ...notice, at: -1 }, { ...notice, at: NOW - 3000.5 }, { ...notice, channel: ['lasting'] }, { ...notice, channel: 'Lasting' }, { ...notice, channel: undefined }, { ...notice, form: [form.digest] },
+    ...[undefined, null, [], 'x', { a: -1 }, { a: 1.5 }, { a: '1' }, { a: { b: 1 } }, { 'not a name': 1 }, Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`n${index}`, 1]))].map((evidence) => ({ ...notice, evidence })), { ...startOf(form), attempt: 0 }, { ...cancelOf(form), task: 'task-1' }, { ...notice, action: ['run'] },
     approvalOf(form, { source: ['native_prompt'] }), approvalOf(form, { source: 'policy' }),
   ];
   for (const record of wrong) assert.equal(release(form, [notice, record]), 'state_integrity_unproven', JSON.stringify(record));
+  for (const count of [0, 1, 8]) assert.equal(release(form, [{ ...notice, evidence: Object.fromEntries(Array.from({ length: count }, (_, index) => [`n${index}`, index])) }]), 'ok', `${count} facts`);
   const withHole = chainOf([notice, cancelOf(form)]);
   delete withHole.records[1];
-  assert.equal(codeOf(mayRelease(form, 'run', withHole, { now: NOW, verdict: null, verdictKeys: null })), 'state_integrity_unproven');
+  assert.equal(codeOf(mayRelease(form, 'run', withHole, momentOf())), 'state_integrity_unproven');
 });
 
 test('a verdict counts from its first to before its last moment, and only from an Ed25519 key of the installation', () => {

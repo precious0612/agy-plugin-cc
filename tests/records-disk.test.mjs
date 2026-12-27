@@ -16,7 +16,7 @@ import { mayRelease } from '../plugins/agy/scripts/lib/release-rule.mjs';
 import { giveBack, note, reservationsIn as presentIn, reserve, spaceOf } from '../plugins/agy/scripts/lib/space.mjs';
 import { usageOf } from '../plugins/agy/scripts/lib/space-rule.mjs';
 import { addObject, areaFolder, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
-import { NOW, noticeFor, startOf } from './authorization-stage.mjs';
+import { NOW, momentOf, noticeFor, startOf } from './authorization-stage.mjs';
 import { makeTempDir } from './helpers.mjs';
 import { atFirst, clock, failing, formFor, limitsWith, reservationsIn, stateOf, taskIn, withDisk } from './records-stage.mjs';
 
@@ -60,7 +60,7 @@ test('a record whose flush fails counts as an own record, and the answer says so
     return (call, path) => (String(path).endsWith('journal') && (left -= 1) === 0 ? failing('EIO')() : call());
   };
   const start = () => journal.append((look) => {
-    const answer = mayRelease(form, 'run', look, { now: NOW, verdict: null, verdictKeys: null });
+    const answer = mayRelease(form, 'run', look, momentOf());
     return answer.ok ? { record: startOf(form) } : answer;
   });
   const unsure = withDisk('openSync', flushOfFolder(1), start);

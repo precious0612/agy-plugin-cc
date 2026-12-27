@@ -9,6 +9,9 @@ import { parseTaskId } from './task-identity.mjs';
 /** The name of this plugin, as the host uses it in its folders. */
 const PLUGIN = 'agy';
 
+// WHY: an approval that is never used must not open an action long after the person has turned to something else. This holds for every host.
+const APPROVAL_MS = 10 * 60 * 1000;
+
 /**
  * One installation. No request can supply any part of it.
  *
@@ -20,7 +23,7 @@ const PLUGIN = 'agy';
  * @property {string} caller - Who submits through this installation.
  * @property {string[] | null} workspaces - The workspaces it serves; null where the host names the workspace of each session.
  * @property {import('./rights.mjs').Rights} limits - The most that any task may do.
- * @property {{trusted: boolean, standing: import('./rights.mjs').Rights, narrower: boolean}} policy - What needs no question, and whether the source is protected.
+ * @property {{trusted: boolean, standing: import('./rights.mjs').Rights, narrower: boolean, approvalMs: number}} policy - What needs no question, whether the source is protected, and how long an approval holds in milliseconds.
  * @property {string[] | null} verdictKeys - The keys that may sign a demanded verdict; null when none is demanded.
  * @property {{hostUser: number, since: string} | null} separate - The user of the host, when the component runs as another one, and since when that holds.
  */
@@ -69,7 +72,7 @@ export const hostInstance = ({ dataRoot, pluginRoot, user, limits, seeds = [] })
   const installed = installedAs(pluginRoot);
   if (installed ? id !== installed.id : !id.startsWith(`${PLUGIN}-`)) return refuse('instance_mismatch', 'The data folder from the host belongs to another plugin.');
   const expectedRoot = installed === null || seeds.includes(installed.folder) ? null : `${installed.folder}/data/${installed.id}`;
-  const policy = Object.freeze({ trusted: false, standing: NO_RIGHTS, narrower: false });
+  const policy = Object.freeze({ trusted: false, standing: NO_RIGHTS, narrower: false, approvalMs: APPROVAL_MS });
   return { ok: true, instance: Object.freeze({ kind: 'host', id, dataRoot, expectedRoot, caller: `user-${user}`, workspaces: null, limits, policy, verdictKeys: null, separate: null }) };
 };
 
@@ -136,6 +139,6 @@ export const parseInstance = (text, trusted) => {
   const complete = { instance: id, caller, dataRoot, workspaces, limits: { ...NO_RIGHTS, ...limits }, standing: { ...NO_RIGHTS, ...standing }, verdictKeys, separateIdentity };
   const problem = contentProblem(complete);
   if (problem) return unbound(`The instance file cannot be used: ${problem}.`);
-  const policy = Object.freeze({ trusted, standing: complete.standing, narrower });
+  const policy = Object.freeze({ trusted, standing: complete.standing, narrower, approvalMs: APPROVAL_MS });
   return { ok: true, instance: Object.freeze({ kind: 'file', id, dataRoot, expectedRoot: null, caller, workspaces, limits: complete.limits, policy, verdictKeys, separate: separateIdentity }) };
 };

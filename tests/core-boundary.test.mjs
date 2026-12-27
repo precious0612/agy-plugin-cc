@@ -80,6 +80,7 @@ const PURE_MODULES = [
   'task-records',
   'space-rule',
   'record-trust',
+  'notice-channels',
 ];
 // WHY: a digest and the check of a signature depend on their input alone; every other function of the module, such as a random number, stays forbidden.
 const PURE_CRYPTO = { canonical: ['createHash'], precondition: ['createPublicKey', 'verify'] };

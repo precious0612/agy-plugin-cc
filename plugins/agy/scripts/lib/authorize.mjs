@@ -2,7 +2,7 @@
 /** @file Decides what a checked request may do: never more than any single limit allows, and never by what its text says. */
 
 import { refuse } from './refusal.mjs';
-import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, rightsProblem } from './rights.mjs';
+import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, pathCovers, rightsProblem } from './rights.mjs';
 
 /**
  * What surrounds a request. The component collects it from places that the request cannot write.
@@ -21,6 +21,7 @@ import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, rightsProblem } from './
  * @typedef {object} Decision
  * @property {true} ok - Marks the decision.
  * @property {import('./rights.mjs').Rights} effective - What the task may do.
+ * @property {string[]} named - The files and folders that the request itself named for reading, as far as the task may read them, without the whole workspace. They grant nothing more; they only tell which files are wanted although git ignores them.
  * @property {string[]} omitted - The rights that the task gets less of than asked or inherited.
  * @property {string[]} needsApproval - The rights that a person must approve before the start.
  */
@@ -68,6 +69,12 @@ const unusable = (request, { limits, backend, predecessor }) => {
   return missing === -1 ? null : refuse('capability_unavailable', `Nothing here enforces demand ${missing + 1}. Enforced are: ${backend.guarantees.join(', ') || 'none'}.`);
 };
 
+// WHY: the effective rights are kept in their shortest form, in which `./` swallows every other entry. What the caller named beside it would be lost there.
+const namedIn = ({ read = [] }, effective) => {
+  const wanted = read.filter((entry) => entry !== './' && effective.read.some((outer) => pathCovers(outer, entry)));
+  return Array.from(new Set(wanted)).sort((one, two) => (one < two ? -1 : 1));
+};
+
 const standingRights = (policy) => (policy?.trusted === true && rightsProblem(policy.standing) === null ? policy.standing : NO_RIGHTS);
 
 /**
@@ -102,5 +109,5 @@ export const authorize = (request, circumstances) => {
     return refuse('resume_outdated', 'The earlier conversation may hold material beyond the rights of this task.');
   }
   const needsApproval = exceeding(effective, standingRights(policy)).filter((right) => APPROVED_RIGHTS.includes(right));
-  return Object.freeze({ ok: true, effective, omitted: Object.freeze(over.map(({ right }) => right)), needsApproval: Object.freeze(needsApproval) });
+  return Object.freeze({ ok: true, effective, named: Object.freeze(namedIn(request.asked, effective)), omitted: Object.freeze(over.map(({ right }) => right)), needsApproval: Object.freeze(needsApproval) });
 };

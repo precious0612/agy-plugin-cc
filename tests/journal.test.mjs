@@ -12,7 +12,7 @@ import { EMPTY_HEAD, headOf } from '../plugins/agy/scripts/lib/record-chain.mjs'
 import { mayRelease } from '../plugins/agy/scripts/lib/release-rule.mjs';
 import { isSealedForm } from '../plugins/agy/scripts/lib/submission.mjs';
 import { CLOSING_BYTES, emptyView, follow, hasRoom, isTaskRecord, owed } from '../plugins/agy/scripts/lib/task-records.mjs';
-import { NOW, approvalOf, cancelOf, noticeFor, startOf } from './authorization-stage.mjs';
+import { NOW, approvalOf, cancelOf, momentOf, noticeFor, startOf } from './authorization-stage.mjs';
 import { forAll } from './generators.mjs';
 import { atFirst, clock, formFor, limitsWith, stateOf, taskIn, together, withDisk } from './records-stage.mjs';
 
@@ -146,15 +146,20 @@ test('a forged record is counted as foreign and opens nothing, but it can hold b
   const { journal, form, key } = taskIn(state, { fields: { rights: { write: ['src/'] } } });
   const release = () => {
     const look = journal.look();
-    return look.ok ? mayRelease(form, 'run', look, { now: NOW, verdict: null, verdictKeys: null }) : look;
+    return look.ok ? mayRelease(form, 'run', look, momentOf()) : look;
   };
   forge(state, key, noticeFor(form));
   forge(state, key, approvalOf(form));
   assert.deepEqual([journal.look().foreign, journal.look().trusted], [2, new Set([0])]);
   assert.equal(release().code, 'approval_required');
+  // An own approval after a forged notice came before every notice that counts.
   assert.equal(add(journal, approvalOf(form)).ok, true);
-  assert.equal(release().code, 'notice_missing');
+  assert.equal(release().code, 'approval_required');
   assert.equal(add(journal, noticeFor(form)).ok, true);
+  assert.equal(release().reason, 'No complete notice of this action came before the approval.');
+  forge(state, key, approvalOf(form));
+  assert.equal(release().code, 'approval_required', 'a forged approval after the own notice');
+  assert.equal(add(journal, approvalOf(form)).ok, true);
   assert.deepEqual(release(), { ok: true });
   forge(state, key, cancelOf(form));
   assert.equal(release().code, 'cancelled');
@@ -165,7 +170,7 @@ test('only one program can start an attempt, because a start is a record like an
   const { journal, form, key } = taskIn(state);
   const second = openJournal(state, key);
   const start = (from) => from.append((look) => {
-    const answer = mayRelease(form, 'run', { ...look, trusted: new Set(look.records.keys()) }, { now: NOW, verdict: null, verdictKeys: null });
+    const answer = mayRelease(form, 'run', { ...look, trusted: new Set(look.records.keys()) }, momentOf());
     return answer.ok ? { record: startOf(form) } : answer;
   });
   add(journal, noticeFor(form));
@@ -223,7 +228,7 @@ test('a sealed form that was read from a file is whole only with every field in 
   const wrong = {
     protocol: [2, '1', null], operation: ['import', null], instance: [1, null], caller: [['user-1'], null], workspace: [null, 7],
     task: [null, 'task-1', { ...form.task, id: 'task-2' }, { ...form.task, id: '../x' }, { ...form.task, attempt: 0 }, { ...form.task, attempt: '1' }, { ...form.task, extra: 1 }, { ...form.task, key: 'a'.repeat(64) }],
-    effective: [null, {}, { ...form.effective, commands: 'yes' }, { ...form.effective, read: ['/etc'] }], omitted: [null, ['all'], 'read'], needsApproval: [null, [1], {}],
+    effective: [null, {}, { ...form.effective, commands: 'yes' }, { ...form.effective, read: ['/etc'] }], named: [null, 'dist/', ['./'], ['../x'], [1]], omitted: [null, ['all'], 'read'], needsApproval: [null, [1], {}],
     require: [null, [1], 'confined'], options: [null, [], { model: 1 }], limits: [null, [], { seconds: '5' }, { minutes: 5 }], resume: ['job', {}, { job: 1 }, { job: 'job-1', x: 1 }],
     input: [
       null, {}, { text }, { text: null, context: null }, { text, context: null, x: 1 }, { text, context: 'c' }, { text: { ...text, bytes: -1 }, context: null }, { text: { ...text, bytes: 1.5 }, context: null },
@@ -244,7 +249,7 @@ test('a record with one unfit field is no record', () => {
     assert.equal(isTaskRecord(record), true, record.kind);
     for (const name of Object.keys(record)) {
       const { [name]: value, ...rest } = record;
-      for (const unfit of [undefined, null, '', -1, 1.5, 'Not Valid', [value], { x: 1 }]) assert.equal(isTaskRecord({ ...record, [name]: unfit }), false, `${record.kind} ${name}: ${JSON.stringify(unfit)}`);
+      for (const unfit of [undefined, null, '', -1, 1.5, 'Not Valid', [value], { x: 'y' }]) assert.equal(isTaskRecord({ ...record, [name]: unfit }), false, `${record.kind} ${name}: ${JSON.stringify(unfit)}`);
       if (typeof value === 'number') assert.equal(isTaskRecord({ ...record, [name]: String(value) }), false, `${record.kind} ${name} as text`);
       assert.equal(isTaskRecord(rest), false, `${record.kind} without ${name}`);
     }
@@ -298,6 +303,7 @@ test('an attempt is cancelled once, and only one that was prepared', (t) => {
   assert.equal(add(journal, receipt({ digest: 'a'.repeat(64) }, 'x')).code, 'record_conflict');
   const second = formFor(state, { task: { id: 'task-1', attempt: 2 } });
   assert.equal(add(journal, { kind: 'prepared', at: NOW, sealed: second }).ok, true);
+  assert.equal(add(journal, { kind: 'prepared', at: NOW, sealed: second }).code, 'record_conflict', 'the same form again');
   assert.equal(add(journal, { ...cancel, attempt: 2 }).code, 'record_conflict', 'the form of another attempt');
   assert.equal(add(journal, cancel).ok, true);
   assert.equal(add(journal, cancel).code, 'record_conflict');

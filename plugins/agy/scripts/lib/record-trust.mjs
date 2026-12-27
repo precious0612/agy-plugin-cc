@@ -2,7 +2,6 @@
 /** @file Decides what the records of a task may still be used for, by who wrote them and who could have changed them since. */
 
 import { refuse } from './refusal.mjs';
-import { timeOf } from './task-records.mjs';
 
 /**
  * On what the trust in the records of a task rests.
@@ -26,7 +25,7 @@ const isWithin = ({ stated, modified, changed }, since, now) => [stated, modifie
 const areProtected = ({ look, protectedSince, user, now }) => {
   // WHY: a task without records proves nothing, so an empty journal must not pass every check below.
   if (protectedSince === null || look.records.length === 0) return false;
-  const written = look.files.map((file, index) => ({ ...file, stated: timeOf(look.records[index]) }));
+  const written = look.files.map((file, index) => ({ ...file, stated: look.records[index].at }));
   return look.folders.every((folder) => belongs(folder, user)) && written.every((file) => belongs(file, user) && isWithin(file, protectedSince, now));
 };
 

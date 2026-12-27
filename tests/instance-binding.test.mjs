@@ -48,7 +48,7 @@ test('the place of the plugin copy names its data folder, and a copy elsewhere a
   assert.equal(bind('/p/data/agy-x', 'relative').code, 'instance_unbound');
   assert.equal(hostInstance({ dataRoot: '/p/data/agy-x', pluginRoot: '/src/agy', user: undefined, limits: ALL_RIGHTS }).code, 'instance_unbound');
   const { instance } = bind('/p/data/agy-x', '/src/agy');
-  assert.deepEqual([instance.caller, instance.policy, instance.verdictKeys, instance.separate], ['user-501', { trusted: false, standing: NO_RIGHTS, narrower: false }, null, null]);
+  assert.deepEqual([instance.caller, instance.policy, instance.verdictKeys, instance.separate], ['user-501', { trusted: false, standing: NO_RIGHTS, narrower: false, approvalMs: 600_000 }, null, null]);
 });
 
 const FILE = Object.freeze({ version: 1, instance: 'build', caller: 'ci', dataRoot: '/srv/agy' });
@@ -56,9 +56,9 @@ const parse = (fields, trusted = false) => parseInstance(JSON.stringify({ ...FIL
 
 test('an instance file grants nothing that it does not name', () => {
   const { instance } = parse({});
-  assert.deepEqual([instance.limits, instance.policy, instance.workspaces, instance.verdictKeys, instance.separate], [NO_RIGHTS, { trusted: false, standing: NO_RIGHTS, narrower: false }, [], null, null]);
+  assert.deepEqual([instance.limits, instance.policy, instance.workspaces, instance.verdictKeys, instance.separate], [NO_RIGHTS, { trusted: false, standing: NO_RIGHTS, narrower: false, approvalMs: 600_000 }, [], null, null]);
   const full = parse({ workspaces: ['/srv/a'], limits: { read: ['./'], commands: true }, standing: { commands: true }, narrower: true, verdictKeys: [signer().publicKey], separateIdentity: { hostUser: 501, since: '2026-12-27T00:00:00Z' } }, true).instance;
-  assert.deepEqual([full.limits, full.policy], [{ ...NO_RIGHTS, read: ['./'], commands: true }, { trusted: true, standing: { ...NO_RIGHTS, commands: true }, narrower: true }]);
+  assert.deepEqual([full.limits, full.policy], [{ ...NO_RIGHTS, read: ['./'], commands: true }, { trusted: true, standing: { ...NO_RIGHTS, commands: true }, narrower: true, approvalMs: 600_000 }]);
   assert.deepEqual([full.workspaces, full.separate.hostUser], [['/srv/a'], 501]);
 });
 
