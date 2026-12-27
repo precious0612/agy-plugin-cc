@@ -2,12 +2,13 @@
 /** @file Opens the private state folder of one installation after checking that it is the right one, and creates nothing anywhere else. */
 
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { digestOf } from './canonical.mjs';
 import { pathProblem } from './instance.mjs';
 import { isBeyond, isInside, isSafeWay, isShared, storedOrNull, wayTo } from './path-trust.mjs';
+import { createPrivateFolder, isPrivateFolder } from './private-folder.mjs';
 import { refuse } from './refusal.mjs';
 import { createExclusive, readChecked } from './state.mjs';
 import { taskKey } from './task-identity.mjs';
@@ -54,19 +55,6 @@ const lookAt = (instance, { workspaces, user, statsOf }) => {
   if (!isSafeWay(way.slice(0, -1), user)) return { refused: unbound('Others can change a folder or a link on the way to the data folder.', 'Take the right to write from others on every folder above the data folder, or use another place.') };
   const refused = workspaceProblem(place, [...workspaces, ...(instance.workspaces ?? [])]);
   return refused ? { refused } : { place, way };
-};
-
-const isPrivateFolder = (stats, user) => stats.isDirectory() && stats.uid === user && (stats.mode & 0o077) === 0;
-
-const createPrivateFolder = (path) => {
-  try {
-    mkdirSync(path, { mode: 0o700 });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    return;
-  }
-  // WHY: the umask of the process can narrow the mode but never widen it, so chmod states it exactly.
-  chmodSync(path, 0o700);
 };
 
 const nothingPrepared = () => refuse('state_unavailable', 'No task was ever prepared here.', 'Prepare a task first.');

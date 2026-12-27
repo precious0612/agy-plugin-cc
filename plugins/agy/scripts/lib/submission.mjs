@@ -3,7 +3,8 @@
 
 import { digestOf, textDigest } from './canonical.mjs';
 import { PROTOCOL } from './request.mjs';
-import { taskKey } from './task-identity.mjs';
+import { RIGHT_NAMES, rightsProblem } from './rights.mjs';
+import { parseTaskId, taskKey } from './task-identity.mjs';
 
 /**
  * A sealed request. It holds no text of the task, only its size and digest.
@@ -18,6 +19,7 @@ import { taskKey } from './task-identity.mjs';
  * @property {import('./rights.mjs').Rights} effective - What the task may do.
  * @property {string[]} omitted - The rights that the task gets less of than asked or inherited.
  * @property {string[]} needsApproval - The rights that a person must approve.
+ * @property {string[]} require - The guarantees without which the task must not start.
  * @property {Record<string, string>} options - The options of the backend.
  * @property {{seconds?: number}} limits - The limits of the caller.
  * @property {{job: string} | null} resume - The job whose conversation goes on.
@@ -48,6 +50,7 @@ export const seal = ({ instance, caller, workspace }, request, { effective, omit
     effective,
     omitted,
     needsApproval,
+    require: request.require,
     options: request.options,
     limits: request.limits,
     resume: request.resume,
@@ -63,6 +66,42 @@ export const seal = ({ instance, caller, workspace }, request, { effective, omit
  * @returns {boolean} False after any change of any field.
  */
 export const isIntact = ({ digest, ...content }) => digestOf(content) === digest;
+
+const isText = (value) => typeof value === 'string';
+const isNames = (value) => Array.isArray(value) && value.every((name) => RIGHT_NAMES.includes(name));
+const isPlain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isPart = (value) => isPlain(value) && Object.keys(value).length === 2 && isText(value.sha256) && /^[0-9a-f]{64}$/.test(value.sha256) && Number.isSafeInteger(value.bytes) && value.bytes >= 0;
+const isTaskOf = ({ instance, caller, task }) =>
+  isPlain(task) && Object.keys(task).length === 3 && parseTaskId(task.id).ok && Number.isSafeInteger(task.attempt) && task.attempt >= 1 && task.key === taskKey({ instance, caller, id: task.id });
+
+const FORM_FIELDS = Object.freeze({
+  protocol: (value) => value === PROTOCOL,
+  operation: (value) => value === 'task',
+  instance: isText,
+  caller: isText,
+  workspace: isText,
+  task: isPlain,
+  effective: (value) => rightsProblem(value) === null,
+  omitted: isNames,
+  needsApproval: isNames,
+  require: (value) => Array.isArray(value) && value.every(isText),
+  options: (value) => isPlain(value) && Object.values(value).every(isText),
+  limits: (value) => isPlain(value) && Object.entries(value).every(([name, seconds]) => name === 'seconds' && Number.isSafeInteger(seconds)),
+  resume: (value) => value === null || (isPlain(value) && Object.keys(value).length === 1 && isText(value.job)),
+  input: (value) => isPlain(value) && Object.keys(value).length === 2 && isPart(value.text) && (value.context === null || isPart(value.context)),
+  digest: isText,
+});
+
+/**
+ * Tells whether a value that was read from a file is a whole sealed form.
+ *
+ * It says nothing about who sealed it: whoever can write the file can also compute a digest.
+ *
+ * @param {unknown} value - The value.
+ * @returns {boolean} False for a missing, additional or unfit field, a foreign key of the task or a wrong digest.
+ */
+export const isSealedForm = (value) =>
+  isPlain(value) && Object.keys(value).length === Object.keys(FORM_FIELDS).length && Object.entries(FORM_FIELDS).every(([name, fits]) => fits(value[name])) && isTaskOf(value) && isIntact(value);
 
 /**
  * Names the version of the content and of the rights, to which an independent verdict is bound.

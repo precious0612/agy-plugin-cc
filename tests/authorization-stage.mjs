@@ -82,12 +82,13 @@ export const sealedOf = (fields, around) => {
 };
 
 /**
- * Links records as their writer does, which keeps the head in its memory.
+ * Links records as their writer does, which keeps in its memory the head and which records are its own.
  *
  * @param {object[]} records - The records.
- * @returns {{head: string, records: object[]}} The chain.
+ * @param {number[]} [trusted] - The places of the records of the writer; all by default.
+ * @returns {{head: string, records: object[], trusted: Set<number>}} The chain.
  */
-export const chainOf = (records) => ({ head: headOf(records), records });
+export const chainOf = (records, trusted = Array.from(records.keys())) => ({ head: headOf(records), records, trusted: new Set(trusted) });
 
 /**
  * Builds the record of a start.

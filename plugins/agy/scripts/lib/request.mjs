@@ -32,6 +32,7 @@ export const REQUEST_SCHEMA = Object.freeze({
       required: ['id'],
       properties: { id: { type: 'string' }, attempt: { type: 'integer', minimum: 1, maximum: ATTEMPTS_LIMIT } },
     },
+    requestId: { type: 'string', description: 'Names this request, so that it can be sent again without starting anything twice.' },
     text: { type: 'string', description: 'The task, delivered byte for byte.' },
     context: { type: 'string', description: 'Further text that belongs to the task.' },
     rights: { type: 'object', description: 'What the task may do. A right that is not named is not granted.' },
@@ -54,6 +55,7 @@ export const REQUEST_SCHEMA = Object.freeze({
  *
  * @typedef {object} TaskRequest
  * @property {{id: string, attempt: number}} task - The task and the number of the attempt.
+ * @property {string | null} requestId - The name of this request. It is no part of what is sealed.
  * @property {string} text - The task text, unchanged.
  * @property {string | null} context - The further text, unchanged.
  * @property {Partial<import('./rights.mjs').Rights>} asked - The rights that the caller named.
@@ -70,9 +72,10 @@ const textProblem = (name, value) => {
   return Buffer.byteLength(value) > TEXT_LIMIT ? `${name} is larger than ${TEXT_LIMIT} bytes.` : null;
 };
 
-const problemOf = ({ task, text, context = '', rights = {}, require = [], labels = {}, resume }) => {
+const problemOf = ({ task, requestId, text, context = '', rights = {}, require = [], labels = {}, resume }) => {
   const id = parseTaskId(task.id);
   if (!id.ok) return id.reason;
+  if (requestId !== undefined && !parseTaskId(requestId).ok) return 'The request id does not have the form of a task id.';
   if (text.trim() === '') return 'The task text is empty.';
   if (resume && !parseTaskId(resume.job).ok) return 'The job to resume is no job id.';
   if (!require.every((name) => NAME.test(name))) return 'A demanded guarantee is no name.';
@@ -115,13 +118,14 @@ export const parseRequest = (value, declared) => {
   if (fault) return refuse('invalid_request', shown(fault));
   const problem = problemOf(value);
   if (problem) return refuse('invalid_request', problem);
-  const { task, text, context = null, rights = {}, optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
+  const { task, requestId = null, text, context = null, rights = {}, optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
   const optionFault = optionProblem(options, declared);
   if (optionFault) return refuse('unsupported_option', optionFault);
   return {
     ok: true,
     request: Object.freeze({
       task: Object.freeze({ id: task.id, attempt: task.attempt ?? 1 }),
+      requestId,
       text,
       context,
       asked: copied(rights),

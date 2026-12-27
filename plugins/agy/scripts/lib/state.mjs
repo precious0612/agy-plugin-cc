@@ -18,7 +18,7 @@ import {
   readdirSync,
   renameSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
   appendFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -57,7 +57,7 @@ const TRANSIENT_OPEN_ERRORS = new Set(['EACCES', 'EPERM', 'EBUSY', 'EAGAIN', 'EM
  * @typedef {object} RecordRead
  * @property {'absent' | 'invalid' | 'valid'} status - Absent when no file has the name; invalid when a check or the parse failed after one retry; valid otherwise.
  * @property {any} value - The parsed record when valid, else null.
- * @property {string | null} problem - The fixed label of the failed check: `link`, `not_regular`, `owner`, `size`, `open`, `parse` or `schema`; null otherwise.
+ * @property {string | null} problem - The fixed label of the failed check: `link`, `not_regular`, `owner`, `size`, `open`, `parse` or `schema`; null otherwise. A disk that does not open or read the file gives `open`, which says nothing about the content.
  */
 
 const failure = (type, message, extra = {}) => ({ ok: false, error: { type, message, ...extra } });
@@ -93,8 +93,12 @@ const writeFlushed = (path, value) => {
   try {
     // WHY: an unusual umask could take the right to read from the owner, and the record would never open again.
     if (POSIX) fchmodSync(fd, 0o600);
-    writeSync(fd, serialize(value));
+    // WHY: a single write can take only a part of the text without an error, for example on a disk that is filling up; this call goes on until all is written.
+    writeFileSync(fd, serialize(value));
     fsyncSync(fd);
+  } catch (error) {
+    unlinkQuietly(path);
+    throw error;
   } finally {
     closeSync(fd);
   }
@@ -108,8 +112,16 @@ const unlinkQuietly = (path) => {
   }
 };
 
-// WHY: a rename or a link is durable only once its folder entry reaches the disk; Windows offers no folder flush.
-const flushFolder = (dir) => {
+/**
+ * Makes the names in a folder durable, because a rename or a link lasts only once its folder entry reaches the disk.
+ *
+ * Windows offers no flush of a folder, so nothing happens there.
+ *
+ * @param {string} dir - The folder.
+ * @returns {void}
+ * @throws {Error} When the folder cannot be opened or flushed.
+ */
+export const flushFolder = (dir) => {
   if (!POSIX) return;
   const fd = openSync(dir, 'r');
   try {
@@ -273,16 +285,47 @@ export const writeAtomic = (path, value) => {
  * @throws {Error} When the write fails for another reason.
  */
 export const createExclusive = (path, value) => {
-  const temporary = temporaryPath(path);
-  writeFlushed(temporary, value);
+  try {
+    return createLinked(path, value);
+  } catch (error) {
+    if (!error.isLinkFailure) throw error;
+    return createPlain(path, value);
+  }
+};
+
+const linkedNew = (temporary, path) => {
   try {
     linkSync(temporary, path);
     return true;
   } catch (error) {
     if (error.code === 'EEXIST') return false;
-    return createPlain(path, value);
+    throw Object.assign(error, { isLinkFailure: true });
+  }
+};
+
+/**
+ * Creates a record that exists with its whole content or not at all, also after a crash or on a full disk.
+ *
+ * @param {string} path - The record path.
+ * @param {unknown} value - The record content: a string, or a value stored as JSON.
+ * @returns {boolean} True when this call created the record, false when it existed.
+ * @throws {Error} When the content cannot be written, or when the file system offers no hard links.
+ */
+export const createLinked = (path, value) => {
+  const temporary = temporaryPath(path);
+  try {
+    writeFlushed(temporary, value);
+    return linkedNew(temporary, path);
   } finally {
-    unlinkQuietly(temporary);
+    removeTemporary(temporary);
+  }
+};
+
+const removeTemporary = (path) => {
+  try {
+    unlinkSync(path);
+  } catch {
+    // WHY: the record is there or not, whatever happens to its temporary name; a leftover does no harm and is listed by `listTemporaries`.
   }
 };
 
@@ -579,6 +622,14 @@ const openNoFollow = (path) => {
   return openSync(path, 'r');
 };
 
+const textOrNull = (fd) => {
+  try {
+    return readFileSync(fd, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
 const checkedOnce = (path, { maxBytes, validate, parse = JSON.parse }) => {
   const opened = (() => {
     try {
@@ -596,9 +647,11 @@ const checkedOnce = (path, { maxBytes, validate, parse = JSON.parse }) => {
     if (!stats.isFile()) return { read: invalid('not_regular'), final: true };
     if (POSIX && stats.uid !== process.getuid()) return { read: invalid('owner'), final: true };
     if (stats.size > maxBytes) return { read: invalid('size'), final: true };
+    const text = textOrNull(opened.fd);
+    if (text === null) return { read: invalid('open'), final: false };
     const parsed = (() => {
       try {
-        return { value: parse(readFileSync(opened.fd, 'utf8')) };
+        return { value: parse(text) };
       } catch {
         return null;
       }
