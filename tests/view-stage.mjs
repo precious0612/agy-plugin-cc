@@ -7,7 +7,10 @@ import fs, { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readli
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
+import { programIn } from '../plugins/agy/scripts/lib/find-program.mjs';
 import { makeTempDir } from './helpers.mjs';
+
+const GIT = programIn(process.env.PATH, 'git');
 
 /**
  * Builds the rights of a task that asked for these entries by name.
@@ -58,7 +61,7 @@ export const gitEnv = (home) => ({ PATH: process.env.PATH, HOME: home, GIT_CONFI
  * @returns {string} The output.
  */
 export const git = (folder, args, env) => {
-  const { status, stdout, stderr } = spawnSync('git', args, { cwd: folder, env, encoding: 'utf8' });
+  const { status, stdout, stderr } = spawnSync(GIT, args, { cwd: folder, env, encoding: 'utf8' });
   if (status !== 0) throw new Error(`git ${args[0]} of the test failed: ${stderr}`);
   return stdout;
 };
@@ -138,8 +141,7 @@ export const whileListed = (change, act) => whileDisk('opendirSync', (call, path
  * @returns {Record<string, string>} The environment in which the script is git.
  */
 export const withGit = (base, env, script) => {
-  const real = spawnSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).stdout.trim();
-  fill(join(base, 'bin'), { git: { run: `#!/bin/sh\nREAL='${real}'\n${script}\n` } });
+  fill(join(base, 'bin'), { git: { run: `#!/bin/sh\nREAL='${GIT}'\n${script}\n` } });
   return { ...env, PATH: `${join(base, 'bin')}:${env.PATH}` };
 };
 

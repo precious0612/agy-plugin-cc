@@ -71,7 +71,8 @@ export const barredBy = (name, { isFolder, isAtTop, extensions }) => {
   // WHY: in a further worktree or a submodule `.git` is a file that leads to the repository.
   if (plain === '.git') return 'git';
   if (isFolder && !extensions && (EXTENSION_FOLDERS.has(plain) || (isAtTop && EXTENSION_FOLDERS_AT_TOP.has(plain)))) return 'extension';
-  return (isFolder ? SECRET_FOLDERS.has(plain) : isSecretFile(plain)) ? 'secret' : null;
+  const isSecret = isFolder ? SECRET_FOLDERS.has(plain) : isSecretFile(plain);
+  return isSecret ? 'secret' : null;
 };
 
 /**

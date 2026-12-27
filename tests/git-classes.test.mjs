@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { fixedFolders, programIn } from '../plugins/agy/scripts/lib/find-program.mjs';
 import { askerOf, repositoryOf } from '../plugins/agy/scripts/lib/git-classes.mjs';
 import { fill, git, projectOf, turnsOf, withAnswer, withGit } from './view-stage.mjs';
 
@@ -247,6 +248,25 @@ test('a project cannot make git start a program', async (t) => {
     spawnSync('git', LISTING, { cwd: partial.root, env: { ...partial.env, ...variables } });
     assert.equal(partial.hasRun(), false, JSON.stringify(variables));
   }
+});
+
+test('a file named git in the project never runs, also when the search path leads there', async (t) => {
+  const { base, root, env } = projectOf(t, { a: 'a', 'bin/b': 'b' });
+  const mark = join(base, 'has-run');
+  const trap = { run: `#!/bin/sh\ntouch '${mark}'\n` };
+  fill(root, { git: trap, 'bin/git': trap });
+  for (const part of ['.', '', 'bin', './bin']) {
+    const lured = { ...env, PATH: `${part}:${env.PATH}` };
+    assert.deepEqual([(await classes(lured, root))?.untracked, await askerOf(lured).isIgnored(at(root, 'bin/'), MS), existsSync(mark)], [['a', 'bin/b', 'bin/git', 'git'], false, false], part);
+    // The usual search does run it, so the trap works.
+    spawnSync('git', ['--version'], { cwd: root, env: lured });
+    assert.equal(existsSync(mark), true, part);
+    rmSync(mark);
+  }
+  // A folder with that name and a file that cannot be run are no programs.
+  fill(base, { 'one/git/x': 'x', 'two/git': 'no program' });
+  assert.equal(programIn(`${join(base, 'one')}:${join(base, 'two')}`, 'git'), null);
+  assert.deepEqual([programIn(`${join(base, 'one')}:${root}`, 'git'), programIn(undefined, 'git'), fixedFolders('/a::b:/c')], [join(root, 'git'), null, ['/a', '/c']]);
 });
 
 test('while git hangs the component goes on, and the time limit ends it in any case', async (t) => {

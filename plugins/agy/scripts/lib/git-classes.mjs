@@ -3,7 +3,8 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, opendirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { fixedFolders, programIn } from './find-program.mjs';
 import { changed, isDenied } from './read-whole.mjs';
 
 const MOST_BYTES = 64 * 1024 * 1024;
@@ -27,11 +28,15 @@ const NOT_CHECKED_OUT = 'S';
 
 const NO_ANSWER = Object.freeze({ code: null, complaints: Object.freeze([]), text: '' });
 
-const environmentFrom = (env) => ({ ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GIT_') || HANDED_ON.test(name))), ...SETTINGS });
+const environmentFrom = (env) => ({ ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GIT_') || HANDED_ON.test(name))), ...SETTINGS, PATH: fixedFolders(env.PATH).join(delimiter) });
 
-const ask = (folder, args, { env, until }) =>
+const ask = (folder, args, { git, env, until }) =>
   new Promise((resolve) => {
-    const child = spawn('git', [...OPTIONS, ...args], { cwd: folder, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (git === null) {
+      resolve(NO_ANSWER);
+      return;
+    }
+    const child = spawn(git, [...OPTIONS, ...args], { cwd: folder, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const said = { stdout: [], stderr: [] };
     let bytes = 0;
     const textOf = (name) => Buffer.concat(said[name]).toString('utf8');
@@ -44,7 +49,7 @@ const ask = (folder, args, { env, until }) =>
       resolve(NO_ANSWER);
     };
     const timer = setTimeout(giveUp, Math.max(1, Math.ceil(until - performance.now())));
-    // A missing git, or a system that can start no further program. This must come first, because then there are no pipes to listen to.
+    // The system can start no further program. This must come first, because then there are no pipes to listen to.
     child.on('error', giveUp);
     child.once('close', (code) => {
       clearTimeout(timer);
@@ -137,6 +142,7 @@ const relativeIn = (within) => {
  */
 export const askerOf = (env) => {
   const settings = environmentFrom(env);
+  const git = programIn(env.PATH, 'git');
 
   const isIgnored = async ({ top, within }, call) => {
     // WHY: only the rules count, also when git keeps a file in the folder. And no slash at the end, because with one a rule for the content, such as `out/*`, would fit the folder too.
@@ -186,7 +192,7 @@ export const askerOf = (env) => {
     return { tracked: pathsOf(({ mode }) => mode !== LINK_MODE), links: pathsOf(({ mode }) => mode === LINK_MODE), untracked: untracked.flatMap(relativeTo), ignored: ignored.flatMap(relativeTo) };
   };
 
-  const callFor = (timeoutMs) => ({ env: settings, until: performance.now() + timeoutMs });
+  const callFor = (timeoutMs) => ({ git, env: settings, until: performance.now() + timeoutMs });
   return {
     isUsedIn: (folder, top, timeoutMs) => isUsedIn(folder, top, callFor(timeoutMs)),
     classesIn: (asked, timeoutMs) => classesIn(asked, callFor(timeoutMs)),
