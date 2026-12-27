@@ -76,9 +76,10 @@ const unfitServer = ({ binding, confinement, isGuarded }, env) => {
 };
 
 // What a run can do until the later parts are built. Everything else is refused before the right to start is given.
-const unbuilt = ({ effective, workspace }) => {
+const unbuilt = ({ effective, workspace, changes }) => {
   const [right] = exceeding(effective, BUILT);
   if (right !== undefined) return refuse('capability_unavailable', `This version cannot give a task the right ${right} yet.`);
+  if (changes !== null && effective.read.length === 0) return refuse('invalid_request', 'What changed can only be shown in files that the task may read.', 'Name the right to read as well.');
   return effective.read.length > 0 && workspace === '' ? refuse('view_unavailable', 'The request names files but no project folder.') : null;
 };
 

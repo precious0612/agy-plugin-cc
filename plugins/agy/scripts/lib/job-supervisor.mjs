@@ -7,15 +7,16 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { layOut, runAgent } from './agent-run.mjs';
 import { openHome } from './agy-home.mjs';
-import { classify } from './outcome.mjs';
+import { faultOf } from './outcome.mjs';
 import { isStale, presentProblem } from './grant.mjs';
 import { openJournal } from './journal.mjs';
 import { conversationOf } from './attempt-rule.mjs';
 import { storedOrNull } from './path-trust.mjs';
 import { ofDisk } from './private-folder.mjs';
+import { writeChanges } from './project-changes.mjs';
 import { VIEW_LIMITS, takeView } from './project-view.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
-import { CONTEXT, LIST, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
+import { CHANGES, CONTEXT, LIST, PATCH, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
 import { openState } from './state-root.mjs';
 import { bounds, capOf } from './supervision.mjs';
 import { answerFileOf, runFolderOf } from './task-answer.mjs';
@@ -73,8 +74,6 @@ const STOP_CODES = Object.freeze({ startup: 'startup_timeout', root_vanished: 'r
 const causeIn = ({ facts, startup, billing }) => (facts?.conversationNotFound ? 'conversation_not_found' : billing.failureClass ?? startup.matches[0]?.failureClass ?? null);
 const WITHOUT_CAUSE = Object.freeze(['agent_error', 'incomplete_run', 'startup_timeout', 'no_answer']);
 
-const isWithoutAnswer = ({ response, structuredOutput }) => (structuredOutput ?? null) === null && (response ?? '').trim() === '';
-
 /**
  * Names how a run ended, for its last record.
  *
@@ -93,27 +92,31 @@ export const endOf = (report, schema = null) => {
   if (stop && stop.phase !== 'after_result') return stop.trigger === 'cancel' ? { outcome: 'cancelled', code: 'cancelled' } : caused('stopped', STOP_CODES[stop.trigger] ?? stop.trigger);
   if (facts.pluginStop) return { outcome: facts.pluginStop.reason === 'cancelled' ? 'cancelled' : 'refused', code: facts.pluginStop.reason };
   // How a stopped agy exits is the work of the stop and says nothing about its result.
-  const { state, failureClass } = classify(stop ? { ...facts, exit: { code: 0, signal: null } } : facts, { schema });
-  if (state !== 'completed') return caused('failed', failureClass);
-  return isWithoutAnswer(facts) ? caused('failed', 'no_answer') : { outcome: 'completed', code: 'ok' };
+  const fault = faultOf(stop ? { ...facts, exit: { code: 0, signal: null } } : facts, schema);
+  return fault === null ? { outcome: 'completed', code: 'ok' } : caused('failed', fault);
 };
 
 /**
- * Puts the copy of the project and the list of its files into the working folder of agy.
+ * Puts the copy of the project, the list of its files and what changed in it into the working folder of agy.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
- * @param {string} files - The working folder.
+ * @param {{folder: string, files: string}} folders - The folder of the run and the working folder in it.
  * @param {Record<string, string | undefined>} env - The surrounding environment.
- * @returns {ReturnType<typeof takeView>} What the copy holds and what stayed out, or the refusal.
+ * @returns {Promise<{ok: true, manifest: import('./project-view.mjs').ViewManifest, shown: object | null} | import('./refusal.mjs').Refusal>} What the copy holds and what stayed out, and the changes with the moment since which they count, or null when nobody asked for them; or the refusal.
  */
-const copyProject = async ({ workspace, effective, named }, files, env) => {
+const copyProject = async ({ workspace, effective: { read }, named, changes }, { folder, files }, env) => {
   const rules = closedToAgents(env.HOME ?? homedir(), workspace);
   if (!rules.ok) return rules;
+  const { closed } = rules;
   const target = join(files, PROJECT);
   mkdirSync(target, { mode: 0o700 });
-  const view = await takeView(workspace, { read: effective.read, named, extensions: false, closed: rules.closed }, { target, env });
-  if (view.ok) writeFileSync(join(files, LIST), view.manifest.files.map(({ path }) => `${path}\n`).join(''), { mode: 0o600 });
-  return view;
+  const view = await takeView(workspace, { read, named, extensions: false, closed }, { target, env });
+  if (!view.ok) return view;
+  const { manifest } = view;
+  writeFileSync(join(files, LIST), manifest.files.map(({ path }) => `${path}\n`).join(''), { mode: 0o600 });
+  if (changes === null) return { ok: true, manifest, shown: null };
+  const shown = await writeChanges({ root: storedOrNull(workspace), read, closed, manifest }, changes, { copy: target, list: join(files, CHANGES), patch: join(files, PATCH), scratch: join(folder, 'compared') }, { env });
+  return shown.ok ? { ok: true, manifest, shown: { since: shown.since, list: shown.changes } } : shown;
 };
 
 /**
@@ -125,7 +128,7 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
   const folders = layOut(folder);
   const { key } = form.task;
   const hasProject = readsFiles(form);
-  const view = hasProject ? await copyProject(form, folders.files, env) : { ok: true, manifest: null };
+  const view = hasProject ? await copyProject(form, folders, env) : { ok: true, manifest: null, shown: null };
   if (!view.ok) return view;
   const kept = (path, text) => {
     if (text !== null) writeFileSync(path, text, { mode: 0o600, flag: 'wx' });
@@ -133,7 +136,7 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
   };
   const context = kept(join(folders.files, CONTEXT), texts.context);
   const schema = kept(join(folders.settings, 'answer-schema.json'), texts.outputSchema);
-  const agent = agentOf({ conversation: conversation.first, files: folders.files, hasProject, hasContext: context !== null });
+  const agent = agentOf({ conversation: conversation.first, files: folders.files, hasProject, hasContext: context !== null, since: view.shown?.since.about });
   const earlier = conversation.ran.map((one) => join(dirname(folder), runFolderOf(one), 'files'));
   const opened = openHome(state, key, agent);
   if (!opened.ok) return opened;
@@ -145,7 +148,7 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
     ok: true,
     order: { program, folders, home, agent: agent.name, tools: TOOLS, earlier, chosen: { ...form.options, schema, conversation: form.resume?.conversation ?? null } },
     isolation,
-    given: { ...form.input, instructions: agent.text, tools: TOOLS, project: view.manifest, isolation: { provider: isolation.provider, limits: isolation.limits } },
+    given: { ...form.input, instructions: agent.text, tools: TOOLS, project: view.manifest, changes: view.shown, isolation: { provider: isolation.provider, limits: isolation.limits } },
   };
 };
 

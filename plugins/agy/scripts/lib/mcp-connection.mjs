@@ -50,7 +50,10 @@ const linesOf = async function* (input) {
 };
 
 // WHY: many programs that read line by line also end a line at these two characters, which JSON allows inside a text.
-const lineOf = (message) => `${JSON.stringify(message).replaceAll('\u2028', String.raw`\u2028`).replaceAll('\u2029', String.raw`\u2029`)}\n`;
+const lineOf = (message) => {
+  const text = JSON.stringify(message).replaceAll('\u2028', String.raw`\u2028`).replaceAll('\u2029', String.raw`\u2029`);
+  return `${text}\n`;
+};
 
 // Sends one message after the other. `settled` waits for all that were handed in so far, and tells whether the system took the last of them for the client.
 const writerTo = (output, whenGone) => {

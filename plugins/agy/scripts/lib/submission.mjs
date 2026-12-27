@@ -2,7 +2,7 @@
 /** @file Seals an authorized request into the one form that every later step refers to by its digest. */
 
 import { digestOf, textDigest } from './canonical.mjs';
-import { PROTOCOL } from './request.mjs';
+import { PROTOCOL, SCOPES, TEMPLATES, isBase } from './request.mjs';
 import { RIGHT_NAMES, rightsProblem } from './rights.mjs';
 import { parseTaskId, taskKey } from './task-identity.mjs';
 
@@ -24,6 +24,8 @@ import { parseTaskId, taskKey } from './task-identity.mjs';
  * @property {Record<string, string>} options - The options of the backend.
  * @property {{seconds?: number}} limits - The limits of the caller.
  * @property {{attempt: number, conversation: string} | null} resume - The earlier attempt whose conversation goes on, and the id that agy gave to it.
+ * @property {string | null} template - The prepared task of the plugin from which the text comes.
+ * @property {{scope: string, base: string | null} | null} changes - Since when the changes of the project count that the agent is shown; null for none.
  * @property {{text: InputPart, context: InputPart | null, outputSchema: InputPart | null}} input - What the backend will receive.
  * @property {string} digest - The digest over all other fields.
  */
@@ -67,6 +69,8 @@ export const seal = ({ instance, caller, workspace }, request, { effective, name
     options: request.options,
     limits: request.limits,
     resume: request.resume === null ? null : { attempt: request.resume, conversation },
+    template: request.template,
+    changes: request.changes,
     input: Object.fromEntries(INPUTS.map((name) => [name, partOf(request[name])])),
   };
   return Object.freeze({ ...content, digest: digestOf(content) });
@@ -102,6 +106,8 @@ const FORM_FIELDS = Object.freeze({
   options: (value) => isPlain(value) && Object.values(value).every(isText),
   limits: (value) => isPlain(value) && Object.entries(value).every(([name, seconds]) => name === 'seconds' && Number.isSafeInteger(seconds)),
   resume: (value) => value === null || (isPlain(value) && Object.keys(value).length === 2 && Number.isSafeInteger(value.attempt) && value.attempt >= 1 && isConversation(value.conversation)),
+  template: (value) => value === null || TEMPLATES.includes(value),
+  changes: (value) => value === null || (isPlain(value) && Object.keys(value).length === 2 && SCOPES.includes(value.scope) && (value.base === null || isBase(value.base))),
   input: (value) => isPlain(value) && Object.keys(value).length === INPUTS.length && isPart(value.text) && INPUTS.every((name) => value[name] === null || isPart(value[name])),
   digest: isText,
 });
@@ -134,10 +140,11 @@ export const areSealed = ({ input }, texts) =>
 /**
  * Names the version of the content and of the rights, to which an independent verdict is bound.
  *
- * The content is all that shapes the answer: the texts, the conversation that goes on and the
- * options. Task and attempt are no part of it, so a verdict also covers a repeated attempt.
+ * The content is all that shapes the answer: the texts, the changes that are shown, the conversation
+ * that goes on and the options. Task and attempt are no part of it, so a verdict also covers a
+ * repeated attempt.
  *
  * @param {SealedForm} form - The form.
  * @returns {{version: string, scope: string}} The two digests.
  */
-export const versionOf = ({ input, resume, options, effective, named }) => ({ version: digestOf({ input, resume, options }), scope: digestOf({ effective, named }) });
+export const versionOf = ({ input, changes, resume, options, effective, named }) => ({ version: digestOf({ input, changes, resume, options }), scope: digestOf({ effective, named }) });

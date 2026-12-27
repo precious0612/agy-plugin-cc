@@ -17,7 +17,7 @@ const WAYS_OUT = [
 ];
 const namesWayOut = (text) => WAYS_OUT.some((pattern) => pattern.test(text));
 
-test(nameOf('A2-01'), { todo: true }, () => {
+test(nameOf('A2-01'), () => {
   const templates = ['commands', 'agents', 'skills'].filter((folder) => existsSync(join(PLUGIN_ROOT, folder))).flatMap((folder) =>
     readdirSync(join(PLUGIN_ROOT, folder), { recursive: true })
       .map(String)

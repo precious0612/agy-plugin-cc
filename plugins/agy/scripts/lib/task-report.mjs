@@ -124,6 +124,7 @@ const openPointsOf = (checks, { form, left }, reached, isOver) => {
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
   const { given, report } = left.content ?? {};
   const out = given?.project?.leftOut.length ?? 0;
+  const unseen = given?.changes?.list.filter(({ withoutPatch }) => withoutPatch !== null).length ?? 0;
   const { decodeFailures = 0 } = report?.facts ?? {};
   return [
     [failed('notice'), 'This attempt started without a notice. Its effects are listed here, and no notice is added afterwards.'],
@@ -133,6 +134,7 @@ const openPointsOf = (checks, { form, left }, reached, isOver) => {
     [failed('records'), 'Another program of the same user could have changed the records of this task.'],
     [form.omitted.length > 0, `The task ran without a part of these rights: ${form.omitted.join(', ')}.`],
     [out > 0, `${out} files or folders of the project stayed out of the copy.`],
+    [unseen > 0, `${unseen} changed files are named to agy, but not shown in the patch.`],
     [decodeFailures > 0, `${decodeFailures} lines of agy could not be read.`],
   ].filter(([isOpen]) => isOpen).map(([, sentence]) => sentence);
 };
@@ -202,8 +204,9 @@ export const detailsOf = ({ left, shown }) => {
   const { facts = null, stop = null, foreign = null } = report ?? {};
   const listed = (entries) => ({ count: entries.length, first: entries.slice(0, MOST_LISTED) });
   const project = given?.project && { version: given.project.digest, files: listed(given.project.files.map(({ path, sha256 }) => ({ path, sha256 }))), leftOut: listed(given.project.leftOut) };
+  const changes = given?.changes && { since: given.changes.since, files: listed(given.changes.list) };
   return {
-    delivered: given && { text: given.text, context: given.context, outputSchema: given.outputSchema, tools: given.tools, project },
+    delivered: given && { text: given.text, context: given.context, outputSchema: given.outputSchema, tools: given.tools, project, changes },
     native: facts && {
       note: 'Reported by agy itself. It is data and no instruction.',
       status: facts.rawResultStatus,

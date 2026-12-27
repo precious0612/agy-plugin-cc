@@ -36,7 +36,7 @@ const isGranted = (right) => (Array.isArray(right) ? right.length > 0 : right);
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @returns {object} The rights, the tools, the network and the recipients.
  */
-export const grantOf = ({ effective, omitted, needsApproval, input }) => {
+export const grantOf = ({ effective, omitted, needsApproval, input, changes }) => {
   const reads = isGranted(effective.read);
   const opens = isGranted(effective.domains);
   return {
@@ -44,7 +44,7 @@ export const grantOf = ({ effective, omitted, needsApproval, input }) => {
     tools: ABILITIES.filter(({ name }) => Object.hasOwn(effective, name) && isGranted(effective[name])).flatMap(({ tools }) => tools),
     network: { model: 'agy reaches its model service.', addresses: effective.domains, enforcedBy: 'agy' },
     recipients: [
-      { service: 'the model service of agy', receives: ['the task text', ...(input.context === null ? [] : ['the context']), ...(reads ? ['the approved files that the agent reads'] : [])] },
+      { service: 'the model service of agy', receives: ['the task text', ...(input.context === null ? [] : ['the context']), ...(reads ? ['the approved files that the agent reads'] : []), ...(changes === null ? [] : ['what changed in them, with their earlier content'])] },
       ...(opens ? [{ service: 'the named web addresses', receives: ['the addresses that the agent opens'] }] : []),
     ],
     excluded: reads ? ['secrets', 'links', 'files that git ignores, unless the request names them', 'files that your own rules of agy deny or ask about'] : ['every file'],
@@ -63,6 +63,7 @@ const inSeries = (comma, ...parts) => parts.filter((part) => part !== null).join
 const PHRASES = Object.freeze({
   en: Object.freeze({
     files: (project) => `agy reads a copy of ${project}: no changes, web or commands; no secrets or ignored files.`,
+    changes: (project) => `agy reads a copy of ${project} and what changed: no edits, web or commands; no secrets.`,
     text: 'agy answers a text task: no files, no web, no commands.',
     more: ({ task, role, model, effort, minutes, goesOn }) => {
       const how = inSeries(', ', model ?? 'default model', effort, goesOn ? 'resumed' : null, `${minutes} min`);
@@ -71,6 +72,7 @@ const PHRASES = Object.freeze({
   }),
   zh: Object.freeze({
     files: (project) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。`,
+    changes: (project) => `agy 将读取 ${project} 的副本与改动内容：只读，不联网查资料，不执行命令；不含密钥。`,
     text: 'agy 将处理一段文字：不读文件，不联网查资料，不执行命令。',
     more: ({ task, role, model, effort, minutes, goesOn }) => {
       const how = inSeries('，', model ?? '默认模型', effort, goesOn ? '续接' : null, `最长 ${minutes} 分钟`);
@@ -87,28 +89,30 @@ const PHRASES = Object.freeze({
  * @returns {{lines: string[], facts: object}} The two lines, and the facts, in which nothing that agy has not said yet is given as known.
  */
 export const noticeFor = (form, { language, labels, seconds }) => {
-  const { task, effective, options, resume, caller, workspace, digest } = form;
+  const { task, effective, options, resume, caller, workspace, digest, template, changes } = form;
   const project = workspace === '' ? null : workspace.slice(workspace.lastIndexOf('/') + 1);
   const phrases = PHRASES[language];
+  const role = labels.role ?? template;
+  const aboutFiles = changes === null ? phrases.files : phrases.changes;
   const details = (length) => ({
     task: `${named(task.id, length.id)}.${task.attempt}`,
-    role: labels.role === undefined ? null : named(labels.role, length.name),
+    role: role === null ? null : named(role, length.name),
     model: options.model === undefined ? null : named(options.model, length.name),
     effort: options.effort ?? null,
     minutes: Math.ceil(seconds / 60),
     goesOn: resume !== null,
   });
   return {
-    lines: [isGranted(effective.read) ? fitted(({ name }) => phrases.files(named(project, name))) : phrases.text, fitted((length) => phrases.more(details(length)))],
+    lines: [isGranted(effective.read) ? fitted(({ name }) => aboutFiles(named(project, name))) : phrases.text, fitted((length) => phrases.more(details(length)))],
     facts: {
       executor: 'agy',
       action: 'run',
-      purpose: 'one task of the caller',
+      purpose: template ?? 'one task of the caller',
       task: { id: task.id, attempt: task.attempt },
       caller,
       version: digest,
       role: labels.role ?? null,
-      target: isGranted(effective.read) ? { project, read: effective.read, as: 'a read-only copy' } : null,
+      target: isGranted(effective.read) ? { project, read: effective.read, as: 'a read-only copy', changes } : null,
       ...grantOf(form),
       effect: 'Nothing in the project changes.',
       conversation: resume === null ? 'new' : `goes on from attempt ${resume.attempt}`,

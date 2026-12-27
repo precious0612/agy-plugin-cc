@@ -20,6 +20,23 @@ const LABEL_LIMIT = 100;
 // WHY: work without the change that the caller asked for would only look like the task.
 const OPTIONAL_RIGHTS = Object.freeze(RIGHT_NAMES.filter((name) => name !== 'write'));
 
+/** The names of the prepared tasks. */
+export const TEMPLATES = Object.freeze(['review', 'adversarial-review']);
+
+/** Since when changes can count. */
+export const SCOPES = Object.freeze(['auto', 'uncommitted', 'branch']);
+
+// SAFETY: git gets the name as an argument, so it must not begin like an option.
+const BASE = /^[\p{L}\p{N}_@][^\s\p{Cc}]{0,199}$/u;
+
+/**
+ * Tells whether a value can name a branch, a tag or a commit.
+ *
+ * @param {unknown} value - The value.
+ * @returns {boolean} False for anything that git could read as an option.
+ */
+export const isBase = (value) => typeof value === 'string' && BASE.test(value);
+
 /** How a call names a task: by its id, and by the number of an attempt. */
 export const TASK_SCHEMA = Object.freeze({
   type: 'object',
@@ -41,7 +58,14 @@ export const REQUEST_SCHEMA = Object.freeze({
       properties: { id: { type: 'string' }, attempt: ATTEMPT },
       description: 'An id of your own choice makes a repeated request find the same task instead of starting it twice. Without one the plugin draws an id. A further attempt has the next number.',
     },
-    text: { type: 'string', description: 'The task, delivered byte for byte.' },
+    text: { type: 'string', description: 'The task, delivered byte for byte. With a template it says what to look at in particular, and may be empty.' },
+    template: { type: 'string', enum: TEMPLATES, description: 'A prepared task of the plugin. Both review what changed in the project and answer in one form with a verdict and findings; adversarial-review also questions the approach.' },
+    changes: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { scope: { type: 'string', enum: SCOPES }, base: { type: 'string' } },
+      description: 'Shows the agent what changed in the project, as a list and as a patch. uncommitted counts from the last commit; branch counts from where the current branch left the base, which is the default branch unless base names another branch, tag or commit; auto takes the first of the two that shows a change. A template asks for auto by itself.',
+    },
     context: { type: 'string', description: 'Further text that belongs to the task. The agent gets it as a file of its own.' },
     workspace: { type: 'string', description: 'The name of the project, where the installation serves more than one. describe lists the names.' },
     rights: { type: 'object', description: 'What the task may do. A right that is not named is not granted. read and write list files like README.md, folders like src/, or ./ for the whole workspace; domains lists web hosts; commands, webSearch, connectors, subagents and extensions are true or false.' },
@@ -66,6 +90,8 @@ export const REQUEST_SCHEMA = Object.freeze({
  * @typedef {object} TaskRequest
  * @property {{id: string | null, attempt: number}} task - The task, without an id when the caller named none, and the number of the attempt.
  * @property {string} text - The task text, unchanged.
+ * @property {string | null} template - The prepared task that the caller names.
+ * @property {{scope: string, base: string | null} | null} changes - Since when the changes of the project count that the agent is shown; null for none.
  * @property {string | null} context - The further text, unchanged.
  * @property {string | null} outputSchema - The form that the answer must fit, as JSON.
  * @property {string | null} workspace - The name of the project that the caller means.
@@ -99,10 +125,13 @@ const taskProblem = ({ id, attempt = 1 }, resume) => {
   return resume === undefined || resume < attempt ? null : 'Only an earlier attempt of the same task can be resumed.';
 };
 
-const problemOf = ({ task = {}, text, context = '', workspace, outputSchema, rights = {}, require = [], labels = {}, resume }) => {
+const problemOf = ({ task = {}, text, template, changes, context = '', workspace, outputSchema, rights = {}, require = [], labels = {}, resume }) => {
   const problem = taskProblem(task, resume);
   if (problem) return problem;
-  if (text.trim() === '') return 'The task text is empty.';
+  if (template === undefined && text.trim() === '') return 'The task text is empty.';
+  if (template !== undefined && outputSchema !== undefined) return 'A prepared task has a form of its answer already.';
+  if (changes?.base !== undefined && !isBase(changes.base)) return 'The base is no name of a branch, a tag or a commit.';
+  if (changes?.base !== undefined && changes.scope === 'uncommitted') return 'What is not committed counts from the last commit and has no other base.';
   if (workspace === '' || workspace?.includes('/')) return 'The workspace is the name of a project, not a path.';
   if (!require.every((name) => NAME.test(name))) return 'A demanded guarantee is no name.';
   if (!Object.values(labels).every((label) => label.length <= LABEL_LIMIT)) return `A label is longer than ${LABEL_LIMIT} characters.`;
@@ -146,7 +175,7 @@ export const parseRequest = (value, declared) => {
   if (fault) return refuse('invalid_request', shown(fault));
   const problem = problemOf(value);
   if (problem) return refuse('invalid_request', problem);
-  const { task: { id = null, attempt = 1 } = {}, text, context = null, workspace = null, outputSchema, rights = {}, optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
+  const { task: { id = null, attempt = 1 } = {}, text, template = null, changes = template === null ? null : {}, context = null, workspace = null, outputSchema, rights = {}, optional = [], require = [], options = {}, limits = {}, labels = {}, resume = null } = value;
   const optionFault = optionProblem(options, declared);
   if (optionFault) return refuse('unsupported_option', optionFault);
   return {
@@ -154,6 +183,8 @@ export const parseRequest = (value, declared) => {
     request: Object.freeze({
       task: Object.freeze({ id, attempt }),
       text,
+      template,
+      changes: changes === null ? null : Object.freeze({ scope: 'auto', base: null, ...changes }),
       context,
       outputSchema: outputSchema === undefined ? null : JSON.stringify(outputSchema),
       workspace,

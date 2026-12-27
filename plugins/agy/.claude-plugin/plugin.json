@@ -10,5 +10,12 @@
   "license": "Apache-2.0",
   "engines": {
     "claude-code": ">=2.1.323"
+  },
+  "mcpServers": {
+    "agy": {
+      "command": "node",
+      "args": ["--disable-sigusr1", "${CLAUDE_PLUGIN_ROOT}/scripts/agy-server.mjs", "--host", "claude"],
+      "env": { "NODE_OPTIONS": "" }
+    }
   }
 }

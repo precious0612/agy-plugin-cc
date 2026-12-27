@@ -16,6 +16,7 @@ import { lookAtState } from './state-root.mjs';
 import { seal } from './submission.mjs';
 import { leftBy } from './task-answer.mjs';
 import { taskKey } from './task-identity.mjs';
+import { preparedFrom } from './templates.mjs';
 import { closedToAgents } from './user-rules.mjs';
 import { isClosedBy } from './view-rule.mjs';
 
@@ -24,7 +25,7 @@ import { isClosedBy } from './view-rule.mjs';
  *
  * @typedef {object} Plan
  * @property {import('./refusal.mjs').Refusal | null} refusal - What stands against a start, or null.
- * @property {import('./request.mjs').TaskRequest} [request] - The checked request; none when it does not have the form.
+ * @property {import('./request.mjs').TaskRequest} [request] - The checked request, with the whole text of a prepared task; none when it does not have the form.
  * @property {{ok: true, state: import('./state-root.mjs').OpenState} | import('./refusal.mjs').Refusal} [found] - The state folder, or why it cannot be used.
  * @property {import('./submission.mjs').SealedForm | null} [form] - The sealed form, or null when the request is not authorized.
  * @property {boolean} [isStarted] - Whether exactly this request was started before, so that nothing starts again.
@@ -76,7 +77,8 @@ const decisionOn = (request, { binding, confinement }, remembered, from) => {
   const { kind, limits, policy } = binding.instance;
   return authorize(request, {
     limits: { installation: limits, caller: limits, remembered, parent: null },
-    hostMode: kind === 'host' ? 'default' : 'none',
+    // WHY: no host tells its mode to a server. So it counts as one that nobody knows, and allows nothing that changes something.
+    hostMode: kind === 'host' ? 'unknown' : 'none',
     backend: { confined: confinement.ok, rights: BACKEND_RIGHTS, guarantees: GUARANTEES },
     predecessor: from === null ? null : { rights: from.effective, named: from.named },
     policy,
@@ -98,7 +100,8 @@ const decisionOn = (request, { binding, confinement }, remembered, from) => {
 export const planTask = (situation, { request: raw, verdict = null }, { env, now, journalOf, channels = channelsOf(situation.host) }) => {
   const parsed = parseRequest(raw, OPTIONS);
   if (!parsed.ok) return { refusal: parsed };
-  const { request } = parsed;
+  const { template, text } = parsed.request;
+  const request = template === null ? parsed.request : { ...parsed.request, ...preparedFrom(template, text) };
   const { binding, workspaces } = situation;
   const found = binding.ok ? lookAtState(binding.instance, { workspaces }) : binding;
   const against = (refusal, form = null) => ({ refusal, request, found, form, isStarted: false });

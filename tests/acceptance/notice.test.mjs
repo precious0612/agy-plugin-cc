@@ -40,7 +40,7 @@ test(nameOf('S3-02'), async (t) => {
   const started = await place.submit({ ...READ, options: { model: 'model-a', effort: 'high' }, limits: { seconds: 90 }, labels: { role: 'reviewer' } });
   const { lines, facts } = started.announced;
   assert.equal(place.said[0], lines.join('\n'));
-  assert.deepEqual([facts.executor, facts.purpose, facts.target, facts.effect, facts.continuation], ['agy', 'one task of the caller', { project: 'project', read: ['./'], as: 'a read-only copy' }, 'Nothing in the project changes.', 'It starts by itself after this notice.']);
+  assert.deepEqual([facts.executor, facts.purpose, facts.target, facts.effect, facts.continuation], ['agy', 'one task of the caller', { project: 'project', read: ['./'], as: 'a read-only copy', changes: null }, 'Nothing in the project changes.', 'It starts by itself after this notice.']);
   assert.deepEqual([facts.requested, facts.observed, facts.unknown.includes('the model that answers')], [{ model: 'model-a', effort: 'high' }, null, true]);
   const done = await place.call('wait', { task: started.task, seconds: 60 });
   assert.deepEqual([done.run.requested, done.run.observed.agy, done.run.observed.effort], [{ model: 'model-a', effort: 'high', seconds: 90 }, '1.6.4', 'unknown']);
@@ -87,11 +87,14 @@ test(nameOf('S3-10'), () => {
   assert.deepEqual(lines, ['agy reads a copy of workspace-a: no changes, web or commands; no secrets or ignored files.', 'Goes to its model service. Task task-1.1, default model, 30 min. Starts now.']);
   assert.deepEqual([facts.recipients, facts.excluded.length], [[{ service: 'the model service of agy', receives: ['the task text', 'the context', 'the approved files that the agent reads'] }], 4]);
   assert.deepEqual(noticeFor(plain, around('zh')).lines, ['agy 将读取 workspace-a 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。', '内容会发给它的模型服务。任务 task-1.1，默认模型，最长 30 分钟。即将开始。']);
+  const review = sealedOf({ template: 'review', text: '', rights: { read: ['./'] } });
+  assert.deepEqual(noticeFor(review, around('en')).lines, ['agy reads a copy of workspace-a and what changed: no edits, web or commands; no secrets.', 'Goes to its model service. Task task-1.1 (review), default model, 30 min. Starts now.']);
+  assert.deepEqual(noticeFor(review, around('zh')).lines, ['agy 将读取 workspace-a 的副本与改动内容：只读，不联网查资料，不执行命令；不含密钥。', '内容会发给它的模型服务。任务 task-1.1（review），默认模型，最长 30 分钟。即将开始。']);
   // Whatever the names are, both lines fit, and no name can speak for the plugin.
   forAll(400, 4_400, (random) => {
     const name = (letters, most) => randomString(random, letters, most) || 'x';
     const hostile = 'aZ09._- /\\\n\r\t\u001b[31m中文é😀.。:;Approved';
-    const request = requestOf({ rights: random() < 0.7 ? { read: ['./'] } : {}, task: { id: name('aZ9_-', 128), attempt: 1000 }, ...(random() < 0.5 ? { resume: 999 } : {}), options: { model: 'model-a', effort: 'high' } });
+    const request = requestOf({ rights: random() < 0.7 ? { read: ['./'] } : {}, task: { id: name('aZ9_-', 128), attempt: 1000 }, ...(random() < 0.5 ? { resume: 999 } : {}), ...(random() < 0.5 ? { template: 'adversarial-review' } : {}), options: { model: 'model-a', effort: 'high' } });
     const decision = authorize(request, circumstances({ predecessor: { rights: { ...circumstances().limits.caller, write: [], commands: false }, named: [] } }));
     if (!decision.ok) return;
     const form = seal({ instance: 'i', caller: 'c', workspace: `/base/${name(hostile.replaceAll('/', ''), 60)}` }, request, decision, request.resume === null ? null : 'c');

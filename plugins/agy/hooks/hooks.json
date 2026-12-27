@@ -1,0 +1,18 @@
+{
+  "description": "Refuses a start of agy from a subagent, where nobody has seen a notice yet.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__plugin_agy_agy__start",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/start-hook.mjs"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

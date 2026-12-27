@@ -2,7 +2,7 @@
 /** @file Carries out what a caller can do with its tasks: start one after its notice, wait for it, look at it, take its answer and cancel it. */
 
 import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -219,8 +219,14 @@ export const openTasks = (situation, port = {}) => {
   const changedAt = (state, key) => lstatSync(join(state.folder, 'tasks', key, 'journal'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
   const entryOf = (attempt) => {
+    const { task: { id, attempt: number }, workspace, template } = attempt.form;
     const report = reported(attempt);
-    return report.ok ? { task: report.task, state: report.state, code: report.code, at: report.at } : { task: { id: attempt.form.task.id }, state: 'unknown', code: report.code, reason: report.reason };
+    return {
+      task: { id, attempt: number },
+      kind: template ?? 'task',
+      project: basename(workspace) || null,
+      ...(report.ok ? { state: report.state, code: report.code, at: report.at } : { state: 'unknown', code: report.code, reason: report.reason }),
+    };
   };
 
   // WHY: the folder of a task does not tell whose it is. So the search passes over the tasks of other callers without a word about them, and only counts records that nobody can read.

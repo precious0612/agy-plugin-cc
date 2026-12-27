@@ -264,10 +264,15 @@ test('a request outside the form is refused with a reason that repeats nothing o
     { resume: 1 }, { ...RESUMING, resume: 0 }, { ...RESUMING, resume: 2 }, { ...RESUMING, resume: '1' }, { ...RESUMING, resume: { attempt: 1 } },
     { workspace: '' }, { workspace: '/a/b' }, { workspace: '../b' }, { workspace: 7 },
     { outputSchema: 'x' }, { outputSchema: { pattern: 'x' } }, { outputSchema: { properties: { a: { oneOf: [] } } } }, { outputSchema: { description: 'x'.repeat(TEXT_LIMIT) } },
+    { template: 'other' }, { template: 'review', outputSchema: {} }, { template: 'review', text: 'a\uD800' }, { changes: true }, { changes: { scope: 'all' } }, { changes: { since: 'main' } }, { changes: { scope: 'uncommitted', base: 'main' } },
+    ...['', '-x', '--output=/x', '^main', 'a b', 'a\nb', 'x'.repeat(201)].map((base) => ({ changes: { base } })),
   ];
   for (const fields of refused) assert.equal(codeFor(fields), 'invalid_request', JSON.stringify(fields).slice(0, 80));
   assert.deepEqual(parseRequest({ protocol: 1, text: 'x' }, OPTIONS).request.task, { id: null, attempt: 1 });
   for (const fields of [{ task: {} }, { task: { attempt: 1 } }, RESUMING, { workspace: 'project one' }, { outputSchema: { type: 'object', properties: { a: { type: ['string', 'null'], minLength: 1 } }, additionalProperties: false } }]) assert.equal(codeFor(fields), 'ok', JSON.stringify(fields));
+  const changesOf = (fields) => parseRequest(rawRequest(fields), OPTIONS).request.changes;
+  assert.deepEqual([changesOf({}), changesOf({ template: 'review', text: '' }), changesOf({ template: 'review', changes: { scope: 'uncommitted' } })], [null, { scope: 'auto', base: null }, { scope: 'uncommitted', base: null }]);
+  for (const base of ['main', 'origin/größe', 'v1.0', 'HEAD~3', '@{upstream}', 'a1b2c3']) assert.deepEqual(changesOf({ changes: { base } }), { scope: 'auto', base });
   for (const value of [null, 'text', [], 7, {}]) assert.equal(codeOf(parseRequest(value, OPTIONS)), 'invalid_request');
   const secret = 'SECRET-value 42';
   for (const fields of [{ [secret]: 1 }, { rights: { [secret]: true } }, { options: { [secret]: 'x' } }, { options: { model: secret } }, { require: [secret] }, { task: { id: secret } }, { labels: { [secret]: 'x' } }, { workspace: `/${secret}` }, { outputSchema: { [secret]: 1 } }]) {

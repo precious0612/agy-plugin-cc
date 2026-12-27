@@ -153,10 +153,15 @@ test('a check tells what a request would get and who receives what, and that it 
   assert.deepEqual([plain.state.status, plain.state.write, plain.state.isPrepared, plain.state.protectedSince, plain.budget.space.used], ['PASSED', 'NOT_RUN', false, null, { bytes: 0, entries: 0 }]);
   assert.deepEqual([plain.backend.status, plain.execution.status, plain.execution.confinement.status, plain.gaps], ['NOT_RUN', 'NOT_RUN', 'NOT_RUN', ['No project folder is known, so only a task without files can be meant.']]);
   assert.match(plain.conversation, /^A new one/);
-  const wide = await checked(start(), { context: 'c', rights: { read: ['./'], write: ['src/'], commands: true } });
-  assert.deepEqual([wide.wouldStart, wide.grant.rights.needsApproval, wide.grant.tools], [false, ['write', 'commands'], ['read_file', 'write_file', 'run_command']]);
-  assert.deepEqual(wide.grant.recipients[0].receives, ['the task text', 'the context', 'the approved files that the agent reads']);
-  assert.ok(wide.gaps.includes('An approval is needed, and this version has no operation that takes one.'));
+  const review = await checked(start(), { text: '', context: 'c', template: 'review', rights: { read: ['./'] } });
+  assert.deepEqual([review.wouldStart, review.grant.tools], [true, ['read_file']]);
+  assert.deepEqual(review.grant.recipients[0].receives, ['the task text', 'the context', 'the approved files that the agent reads', 'what changed in them, with their earlier content']);
+  // The host does not tell its mode to a server, so nothing that changes something rests on it.
+  for (const rights of [{ write: ['src/'] }, { commands: true }]) {
+    const changing = await checked(start(), { rights });
+    assert.deepEqual([changing.wouldStart, changing.grant, changing.refusal.code], [false, null, 'plan_mode']);
+    assert.match(changing.refusal.reason, /^The mode of the host, which this version does not know,/);
+  }
   assert.deepEqual(everythingIn(base), before);
 });
 const hostEnv = (dataRoot) => ({ CLAUDE_PLUGIN_DATA: dataRoot });
