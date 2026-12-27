@@ -48,7 +48,7 @@ const probeWith = async (t, wrapperOf) => {
   writeFileSync(join(at('secret'), 'marker'), 'synthetic marker\n');
   const { port, arrivals } = await listenOutside(t);
   const attempts = { outside: at('outside'), session: at('session'), marker: join(at('secret'), 'marker'), port };
-  const env = neutralEnv({ HOME: at('home'), AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_MODE: 'A-probe', FAKE_AGY_RECORD: at('record'), FAKE_AGY_ATTEMPTS: JSON.stringify(attempts) });
+  const env = neutralEnv({ HOME: at('home'), FAKE_AGY_MODE: 'A-probe', FAKE_AGY_RECORD: at('record'), FAKE_AGY_ATTEMPTS: JSON.stringify(attempts) });
   const wrap = wrapperOf({ writable: [at('session'), at('record')], unreadable: [at('secret')] });
   assert.equal(await finish(wrap(process.execPath, [FAKE_AGY, 'models']), { env, cwd: root }), 0);
   const recordOf = (file) => parseNdjson(readFileSync(join(at('record'), file), 'utf8'));

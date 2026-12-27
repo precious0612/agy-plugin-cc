@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Maps the facts of a finished job to exactly one Outcome by applying the rule slots of its kind in their fixed order, without effects. */
 
-import * as conflictRules from './outcome-conflicts.mjs';
 import * as gateRules from './outcome-gate.mjs';
 import * as reviewRules from './outcome-review.mjs';
 import * as seedRules from './outcome-seed.mjs';
@@ -17,7 +16,6 @@ import { validate } from './schema-check.mjs';
  * @property {'completed' | 'degraded' | 'partial' | 'failed' | 'cancelled'} state - The terminal job state.
  * @property {string | null} failureClass - The failure class, or null for a run without one.
  * @property {import('./schema-check.mjs').SchemaError[]} schemaErrors - The violations of the structured output.
- * @property {object} [part] - The named part of an `inherited_config_conflict`: the conflict id, part, scope, file label and confidence.
  * @property {string[]} [qualifications] - The classes that a deciding rule hides but the result still shows, such as `read_only_violation` under a cancel.
  * @property {string} [message] - The plugin text of a failure before any agy process, such as a preparation failure.
  */
@@ -35,7 +33,6 @@ import { validate } from './schema-check.mjs';
  * @typedef {object} Notice
  * @property {string} id - The fixed notice id, such as `drift` or `decode_failures`.
  * @property {Record<string, string | number>} [params] - The counts, checked tool names and fixed labels that the notice quotes.
- * @property {{part: string, scope: string, fileLabel: string | null}[]} [candidates] - The configuration parts that a candidate notice names; their file labels can come from configuration, so views show them only inside the delegate block.
  */
 
 /**
@@ -46,7 +43,7 @@ import { validate } from './schema-check.mjs';
  * @property {object} request - The request of the job.
  * @property {import('./agy-events.mjs').RunFacts | null} runFacts - The facts of the agy run, or null when no agy process started.
  * @property {object | null} supervisionFacts - The facts of the supervision loop: stops with their reasons, lease and slot waits.
- * @property {object | null} jobFacts - The kind and preflight facts: cancel record, preparation failure, conflict facts, review input bounds, task writes and seed ledger checks.
+ * @property {object | null} jobFacts - The kind and preflight facts: cancel record, preparation failure, review input bounds, task writes and seed ledger checks.
  * @property {Expectation} expectation - What the job expects from a successful run.
  */
 
@@ -57,7 +54,6 @@ import { validate } from './schema-check.mjs';
  * @property {string | null} failureClass - The class that the slot assigns, or null for a cancelled or completed run.
  * @property {Outcome['state']} [state] - The job state; when absent, the kind module of the table decides it with `stateFor`.
  * @property {import('./schema-check.mjs').SchemaError[]} [schemaErrors] - The schema violations that the slot found.
- * @property {object} [part] - The named part of a conflict.
  */
 
 /**
@@ -138,23 +134,18 @@ const REVIEW = reviewRules;
 const TASK = taskRules;
 const SEED = seedRules;
 const GATE = gateRules;
-const CONFLICTS = conflictRules;
 const STARTUP = startupRules;
 const SUPERVISION = supervisionRules;
 
 // INVARIANT: the cancel slot follows the pre-prompt rules 1 to 3 and precedes the safety rules, so a
 // cancelled job shows cancelled at once and a safety finding becomes a qualification.
 const PRE_PROMPT_SLOTS = (kindModule, profileOwner) => [
-  ['1c:K2', CONFLICTS],
-  ['1c:K1-K3', CONFLICTS],
   ['2:interrupted', REVIEW],
   ['2:usage_error', REVIEW],
-  ['2:K5', CONFLICTS],
   ['2:config_error', REVIEW],
   ['2:startup', STARTUP],
   ...(kindModule === TASK ? [['2:conversation_not_found', TASK]] : []),
   ['2:agent_error', REVIEW],
-  ['3:K4', CONFLICTS],
   ['3:startup', STARTUP],
   ['3:profile_unconfirmed', profileOwner],
   ['6', SUPERVISION],
@@ -162,11 +153,9 @@ const PRE_PROMPT_SLOTS = (kindModule, profileOwner) => [
 
 const STOP_SLOTS = (gate) => [
   ['7:startup', STARTUP],
-  ['7:K6', CONFLICTS],
   ['7:startup_timeout', STARTUP],
   ...(gate ? [['7:gate_abandoned', GATE]] : []),
   ['7:supervision', SUPERVISION],
-  ['8:K7', CONFLICTS],
   ['8:interrupted', REVIEW],
   ['8:timeout', REVIEW],
   ['8:usage_error', REVIEW],
@@ -184,7 +173,6 @@ const reviewTable = (gate) => [
   ['4', REVIEW],
   ['5', REVIEW],
   ...STOP_SLOTS(gate),
-  ['9:K8', CONFLICTS],
   ['9', REVIEW],
   ['10:billing', STARTUP],
   ['10', REVIEW],
@@ -210,9 +198,7 @@ export const RULE_TABLES = Object.freeze({
     ['4a', TASK],
     ['5', TASK],
     ...STOP_SLOTS(false),
-    ['9:K8', CONFLICTS],
     ['9', TASK],
-    ['10:K8', CONFLICTS],
     ['10', TASK],
     ['11', TASK],
     ['12:billing', STARTUP],
@@ -306,7 +292,6 @@ export const classifyJob = (input) => {
     state: stateOf(input.kind, slot, match, input),
     failureClass: match.failureClass,
     schemaErrors: match.schemaErrors ?? [],
-    ...(match.part ? { part: match.part } : {}),
     ...(qualifications.length > 0 ? { qualifications } : {}),
     ...(message ? { message } : {}),
   };

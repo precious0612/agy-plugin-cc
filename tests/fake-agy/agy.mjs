@@ -4,10 +4,9 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ruleSummary } from '../../plugins/agy/scripts/lib/agy-tools.mjs';
 
 const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'agy');
 const DEFAULT_CONVERSATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -123,29 +122,61 @@ const startSurvivor = (seconds) => {
 
 const writeLine = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 
+// The folder that agy works with instead of its usual one, or null.
+const ownFolder = (argv) => argv.find((argument) => argument.startsWith('--gemini_dir='))?.slice('--gemini_dir='.length) ?? null;
+
 /**
- * Answers the prompt-free `/permissions` probe with the recorded envelope and the overlay's permission lists.
+ * Finds the default project in the own folder, or creates it, as agy does before its first conversation and for its list of rules.
+ *
+ * @param {string[]} argv - The command-line arguments.
+ * @returns {void}
+ * @throws {Error} When the folder is closed.
+ */
+const openProject = (argv) => {
+  const folder = ownFolder(argv);
+  if (folder === null) return;
+  const path = join(folder, 'config', 'projects', 'default-cli-project.json');
+  if (existsSync(path)) return;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, '{"id":"default-cli-project"}\n');
+};
+
+/**
+ * Finds the agent that `--agent` names, in the own folder.
+ *
+ * @param {string[]} argv - The command-line arguments.
+ * @returns {string | null} The name, or null without the option.
+ * @throws {Error} When there is no such agent file.
+ */
+const agentIn = (argv) => {
+  const name = flagValue(argv, '--agent') ?? null;
+  if (name !== null && !existsSync(join(ownFolder(argv) ?? '', 'config', 'agents', `${name}.md`))) throw new Error(`agent ${name} not found`);
+  return name;
+};
+
+/**
+ * Answers the prompt-free `/permissions` command with the recorded envelope and the permission lists of the settings.
+ *
+ * FAKE_AGY_RULES, a JSON object, adds rules: its `shared`, `project` and `global` entries hold lists by their kind.
+ * FAKE_AGY_ENVELOPE replaces fields of the envelope.
  *
  * @param {string[]} argv - The command-line arguments.
  * @param {object} scenario - The permissions scenario.
- * @param {(deny: readonly string[]) => readonly string[]} [selectDeny] - Selects which of the account's deny rules a variant reports.
  */
-const answerPermissions = (argv, scenario, selectDeny) => {
-  if (env.FAKE_AGY_PROBE_ENVELOPE) return writeLine(JSON.parse(env.FAKE_AGY_PROBE_ENVELOPE));
+const answerPermissions = (argv, scenario) => {
+  openProject(argv);
   const settingsPath = flagValue(argv, '--settings');
   const settings = settingsPath ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
-  const lists = settings.permissions ?? {};
   // WHY: Personal accounts ignore this action across all permission lists. Business accounts report it.
-  const reported = env.FAKE_AGY_BUSINESS_ACCOUNT === '1' ? lists : Object.fromEntries(
-    Object.entries(lists).map(([kind, rules]) => [kind, Object.freeze(rules.filter((rule) => ruleSummary(rule).action !== 'unsandboxed'))]),
-  );
-  const deny = selectDeny?.(reported.deny ?? []) ?? reported.deny ?? [];
+  const lists = Object.fromEntries(Object.entries(settings.permissions ?? {}).map(([kind, rules]) => [kind, rules.filter((rule) => env.FAKE_AGY_BUSINESS_ACCOUNT === '1' || !rule.startsWith('unsandboxed('))]));
+  const more = JSON.parse(env.FAKE_AGY_RULES ?? '{}');
   const { command } = scenario.envelope;
-  const permissions = [{ scope: 'project' }, { scope: 'shared' }, { scope: 'global', ...reported, deny }];
+  const permissions = [{ scope: 'project', ...more.project }, { scope: 'shared', ...more.shared }, { scope: 'global', ...lists, ...more.global }];
   writeLine({
     ...scenario.envelope,
     command: { ...command, data: { ...command.data, permissions } },
-    response: deny.map((rule) => `global\tdeny\t${rule}\n`).join(''),
+    response: (lists.deny ?? []).map((rule) => `global\tdeny\t${rule}\n`).join(''),
+    ...JSON.parse(env.FAKE_AGY_ENVELOPE ?? '{}'),
   });
 };
 
@@ -164,51 +195,59 @@ const waitForStopSignal = () =>
   });
 
 /**
- * Adds the sent schema to the init and result events that lack it, as agy echoes `--json-schema` in both.
+ * Adds to an event what agy takes from its options: the sent schema in the init and result events that lack it, and the agent in the init event.
+ *
+ * FAKE_AGY_INIT, a JSON object, then replaces fields of the init event.
  *
  * @param {object} event - A filled stream event.
- * @param {unknown} schema - The parsed schema of `--json-schema`, or undefined.
- * @returns {object} The event, with the schema echo when a schema was sent.
+ * @param {{schema: unknown, agent: string | null}} run - The parsed schema of `--json-schema`, or undefined; and the agent, or null.
+ * @returns {object} The event.
  */
-const echoSchema = (event, schema) => {
-  if (schema === undefined) return event;
-  if (event.event === 'init' && event.init.json_schema === undefined) return { ...event, init: { ...event.init, json_schema: schema } };
-  if (event.event === 'result' && event.result.json_schema === undefined) return { ...event, result: { ...event.result, json_schema: schema } };
+const echoOptions = (event, { schema, agent }) => {
+  if (event.event === 'init') {
+    const echoed = { ...(schema === undefined ? {} : { json_schema: schema }), ...event.init, ...(agent === null ? {} : { agent }) };
+    return { ...event, init: { ...echoed, ...JSON.parse(env.FAKE_AGY_INIT ?? '{}') } };
+  }
+  if (event.event === 'result' && schema !== undefined && event.result.json_schema === undefined) return { ...event, result: { ...event.result, json_schema: schema } };
   return event;
 };
 
-const replay = async (argv, scenario) => {
+/**
+ * Collects what a run takes from its options.
+ *
+ * @param {string[]} argv - The command-line arguments.
+ * @returns {{cwd: string, conversationId: string, schema: unknown, agent: string | null}} The run values.
+ * @throws {Error} When the agent is missing or the project cannot be created.
+ */
+const runOf = (argv) => {
   const schemaPath = flagValue(argv, '--json-schema');
-  const run = {
+  const agent = agentIn(argv);
+  openProject(argv);
+  return {
     cwd: process.cwd(),
-    conversationId: flagValue(argv, '--conversation') ?? env.FAKE_AGY_CONVERSATION_ID ?? DEFAULT_CONVERSATION_ID,
+    conversationId: flagValue(argv, '--conversation') ?? DEFAULT_CONVERSATION_ID,
     schema: schemaPath ? JSON.parse(readFileSync(schemaPath, 'utf8')) : undefined,
+    agent,
   };
+};
+
+const replay = async (argv, scenario) => {
+  const run = runOf(argv);
   const delay = Number(env.FAKE_AGY_DELAY_MS ?? 0);
-  const limit = env.FAKE_AGY_TRUNCATE === undefined ? Infinity : Number(env.FAKE_AGY_TRUNCATE);
-  const sandboxedWrite = flagValue(argv, '--mode') === 'accept-edits' && argv.includes('--sandbox');
-  const events = scenario.stream.map((event) => {
-    const filled = echoSchema(fill(event, run), run.schema);
-    if (!sandboxedWrite || filled.event !== 'init') return filled;
-    // The sandbox changes the default write permission mode, so replay adapts the legacy default.
-    const recorded = filled.init.permission_mode;
-    const mode = env.FAKE_AGY_INIT_MODE ?? (recorded === 'request-review' ? 'proceed-in-sandbox' : recorded);
-    return { ...filled, init: { ...filled.init, permission_mode: mode } };
-  }).slice(0, limit);
-  const interrupt = scenario.interrupt ?? (env.FAKE_AGY_HANG ? { result: null, exit: 1, stderr: 'error: interrupted\n' } : null);
+  const events = scenario.stream.map((event) => echoOptions(fill(event, run), run));
+  const interrupt = scenario.interrupt ?? null;
   // WHY: the handlers exist before the first line, so a signal that follows any line never meets the default handler.
   const signalled = interrupt ? waitForStopSignal() : null;
   // WHY: the fake listens before its first line, so a prompt that comes too early is recorded even when a signal ends the run right after init.
   const prompt = readStdin();
-  const emit = async (index, event) => {
-    if (env.FAKE_AGY_GARBAGE && index === 1) process.stdout.write('not json\n');
+  const emit = async (event) => {
     writeLine(event);
     if (delay) await sleep(delay);
   };
   // WHY: agy writes init before it reads the user event, so an adapter that holds the prompt until init passes sees init first.
   const leading = events.findIndex((event) => event.event !== 'init');
   const initCount = leading === -1 ? events.length : leading;
-  for (const [index, event] of events.slice(0, initCount).entries()) await emit(index, event);
+  for (const event of events.slice(0, initCount)) await emit(event);
   // WHY: an adapter that refuses the init holds stdin open and signals instead, so a stop signal also ends the wait for the user event, and it wins over a prompt that arrived as well.
   const first = await Promise.race([...(interrupt ? [signalled.then((signal) => ({ signal }))] : []), prompt.then((text) => ({ text }))]);
   if (first.signal) {
@@ -218,7 +257,7 @@ const replay = async (argv, scenario) => {
   }
   const stdin = first.text;
   record({ kind: 'stream', argv, cwd: run.cwd, stdin });
-  for (const [offset, event] of events.slice(initCount).entries()) await emit(initCount + offset, event);
+  for (const event of events.slice(initCount)) await emit(event);
   if (scenario.survivor) record({ kind: 'survivor', pid: startSurvivor(scenario.survivor.seconds) });
   if (signalled) {
     const signal = await signalled;
@@ -228,7 +267,7 @@ const replay = async (argv, scenario) => {
     return interrupt.exit ?? 1;
   }
   process.stderr.write(scenario.stderr ?? '');
-  return env.FAKE_AGY_EXIT === undefined ? scenario.exit ?? 0 : Number(env.FAKE_AGY_EXIT);
+  return scenario.exit ?? 0;
 };
 
 // WHY: a mode name selects a module file, so it must not carry a path separator or a dot segment.
@@ -251,7 +290,7 @@ const loadMode = async () => {
 };
 
 /** The helpers that a package mode can reuse. */
-const HELPERS = Object.freeze({ answerPermissions, echoSchema, fill, flagValue, loadScenario, readStdin, record, replay, sleep, startSurvivor, writeLine });
+const HELPERS = Object.freeze({ echoOptions, fill, flagValue, readStdin, record, runOf, sleep, writeLine });
 
 const main = async () => {
   const argv = process.argv.slice(2);
@@ -262,20 +301,11 @@ const main = async () => {
   if (answered !== undefined) return answered;
   if (argv.includes('--version')) {
     record({ kind: 'version', argv });
-    process.stdout.write(`${env.FAKE_AGY_VERSION ?? '1.5.25'}\n`);
-    return 0;
-  }
-  if (argv[0] === 'conversations') {
-    record({ kind: 'conversations', argv });
-    if (argv[1] !== 'clean') process.stdout.write('No saved conversations found.\n');
+    process.stdout.write(`${env.FAKE_AGY_VERSION ?? '1.6.4'}\n`);
     return 0;
   }
   if (argv[0] === 'models') {
     record({ kind: 'models', argv });
-    if (env.FAKE_AGY_SIGNED_OUT) {
-      process.stderr.write('authentication required\n');
-      return 1;
-    }
     process.stdout.write('gemini-3-pro\n');
     return 0;
   }

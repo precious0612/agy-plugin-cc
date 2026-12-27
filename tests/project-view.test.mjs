@@ -277,11 +277,11 @@ test('the limits count exactly, name the real numbers, and hold before anything 
   for (const limits of [{ files: 1 }, { bytes: 9 }]) checkRefusal(await take(limits, target), base, 'view_too_large', /are 2 with 10 bytes/);
   checkRefusal(await take({ entries: 2 }, target), base, 'view_too_large', /^The approved folders hold more than 2 entries\.$/);
   assert.deepEqual(readdirSync(target), []);
-  assert.deepEqual(VIEW_LIMITS, { files: 8000, bytes: 201_326_592, entries: 200_000, repositories: 100, gitMs: 60_000 });
+  assert.deepEqual(VIEW_LIMITS, { files: 8000, bytes: 134_217_728, entries: 200_000, repositories: 100, gitMs: 60_000 });
   // Without other limits the usual ones apply.
   writeFileSync(join(root, 'large'), '');
   truncateSync(join(root, 'large'), VIEW_LIMITS.bytes + 1);
-  for (const call of [{ target, env }, { target, env, limits: { files: 5 } }]) checkRefusal(await takeView(root, ALL, call), base, 'view_too_large', /are 3 with 201326603 bytes together; a view holds at most \d+ with 201326592 bytes/);
+  for (const call of [{ target, env }, { target, env, limits: { files: 5 } }]) checkRefusal(await takeView(root, ALL, call), base, 'view_too_large', /are 3 with 134217739 bytes together; a view holds at most \d+ with 134217728 bytes/);
 });
 
 test('a folder with very many entries is looked at like any other, and left at the limit', async (t) => {

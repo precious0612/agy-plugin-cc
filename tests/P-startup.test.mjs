@@ -212,12 +212,12 @@ test('rule slot 3:startup: a startup stop before the prompt with evidence preced
   assert.equal(startup.matchSlot('review', '3:startup', job({ run: runFacts(EXITED), stderr: 'Please sign in', stop: BEFORE })).failureClass, 'auth_required');
 });
 
-test('rule slot 7:startup: a stop after the prompt with sign-in or network evidence precedes K6', () => {
+test('rule slot 7:startup: a stop after the prompt with sign-in or network evidence', () => {
   assert.equal(startup.matchSlot('task', '7:startup', job({ run: runFacts(EXITED), stderr: 'ECONNREFUSED', stop: AFTER })).failureClass, 'network_error');
   assert.equal(startup.matchSlot('task', '7:startup', job({ run: runFacts(EXITED), stop: AFTER })), null);
 });
 
-test('rule slot 7:startup_timeout: a stop after the prompt without evidence follows K6', () => {
+test('rule slot 7:startup_timeout: a stop after the prompt without evidence', () => {
   assert.equal(startup.matchSlot('task', '7:startup_timeout', job({ run: runFacts(EXITED), stderr: 'ECONNREFUSED', stop: AFTER })), null);
   assert.equal(startup.matchSlot('task', '7:startup_timeout', job({ run: runFacts(EXITED), stop: BEFORE })), null);
 });

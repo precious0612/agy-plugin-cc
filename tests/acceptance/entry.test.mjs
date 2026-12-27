@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { RIGHT_NAMES } from '../../plugins/agy/scripts/lib/rights.mjs';
 import { rawRequest } from '../authorization-stage.mjs';
 import { neutralEnv } from '../env.mjs';
-import { FAKE_AGY, PLUGIN_ROOT, installFakeAgyOnPath, makeTempDir } from '../helpers.mjs';
+import { PLUGIN_ROOT, installFakeAgy, makeTempDir } from '../helpers.mjs';
 import { asking, opening } from '../mcp-stage.mjs';
 import { everythingIn } from '../view-stage.mjs';
 import { nameOf } from './requirements.mjs';
@@ -24,11 +24,11 @@ const placeOf = (t) => {
   const base = makeTempDir(t);
   const at = Object.fromEntries(['home', 'data', 'project', 'bin', 'records'].map((name) => [name, join(base, name)]));
   for (const folder of Object.values(at)) mkdirSync(folder, { mode: 0o700 });
-  installFakeAgyOnPath(at.bin);
+  installFakeAgy(at.bin, { vars: { FAKE_AGY_RECORD: at.records } });
   writeFileSync(join(at.project, 'code.js'), 'x');
   const file = join(base, 'instance.json');
   writeFileSync(file, JSON.stringify({ version: 1, instance: 'build', caller: 'ci', dataRoot: at.data, workspaces: [at.project], limits: { read: ['./'], write: ['./'], commands: true } }), { mode: 0o600 });
-  const env = neutralEnv({ HOME: at.home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_RECORD: at.records, PATH: `${at.bin}:${process.env.PATH}` });
+  const env = neutralEnv({ HOME: at.home, PATH: `${at.bin}:${process.env.PATH}` });
   return { base, at, file, env };
 };
 

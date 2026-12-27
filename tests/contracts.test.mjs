@@ -45,7 +45,9 @@ const importing = (what) => [...modules].filter(([, text]) => new RegExp(`^impor
 test('only named modules can start a program, and only one of them starts agy', () => {
   assert.deepEqual(importing("'node:child_process'"), ['lib/confine-check.mjs', 'lib/git-classes.mjs', 'lib/git.mjs', 'lib/process.mjs']);
   assert.deepEqual(importing('\\bspawnDetached\\b'), ['lib/confine-start.mjs', 'lib/job-start.mjs'], 'the confinement and the supervisor');
-  assert.deepEqual([importing('\\bprobeVersion\\b'), importing('backend-print\\.mjs')], [['lib/agent-run.mjs'], ['lib/agent-run.mjs']]);
+  assert.deepEqual([importing('\\baskAgent\\b'), importing('backend-print\\.mjs'), importing('\\brunAgent\\b')], [['lib/agent-run.mjs'], ['lib/agent-run.mjs'], ['lib/job-supervisor.mjs']]);
+  // The product has one isolation, and the supervisor program alone brings it in.
+  assert.deepEqual([importing('\\bstartConfined\\b'), importing('agent-isolation\\.mjs')], [['lib/agent-isolation.mjs', 'lib/confine-check.mjs', 'lib/executor.mjs'], ['agy-supervisor.mjs']]);
 });
 
 test('every rule slot belongs to a rule module that lists it, and every listed slot sits in a table', () => {

@@ -1,121 +1,153 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks one run of agy with a stand-in: that exactly the text arrives, that nothing starts twice or as another program, that each rule stops a run in time, and that nothing of it is left. */
+/** @file Checks one run of agy with a stand-in: that exactly the text arrives, and only after agy has shown its rules, that nothing starts twice or as another program, that each rule stops a run in time, and that nothing of it is left. */
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { endOf } from '../plugins/agy/scripts/lib/job-supervisor.mjs';
 import { spawnDetached } from '../plugins/agy/scripts/lib/process.mjs';
 import { FIXTURES, makeTempDir } from './helpers.mjs';
-import { leftIn, placeOf, runHere, seenBy, standIn } from './run-stage.mjs';
+import { OPEN, answering, leftIn, placeOf, runHere, seenBy } from './run-stage.mjs';
 
 // WHY: some hosts give no list of all programs, and then nobody can tell which ones a run started. The checks of the project run where there is one.
 const NEEDS_LIST = { skip: process.env.CI === undefined && spawnSync('ps', ['-A']).status !== 0 && 'this host gives no list of programs' };
 
 const SCRIPTED = (name) => ({ fixture: `1.5.25/${name}`, mode: 'B-script' });
+// The recordings use tools that no task gets today. The rules for a working and a hanging tool stay the same for the ones that later tasks get.
+const MORE_TOOLS = Object.freeze(['read_file', 'run_command', 'mystery_probe_tool']);
 const stopOf = ({ stop }) => stop && [stop.trigger, stop.source, stop.phase];
 const signalsOf = ({ stop }) => stop.signals.map(({ signal, target }) => `${signal} ${target}`);
+const countsOf = (place) => { const { probes, lists, runs, texts } = seenBy(place); return [probes, lists, runs, texts]; };
 
-test('agy gets exactly the text, once, after one question for its version, and its private settings stay in the folder of the run', async (t) => {
+test('agy gets exactly the text, once, after one question for its version and one for its rules', async (t) => {
   const texts = ['Say hello.', '  中文\r\nzweite Zeile "quoted" \'x\' \\n \u2028\n\n', '/help me', '{"event":"user"}', `x${'long '.repeat(40_000)}`];
   for (const text of texts) {
     const place = placeOf(t);
-    const { report, told } = await runHere(place, { text });
-    const seen = seenBy(place);
-    assert.deepEqual([seen.probes, seen.runs, seen.texts], [1, 1, [text]]);
-    assert.deepEqual([report.state, report.stop, report.facts.resultStatus, told], ['ran', null, 'success', ['spawned 1.5.25', 'received']]);
-    const [{ argv, cwd }] = seen.calls.filter(({ kind }) => kind === 'stream');
+    const { report, told, folders, home } = await runHere(place, { text });
+    assert.deepEqual(countsOf(place), [1, 1, 1, [text]]);
+    assert.deepEqual([report.state, report.stop, report.facts.resultStatus, told], ['ran', null, 'success', ['spawned 1.6.4', 'received']]);
+    const { calls } = seenBy(place);
+    assert.ok(calls.every(({ argv }) => argv[0] === `--gemini_dir=${home.folder}` && argv[1] === '--no-server'), 'every start works with the folder of the conversation and without a shared server');
+    const { argv, cwd } = calls.find(({ kind }) => kind === 'stream');
     assert.ok(!argv.some((argument) => argument.includes(text.slice(0, 8))), 'no part of the text is an argument');
-    assert.ok(cwd.endsWith('/run/files') && argv.includes('--disable-slash-commands'));
-    assert.equal(statSync(join(place.folder, 'settings.json')).mode & 0o777, 0o600);
+    assert.deepEqual([cwd, argv.includes('--disable-slash-commands'), argv[argv.indexOf('--agent') + 1]], [folders.files, true, 'agy-plugin-1']);
+    assert.equal(statSync(join(folders.settings, 'run.json')).mode & 0o777, 0o600);
   }
 });
 
 test('a program that was exchanged gets no text, whenever that happens', async (t) => {
   const exchanged = async (at) => {
     const place = placeOf(t);
-    const path = join(place.base, 'agy.mjs');
-    writeFileSync(path, `import ${JSON.stringify(standIn().path)};\n`);
-    const program = standIn(path);
-    const exchange = () => { rmSync(path); writeFileSync(path, `import ${JSON.stringify(standIn().path)}; // another one\n`); };
+    const exchange = () => { const text = readFileSync(place.program, 'utf8'); rmSync(place.program); writeFileSync(place.program, `${text}# another one\n`); chmodSync(place.program, 0o755); };
     let asked = 0;
-    if (at === 'before') exchange();
-    const { report } = await runHere(place, { program, port: {
-      ask: () => { asked += 1; if (at === 'after the version' && asked === 2) exchange(); return 'go'; },
+    const port = {
+      ask: () => { asked += 1; if (asked === at) exchange(); return 'go'; },
       whenSpawned: () => { if (at === 'after the start') exchange(); return true; },
-    } });
-    return { report, seen: seenBy(place) };
+    };
+    return { report: (await runHere(place, { port })).report, seen: countsOf(place) };
   };
-  const [before, between, late] = [await exchanged('before'), await exchanged('after the version'), await exchanged('after the start')];
-  assert.deepEqual([before.report, before.seen.probes, before.seen.runs], [{ state: 'refused', code: 'binary_changed' }, 0, 0]);
-  assert.deepEqual([between.report, between.seen.probes, between.seen.runs], [{ state: 'refused', code: 'binary_changed' }, 1, 0]);
-  assert.deepEqual([late.report.facts.promptSent, late.report.facts.pluginStop.reason, late.seen.texts], [false, 'binary_changed', []]);
+  const refused = { state: 'refused', code: 'binary_changed' };
+  assert.deepEqual(await exchanged(1), { report: refused, seen: [1, 0, 0, []] });
+  assert.deepEqual(await exchanged(2), { report: refused, seen: [1, 1, 0, []] });
+  for (const at of [3, 'after the start']) {
+    const { report, seen } = await exchanged(at);
+    assert.deepEqual([report.facts.promptSent, report.facts.pluginStop.reason, seen], [false, 'binary_changed', [1, 1, 1, []]], String(at));
+  }
 });
 
-test('a program without a plain version, or one that does not answer, is never run', async (t) => {
-  for (const extra of [{ FAKE_AGY_VERSION: '1.6.4 (beta)' }, { FAKE_AGY_VERSION: '' }]) {
-    const place = placeOf(t, { extra });
-    assert.deepEqual([(await runHere(place)).report, seenBy(place).runs], [{ state: 'refused', code: 'version_unknown' }, 0]);
+test('a program without a plain version, with one that is too old, or that does not start is never run', async (t) => {
+  for (const [version, code] of [['1.6.4 (beta)', 'version_unknown'], ['', 'version_unknown'], ['1.6.0', 'version_too_old'], ['1.5.32', 'version_too_old']]) {
+    const place = placeOf(t, { extra: { FAKE_AGY_VERSION: version } });
+    assert.deepEqual([(await runHere(place)).report, countsOf(place)], [{ state: 'refused', code }, [1, 0, 0, []]], version);
   }
-  const place = placeOf(t);
-  const missing = { ...standIn(), command: join(place.base, 'nothing') };
-  assert.deepEqual((await runHere(place, { program: missing })).report, { state: 'refused', code: 'version_unknown' });
-  const failing = placeOf(t);
-  const launch = (command, args, options) => spawnDetached(args.includes('--version') ? command : join(failing.base, 'nothing'), args, options);
-  assert.deepEqual((await runHere(failing, { port: { launch } })).report, { state: 'refused', code: 'start_failed' });
+  const without = (isMissing) => ({ ...OPEN, run: (command, args, options) => spawnDetached(isMissing(args) ? '/nothing' : command, args, options) });
+  for (const [isMissing, code] of [[() => true, 'version_unknown'], [(args) => !args.includes('--version'), 'start_failed']]) {
+    const place = placeOf(t);
+    assert.deepEqual([(await runHere(place, { port: { isolation: without(isMissing) } })).report, countsOf(place).slice(2)], [{ state: 'refused', code }, [0, []]]);
+  }
+});
+
+test('no text leaves unless agy itself lists exactly the rules of the run', async (t) => {
+  const rules = [{ shared: { allow: ['command(git)'] } }, { project: { allow: ['read_url(example.com)'] } }, { global: { allow: ['read_file(*)'] } }, { global: { deny: ['write_file(*)', 'command(*)'] } }, { global: { deny: [] } }];
+  const envelopes = [{ status: 'ERROR' }, { num_turns: 1 }, { conversation_id: 'x' }, { conversation_id: null }, { command: null }];
+  for (const extra of [...rules.map((more) => ({ FAKE_AGY_RULES: JSON.stringify(more) })), ...envelopes.map((fields) => ({ FAKE_AGY_ENVELOPE: JSON.stringify(fields) }))]) {
+    const place = placeOf(t, { extra });
+    const { report, told } = await runHere(place);
+    assert.deepEqual([report, told, countsOf(place)], [{ state: 'refused', code: 'rights_unconfirmed' }, [], [1, 1, 0, []]], JSON.stringify(extra));
+  }
+  // Rules that close more than the run asked for harm nobody.
+  const stricter = placeOf(t, { extra: { FAKE_AGY_RULES: '{"shared":{"deny":["command(rm)"],"ask":["mcp(*)"]}}', FAKE_AGY_BUSINESS_ACCOUNT: '1' } });
+  assert.equal((await runHere(stricter)).report.state, 'ran');
+});
+
+test('an agy that cannot list its rules, for want of a sign-in, of time or of anything else, gets no text', async (t) => {
+  const cases = [["console.error('Error: authentication required'); process.exit(1);", 'auth_required'], ['process.exit(3);', 'rights_unconfirmed'], ['await new Promise(() => { setInterval(() => {}, 1000); });', 'rights_unconfirmed']];
+  for (const [code, expected] of cases) {
+    const place = placeOf(t, { script: answering('', `if (argv.includes('/permissions')) { ${code} }`) });
+    const { report, told } = await runHere(place, { shorter: { 'startup.boundMs': 1500 } });
+    assert.deepEqual([report, told], [{ state: 'refused', code: expected }, []]);
+  }
+});
+
+test('no text leaves when the first message names another agent, mode or folder', async (t) => {
+  for (const init of [{ agent: 'other' }, { agent: null }, { permission_mode: 'always-proceed' }, { permission_mode: null }, { cwd: '/elsewhere' }]) {
+    const place = placeOf(t, { extra: { FAKE_AGY_INIT: JSON.stringify(init) } });
+    const { report, told } = await runHere(place);
+    assert.deepEqual([report.facts.promptSent, report.facts.pluginStop.reason, endOf(report), told, countsOf(place)], [false, 'rights_unconfirmed', { outcome: 'refused', code: 'rights_unconfirmed' }, ['spawned 1.6.4'], [1, 1, 1, []]], JSON.stringify(init));
+  }
+});
+
+const STEP = (name, parameters, state = 'ACTIVE') => `emit({ event: 'step_update', step_update: { step_index: 1, state: '${state}', step_type: 'tool', tool_name: ${JSON.stringify(name)}, tool_info: { name: ${JSON.stringify(name)}, parameters: ${parameters} } } });`;
+
+test('a run is killed at its first step with another tool or outside of its folder, and nobody asks it to end first', async (t) => {
+  const stubborn = "process.on('SIGINT', () => {}); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); first(); process.stdin.resume();";
+  const foreign = [['search_web', "{ query: 'x' }"], ['invoke_subagent', '{}'], ['run_command', "{ CommandLine: 'x' }"], ['read_url_content', '{}'], ['read_file', "{ Path: '/etc/hosts' }"], ['read_file', "{ Path: '../settings/run.json' }"], [null, '{}']];
+  for (const [name, parameters] of foreign) {
+    const { report } = await runHere(placeOf(t, { script: answering(`${stubborn} ${STEP(name, parameters)}`) }));
+    assert.deepEqual([stopOf(report).slice(0, 2), signalsOf(report), report.facts.exit.signal, endOf(report)], [['foreign_step', name ?? 'unknown'], ['SIGKILL group'], 'SIGKILL', { outcome: 'stopped', code: 'foreign_step' }], String(name));
+  }
+  const inside = `first(); process.stdin.resume(); ${STEP('read_file', "{ Path: process.cwd() + '/list.txt' }")} ${STEP('read_file', "{ Path: 'list.txt' }", 'DONE')} emit({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }); process.exit(0);`;
+  assert.equal((await runHere(placeOf(t, { script: answering(inside) }))).report.stop, null);
 });
 
 test('a cancel or lost records before the text end the run without it, and nothing is tried again', async (t) => {
   const codes = { cancel: { state: 'cancelled', code: 'cancelled' }, lost: { state: 'lost', code: 'records_lost' } };
   for (const answer of ['cancel', 'lost']) {
-    for (const [after, probes] of [[1, 0], [2, 1]]) {
+    for (const [after, probes, lists] of [[1, 0, 0], [2, 1, 0], [3, 1, 1]]) {
       const place = placeOf(t);
       let asked = 0;
       const { report, told } = await runHere(place, { port: { ask: () => { asked += 1; return asked >= after ? answer : 'go'; } } });
-      const seen = seenBy(place);
-      assert.deepEqual([report, told, seen.probes, seen.runs], [codes[answer], [], probes, 0]);
+      assert.deepEqual([report, told, countsOf(place)], [codes[answer], [], [probes, lists, 0, []]]);
     }
   }
 });
 
 test('what happens while agy starts still holds the text back: a cancel, lost records, or a start that could not be noted', async (t) => {
-  const cases = {
-    cancelled: [{ answer: 'cancel' }, { outcome: 'cancelled', code: 'cancelled' }],
-    records_lost: [{ answer: 'lost' }, { outcome: 'refused', code: 'records_lost' }],
-    not_recorded: [{ isNoted: false }, { outcome: 'refused', code: 'not_recorded' }],
-  };
-  for (const [reason, [{ answer = 'go', isNoted = true }, end]] of Object.entries(cases)) {
+  for (const [code, { answer = 'go', isNoted = true }] of Object.entries({ cancelled: { answer: 'cancel' }, records_lost: { answer: 'lost' }, not_recorded: { isNoted: false } })) {
     const place = placeOf(t);
     let isRunning = false;
-    // The watch asks as well, so only the first answer after the start may come from the question before the text.
-    let asked = 0;
-    const ask = () => { asked += isRunning ? 1 : 0; return asked === 1 ? answer : 'go'; };
-    const { report, told } = await runHere(place, { port: { ask, whenSpawned: () => { isRunning = true; return isNoted; } } });
-    assert.deepEqual([report.facts.promptSent, report.facts.pluginStop.reason, report.stop, endOf(report)], [false, reason, null, end]);
-    assert.deepEqual([seenBy(place).texts, told], [[], ['spawned 1.5.25']], reason);
+    const { report, told } = await runHere(place, { port: { ask: () => (isRunning ? answer : 'go'), whenSpawned: () => { isRunning = true; return isNoted; } } });
+    // Either the question before the text or the watch notices it first.
+    assert.deepEqual([report.facts.promptSent, endOf(report).code, countsOf(place)[3], told], [false, code, [], ['spawned 1.6.4']]);
   }
 });
 
 test('a text that agy never reads is not called received', async (t) => {
-  const place = placeOf(t);
-  const path = join(place.base, 'agy.mjs');
-  writeFileSync(path, "if (process.argv.includes('--version')) console.log('1.6.4'); else setTimeout(() => process.exit(3), 100);\n");
-  for (const [index, text] of ['Say hello.', 'x'.repeat(4 << 20)].entries()) {
-    const folder = join(place.base, `run-${index}`);
-    mkdirSync(folder);
-    const { report, told } = await runHere({ ...place, folder }, { program: standIn(path), text });
-    assert.deepEqual([report.state, report.facts.exit.code, told], ['ran', 3, ['spawned 1.6.4']]);
-    // Only the short text fits into the pipe, so only the long one shows already here that agy did not take it.
-    assert.equal(report.facts.promptSent, index === 0);
+  for (const [rest, sent] of [['first(); setTimeout(() => process.exit(3), 300);', [true, false]], ['setTimeout(() => process.exit(3), 100);', [false, false]]]) {
+    for (const [index, text] of ['Say hello.', 'x'.repeat(4 << 20)].entries()) {
+      const { report, told } = await runHere(placeOf(t, { script: answering(rest) }), { text });
+      // Only the short text fits into the pipe, so only the long one shows already here that agy did not take it.
+      assert.deepEqual([report.state, report.facts.exit.code, told, report.facts.promptSent], ['ran', 3, ['spawned 1.6.4'], sent[index]]);
+    }
   }
 });
 
 test('a cancel during the run stops it by an interrupt first, and what it started ends with it', NEEDS_LIST, async (t) => {
   const place = placeOf(t, SCRIPTED('B-tool-group'));
-  const { report } = await runHere(place, { port: { ask: () => (seenBy(place).calls.some(({ kind }) => kind === 'child') ? 'cancel' : 'go') } });
+  const { report } = await runHere(place, { tools: MORE_TOOLS, port: { ask: () => (seenBy(place).calls.some(({ kind }) => kind === 'child') ? 'cancel' : 'go') } });
   assert.deepEqual([stopOf(report).slice(0, 2), signalsOf(report)[0]], [['cancel', 'cancel'], 'SIGINT group']);
   assert.deepEqual([report.writers, await leftIn(place)], ['stopped', []]);
   assert.ok(report.processes.some(({ origin }) => origin === 'tool'), 'the tool process was met');
@@ -123,18 +155,18 @@ test('a cancel during the run stops it by an interrupt first, and what it starte
 
 test('a run that ignores every request to end is killed', async (t) => {
   const place = placeOf(t, SCRIPTED('B-e26-unknown-open'));
-  const { report } = await runHere(place, { shorter: { quietThresholdMs: 1000, backstopMs: 2000, classCapMs: 15_000 } });
+  const { report } = await runHere(place, { tools: MORE_TOOLS, shorter: { quietThresholdMs: 1000, backstopMs: 2000, classCapMs: 15_000 } });
   assert.deepEqual([stopOf(report), signalsOf(report)], [['timeout', 'backstop', 'after_prompt'], ['SIGINT group', 'SIGTERM group', 'SIGKILL group']]);
   assert.equal(report.facts.exit.signal, 'SIGKILL');
   assert.ok(seenBy(place).signals.every(({ ignored }) => ignored));
 });
 
 test('a quiet run is stopped, one with a working tool is not', NEEDS_LIST, async (t) => {
-  const busy = await runHere(placeOf(t, SCRIPTED('B-silent-tool')), { shorter: { quietThresholdMs: 1200 } });
+  const busy = await runHere(placeOf(t, SCRIPTED('B-silent-tool')), { tools: MORE_TOOLS, shorter: { quietThresholdMs: 1200 } });
   assert.deepEqual([busy.report.stop, busy.report.writers], [null, 'stopped']);
   for (const name of ['B-dead-command', 'B-daemon', 'B-mcp-early']) {
     const place = placeOf(t, SCRIPTED(name));
-    const { report } = await runHere(place, { shorter: { quietThresholdMs: 1500 } });
+    const { report } = await runHere(place, { tools: MORE_TOOLS, shorter: { quietThresholdMs: 1500 } });
     assert.deepEqual([stopOf(report).slice(0, 2), report.writers, await leftIn(place)], [['stalled', 'quiet'], 'stopped', []], name);
     if (name === 'B-mcp-early') assert.ok(report.processes.filter(({ origin }) => origin === 'early').length >= 2);
   }
@@ -148,9 +180,10 @@ test('a quiet run without any tool is stopped, and the conversation is still nam
 const STARTUP = { 'startup.boundMs': 1200, 'startup.helperGraceMs': 500, 'startup.startupGraceMs': 500, 'startup.pipeDrainMs': 400 };
 
 test('a run that never gets going is stopped at its start limit, agy itself first and then its group', async (t) => {
-  for (const name of ['B-startup-before-init', 'B-startup-after-init', 'B-startup-after-prompt']) {
+  for (const [name, isSent] of [['B-startup-before-init', false], ['B-startup-after-init', true], ['B-startup-after-prompt', true]]) {
     const { report } = await runHere(placeOf(t, SCRIPTED(name)), { shorter: STARTUP });
     assert.deepEqual([stopOf(report).slice(0, 2), signalsOf(report)[0]], [['startup', 'startup_bound'], 'SIGINT leader'], name);
+    assert.equal(report.facts.promptSent, isSent, `${name}: without a first message there is no text`);
     const after = Date.parse(report.stop.at) - Date.parse(report.facts.marks.spawn);
     assert.ok(after >= 1200 && after < 3000, `${name} after ${after} ms`);
   }
@@ -164,10 +197,10 @@ test('a question to sign in stops the run before the start limit', async (t) => 
 });
 
 test('a helper in the group of agy may end by itself, and one that stays is ended', NEEDS_LIST, async (t) => {
-  const brief = await runHere(placeOf(t, SCRIPTED('B-helper-brief')), { shorter: { containmentWaitMs: 4000 } });
+  const brief = await runHere(placeOf(t, SCRIPTED('B-helper-brief')), { tools: MORE_TOOLS, shorter: { containmentWaitMs: 4000 } });
   assert.deepEqual([brief.report.facts.drain.end, brief.report.facts.drain.signals, brief.report.writers], ['natural', [], 'stopped']);
   const place = placeOf(t, SCRIPTED('B-helper-stays'));
-  const stays = await runHere(place, { shorter: { containmentWaitMs: 1000 } });
+  const stays = await runHere(place, { tools: MORE_TOOLS, shorter: { containmentWaitMs: 1000 } });
   assert.ok(stays.report.facts.drain.signals.some(({ signal, sent }) => signal === 'SIGTERM' && sent));
   assert.deepEqual([stays.report.writers, await leftIn(place)], ['stopped', []]);
 });
@@ -183,13 +216,10 @@ test('a run whose working folder or records vanish is stopped', async (t) => {
 });
 
 test('a run that floods its output is stopped, and only a fixed amount of it is kept', async (t) => {
-  const place = placeOf(t);
-  const path = join(place.base, 'agy.mjs');
   // It never ends a line, so nothing that reads lines would ever stop it.
-  writeFileSync(path, `if (process.argv.includes('--version')) console.log('1.6.4');
-else { const piece = 'x'.repeat(1 << 20); const go = () => { while (process.stdout.write(piece)); process.stdout.once('drain', go); }; go(); process.stdout.on('error', () => {}); setInterval(() => {}, 1000); }\n`);
+  const place = placeOf(t, { script: answering("const piece = 'x'.repeat(1 << 20); const go = () => { while (process.stdout.write(piece)); process.stdout.once('drain', go); }; go(); process.stdout.on('error', () => {}); setInterval(() => {}, 1000);") });
   const [before, begun] = [process.memoryUsage().rss, Date.now()];
-  const { report } = await runHere(place, { program: standIn(path) });
+  const { report } = await runHere(place);
   assert.deepEqual(stopOf(report).slice(0, 2), ['output_limit', 'stdout']);
   assert.ok(process.memoryUsage().rss - before < 700 * 1024 * 1024);
   assert.ok(Date.now() - begun < 30_000, 'the flood itself stops the run, not a later limit');
@@ -205,11 +235,9 @@ test('a run that gave its result but does not end is stopped after it', async (t
 
 test('what agy says about its start, its quota and its log reaches the report', async (t) => {
   const runWith = async (stderr) => {
-    const place = placeOf(t, { mode: 'F-log-writer' });
-    const scenario = { ...JSON.parse(readFileSync(join(FIXTURES, '1.5.20', 'R-response-only-sp07.json'), 'utf8')), stderr, exit: 1 };
-    const path = join(place.base, 'scenario.json');
-    writeFileSync(path, JSON.stringify(scenario));
-    return (await runHere({ ...place, env: { ...place.env, FAKE_AGY_SCENARIO: path } })).report;
+    const path = join(makeTempDir(t), 'scenario.json');
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(join(FIXTURES, '1.5.20', 'R-response-only-sp07.json'), 'utf8')), stderr, exit: 1 }));
+    return (await runHere(placeOf(t, { mode: 'F-log-writer', extra: { FAKE_AGY_SCENARIO: path } }))).report;
   };
   const signedOut = await runWith('Error: authentication required\n');
   assert.equal(signedOut.startup.matches[0].failureClass, 'auth_required');
@@ -220,12 +248,14 @@ test('what agy says about its start, its quota and its log reaches the report', 
   assert.deepEqual([silent.facts.logFacts, silent.startup.matches, silent.billing.failureClass], [null, [], null]);
 });
 
-test('the log of agy stays only as a masked copy', async (t) => {
-  const place = placeOf(t, { mode: 'F-log-writer' });
-  await runHere(place);
-  assert.deepEqual(readdirSync(place.folder).sort(), ['agy-log.txt', 'files', 'settings.json']);
-  const kept = readFileSync(join(place.folder, 'agy-log.txt'), 'utf8');
-  assert.ok(kept.includes('signed in') && !kept.includes('fixture.person') && !kept.includes(place.home), kept);
+test('the log of agy stays only as a masked copy where agy cannot write, also when the run was refused', async (t) => {
+  for (const extra of [{}, { FAKE_AGY_RULES: '{"shared":{"allow":["command(*)"]}}' }]) {
+    const place = placeOf(t, { mode: 'F-log-writer', extra });
+    const { folders } = await runHere(place);
+    assert.deepEqual([readdirSync(place.folder).sort(), readdirSync(folders.out)], [['agy-log.txt', 'check', 'files', 'out', 'settings'], ['tmp']]);
+    const kept = readFileSync(join(place.folder, 'agy-log.txt'), 'utf8');
+    assert.ok(kept.includes('signed in') && !kept.includes('fixture.person') && !kept.includes(place.home), kept);
+  }
 });
 
 test('programs that cannot be listed are never called stopped', async (t) => {

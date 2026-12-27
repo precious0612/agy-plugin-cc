@@ -10,6 +10,7 @@ import { pathCovers } from './rights.mjs';
  * - `repository`: a separate repository inside the project. It is a project of its own and can be opened as such.
  * - `secret`: a name under which programs keep keys and passwords. The content is not examined.
  * - `extension`: a folder from which the agent loads hooks, connectors, plugins or skills.
+ * - `closed`: the user's own rules of the agent deny it or ask about it.
  * - `ignored`: git ignores it, and the request does not name it.
  * - `unknown`: git does not say whether it belongs to the project.
  * - `link`: a link; it is never followed.
@@ -18,7 +19,7 @@ import { pathCovers } from './rights.mjs';
  * - `name`: a name that is no text, or that a line could not show as it is.
  * - `missing`: a right names it, and nothing is there.
  *
- * @typedef {'git' | 'repository' | 'secret' | 'extension' | 'ignored' | 'unknown' | 'link' | 'special' | 'unreadable' | 'name' | 'missing'} Reason
+ * @typedef {'git' | 'repository' | 'secret' | 'extension' | 'closed' | 'ignored' | 'unknown' | 'link' | 'special' | 'unreadable' | 'name' | 'missing'} Reason
  */
 
 /** The reasons that no rule gives: something could not be read, classified or found. */
@@ -83,6 +84,21 @@ export const barredBy = (name, { isFolder, isAtTop, extensions }) => {
  * @returns {boolean} True when one entry covers all of it.
  */
 export const isCovered = (read, path) => read.some((entry) => pathCovers(entry, path));
+
+/**
+ * Prepares the question whether a path is one of some places or lies in one, in whatever spelling a disk could take for it.
+ *
+ * @param {readonly string[]} places - The places, without a slash at the end.
+ * @returns {(path: string) => boolean} Tells it for one path in the workspace; a folder ends with a slash.
+ */
+export const isClosedBy = (places) => {
+  const closed = places.map((place) => `${folded(place)}/`);
+  if (closed.length === 0) return () => false;
+  return (path) => {
+    const plain = `${folded(path)}/`;
+    return closed.some((place) => plain.startsWith(place));
+  };
+};
 
 /**
  * Tells whether anything inside a folder can be covered.

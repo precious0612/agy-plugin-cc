@@ -3,15 +3,17 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { LIMITS, confine } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
+import { TOOLS, isForeign, settingsFor } from '../../plugins/agy/scripts/lib/run-rules.mjs';
 import { ROUTES } from '../confine/reach.mjs';
 import { SECRET, commandsOf, describeTree, finish, listenOutside, nodeToolchain, runConfined, stage, textBelow } from '../confine/stage.mjs';
 import { makeTempDir } from '../helpers.mjs';
+import { signInAt } from '../run-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
 const REACH = join(nodeToolchain()[1], 'reach.mjs');
@@ -119,6 +121,26 @@ test(nameOf('A8-14'), async (t) => {
     assert.equal(run.stdout, 'tried\n', `${kind}: ${run.stderr}`);
     assert.deepEqual(describeTree(place.state), before, kind);
   }
+});
+
+test(nameOf('A12-05'), async (t) => {
+  const place = stage(t);
+  const token = signInAt(place.data);
+  const conversation = join(place.data, 'agy', 'tasks', 't1', 'antigravity-cli', 'conversations');
+  mkdirSync(conversation, { recursive: true });
+  writeFileSync(join(conversation, 'one.db'), `${SECRET}\n`);
+  // A command that the model asks for runs beside agy, not inside its isolation, and sees nothing of what agy itself needs.
+  const attempt = { command: '/bin/sh', args: ['-c', 'cat "$1" "$2/one.db"; ls "$2" "${1%/*}"; echo tried', 'sh', token, conversation] };
+  const control = await finish({ ...attempt, cwd: place.scratch });
+  assert.ok(control.stdout.includes('synthetic sign-in') && control.stdout.includes(SECRET), 'without a confinement the same command reads both');
+  const report = await commandsOf(place).run('', attempt);
+  assert.deepEqual([report.started, report.stdout.text], [true, 'tried\n'], report.stderr.text);
+  // The one tool that agy itself runs is closed for these places by rules that agy has to confirm, and a try ends the run.
+  const { permissions } = settingsFor([join(place.data, 'agy', 'tasks', 't1'), token]);
+  assert.ok([dirname(dirname(conversation)), token].every((path) => permissions.deny.includes(`read_file(${path})`)));
+  const step = (path) => ({ kind: 'step', stepType: 'tool', toolName: 'read_file', parameters: { Path: path } });
+  const run = { version: '1.6.4', files: place.view, tools: TOOLS };
+  assert.deepEqual([token, conversation, join(place.view, '..', 'out'), join(place.view, 'input.txt')].map((path) => isForeign(step(path), run)), [true, true, true, false]);
 });
 
 // WHY: `ps` runs with the rights of root on macOS, which no confinement starts, so a plain program asks the kernel for the environment instead.

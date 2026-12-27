@@ -1,40 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Runs agy in print mode: flags, settings overlay, start, line decoding, census and drain. */
+/** @file Runs agy in print mode: start, hand-over of the text, line decoding, census and drain. */
 
 import process from 'node:process';
 import { createInterface } from 'node:readline';
-import { agyEnv } from './agy-env.mjs';
 import { encodeTurn, noticeOf, toEvent, toFacts } from './agy-events.mjs';
 import { binaryIdentity, sameIdentity } from './agy-install.mjs';
-import { readUserLists } from './agy-inventory.mjs';
-import { hasProfile, overlay, profileArgv } from './agy-profiles.mjs';
 import { startupFacts } from './agy-signatures.mjs';
 import { commandTool } from './agy-tools.mjs';
-import { AdapterError } from './backend-error.mjs';
 import { census, groupAlive, identity, killTreeIfSame, signalGroup, signalGroupIfSame } from './process.mjs';
 import { redact } from './redact.mjs';
-import { createExclusive } from './state.mjs';
+import { stop } from './refusal.mjs';
 import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.mjs';
 
 /**
  * One run of agy, as it is ordered.
  *
  * @typedef {object} RunSpec
- * @property {{candidate: import('./agy-install.mjs').AgyCandidate, identity: import('./agy-install.mjs').BinaryIdentity, version: string}} installation - The program that was chosen, its file identity and the version that it gave.
+ * @property {import('./grant.mjs').AgentProgram} program - The program that was chosen, with its file identity.
+ * @property {string} version - The version that it gave.
+ * @property {string[]} args - The arguments. They hold no word of the text.
  * @property {string} cwd - The working folder of agy.
- * @property {string[]} addDirs - The extra folders that agy may read.
- * @property {string} turnText - The text that agy gets.
- * @property {'sandboxed' | 'denied' | null} [commandMode] - The read-only command policy.
- * @property {string | null} schemaPath - The output schema file, or null.
- * @property {string | null} resume - The conversation id to resume, or null.
- * @property {string} permissionProfile - The permission profile.
- * @property {string} settingsPath - Where the settings overlay is written.
- * @property {string | null} model - The model, or null for the default of agy.
- * @property {string | null} effort - The effort level, or null.
- * @property {string} logPath - The log file of agy.
- * @property {string} printTimeout - The print timeout as agy reads it, such as `27m`.
- * @property {import('./supervision.mjs').Bounds} supervision - The bounds of the run.
- * @property {import('./agy-profiles.mjs').UserLists} [userLists] - The user's lists; absent makes `start` read them.
+ * @property {Record<string, string>} env - The complete environment of agy.
+ * @property {string} text - The text that agy gets.
+ * @property {string | null} homePrefix - The home folder of the user, which a masked line shows as `~`, or null.
+ * @property {import('./supervision.mjs').Bounds} limits - The bounds of the run.
  */
 
 /**
@@ -99,9 +88,9 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  * What surrounds a run.
  *
  * @typedef {object} StartPort
- * @property {(command: string, args: string[], options: {cwd: string, env: Record<string, string | undefined>, stdio: string[]}) => import('node:child_process').ChildProcess} launch - Starts the program as the leader of its own process group.
- * @property {Record<string, string | undefined>} env - The environment from which the one of agy is built.
- * @property {(run: {pid: number, version: string}) => string | null} heldBack - Asked once agy runs and right before it gets the text. A reason ends the run without the text.
+ * @property {import('./agent-isolation.mjs').Launcher} launch - Starts the program in its isolation.
+ * @property {(run: {pid: number, version: string}) => boolean} whenSpawned - Told once agy runs. Any other answer than true ends the run without the text.
+ * @property {(first: object) => string | null} heldBack - Asked with the first message of agy and right before it gets the text. A reason ends the run without the text.
  * @property {() => void} whenReceived - Told once agy confirmed the text with its first step.
  * @property {{stdout: number, stderr: number}} [mostBytes] - The most output of each stream that is taken. A stream that gives more is closed.
  */
@@ -113,60 +102,9 @@ const MIB = 1024 * 1024;
 // The most output of one run that is taken, unless a caller sets other limits. Everything that agy says is kept in memory until the run ends.
 const MOST_OUTPUT = Object.freeze({ stdout: 64 * MIB, stderr: 16 * MIB });
 
-/**
- * Builds the agy argv of a print-mode run from its RunSpec.
- *
- * The argv carries no prompt text, never `--mode auto`, `--dangerously-skip-permissions` or
- * `--continue`, and always `--disable-slash-commands`. The permission profile adds the flags that
- * it pins, such as the mode of a write task.
- *
- * @param {RunSpec} runSpec - The RunSpec.
- * @returns {string[]} The agy arguments.
- */
-export const buildArgv = (runSpec) => [
-  '--input-format',
-  'stream-json',
-  '--output-format',
-  'stream-json',
-  '--settings',
-  runSpec.settingsPath,
-  ...(runSpec.schemaPath ? ['--json-schema', runSpec.schemaPath] : []),
-  '--disable-slash-commands',
-  ...profileArgv(runSpec.permissionProfile, runSpec),
-  '--print-timeout',
-  runSpec.printTimeout,
-  '--log-file',
-  runSpec.logPath,
-  ...runSpec.addDirs.flatMap((dir) => ['--add-dir', dir]),
-  ...(runSpec.model ? ['--model', runSpec.model] : []),
-  ...(runSpec.resume ? ['--conversation', runSpec.resume] : []),
-];
-
-/**
- * Builds the settings overlay of a run from its permission profile and the user's lists.
- *
- * @param {RunSpec} runSpec - The RunSpec.
- * @param {Record<string, string | undefined>} env - The environment of the supervisor.
- * @returns {object} The overlay that `--settings` applies to the session only.
- * @throws {AdapterError} When the profile is unknown or the user's settings file cannot be read.
- */
-const settingsOverlay = (runSpec, env) => {
-  if (!hasProfile(runSpec.permissionProfile)) {
-    throw new AdapterError('capability_missing', `The permission profile ${runSpec.permissionProfile} is not available.`);
-  }
-  return overlay(runSpec.permissionProfile, runSpec.userLists ?? readUserLists(env), runSpec);
-};
-
 const isCommandTool = (version, toolName) => Boolean(toolName) && toolName === commandTool(version);
 
 const isSignInPrompt = (version, text) => startupFacts(version, [{ source: 'stderr', text }]).stopNow;
-
-// A program that was exchanged since its version was asked gets nothing.
-const checkInstallation = ({ candidate, identity }) => {
-  if (!sameIdentity(identity, binaryIdentity(candidate.path))) {
-    throw Object.assign(new AdapterError('profile_unconfirmed', 'The agy binary changed after installation selection.'), { reason: 'binary_changed' });
-  }
-};
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -199,14 +137,16 @@ const yieldToReads = async () => {
 };
 
 /**
- * Hands the text over, or interrupts agy when something holds the text back.
+ * Hands the text over once the decision has come, or interrupts agy when something holds the text back.
  *
  * @param {import('node:child_process').ChildProcess} child - The agy process.
  * @param {string} text - The text.
- * @param {string | null} reason - Why agy must not get the text, or null.
+ * @param {Promise<{isOver: boolean, reason: string | null}>} decision - Whether the run is over already, and why agy must not get the text, or null.
  * @returns {Promise<{promptSent: boolean, pluginStop: object | null}>} Whether the whole text was written, and the stop when it was held back.
  */
-const handOver = async (child, text, reason) => {
+const handOver = async (child, text, decision) => {
+  const { isOver, reason } = await decision;
+  if (isOver) return { promptSent: false, pluginStop: null };
   if (reason !== null) {
     signalGroup(child.pid, 'SIGINT');
     return { promptSent: false, pluginStop: { phase: 'before_prompt', reason, signal: 'SIGINT', at: iso() } };
@@ -288,10 +228,10 @@ const isOpen = (step) => step.state !== 'done' && step.state !== 'error';
  * The tracker is the imperative shell of the run: the census schedule, the ledger and the activity
  * that the watch reads. Every decision comes from the pure supervision rules.
  *
- * @param {{platform: string, limits: import('./supervision.mjs').Bounds, version: string, emit: (event: object) => void, agyPid: number, whenReceived: () => void}} context - The platform, the bounds, the agy version, the event sink, the pid of agy, and who is told that agy confirmed the text.
+ * @param {{platform: string, limits: import('./supervision.mjs').Bounds, version: string, emit: (event: object) => void, agyPid: number, whenFirst: (first: object) => void, whenReceived: () => void}} context - The platform, the bounds, the agy version, the event sink, the pid of agy, and who is told of its first message and that it confirmed the text.
  * @returns {object} The tracker.
  */
-const runTracker = ({ platform, limits, version, emit, agyPid, whenReceived }) => {
+const runTracker = ({ platform, limits, version, emit, agyPid, whenFirst, whenReceived }) => {
   // INVARIANT: only this tracker mutates these fields, and only from the event loop.
   const state = {
     agy: null,
@@ -363,6 +303,7 @@ const runTracker = ({ platform, limits, version, emit, agyPid, whenReceived }) =
     state.eventCount += 1;
     if (event.kind === 'init' && state.initAtMs === null) {
       state.initAtMs = at;
+      whenFirst(event);
       void censusNow();
     }
     if (event.kind === 'result') state.resultAtMs = at;
@@ -495,8 +436,9 @@ const deliver = async (child, tracker, { target, signal }) => {
 /**
  * Starts one print-mode run and reports its events and, after the drain, its RunFacts.
  *
- * It writes the settings overlay, starts agy with three pipes, writes one user event and closes
- * stdin. It compares the binary identity before the start, after it and right before the text.
+ * It starts agy with three pipes and waits for its first message. When nothing holds the text back
+ * then, it writes one user event and closes stdin. It compares the program with the chosen one after
+ * the start and right before the text.
  * It records the process identity of agy and runs the census schedule: at the spawn, at init, at
  * each tool step start, before each signal and after the exit, and on the interval of the bounds.
  * Each new descendant reaches `onEvent` as a `ledger` event. After agy exits it waits for both
@@ -506,30 +448,21 @@ const deliver = async (child, tracker, { target, signal }) => {
  * @param {(event: import('./agy-events.mjs').AgentEvent | {kind: 'decode_failure', raw: string} | {kind: 'ledger', entry: object}) => void} onEvent - Receives every event in arrival order.
  * @param {StartPort} port - What surrounds the run.
  * @returns {Promise<RunHandle>} The handle, once agy runs.
- * @throws {AdapterError} When the program was exchanged, the overlay cannot be built or the start fails.
+ * @throws {import('./refusal.mjs').Refused} When agy does not start.
  */
-export const start = async (runSpec, onEvent, { env, launch, heldBack, whenReceived, mostBytes = MOST_OUTPUT }) => {
+export const start = async ({ program, version, args, cwd, env, text, homePrefix, limits }, onEvent, { launch, whenSpawned, heldBack, whenReceived, mostBytes = MOST_OUTPUT }) => {
   const platform = process.platform;
-  const { installation, supervision: limits } = runSpec;
-  const { candidate, identity: binary, version } = installation;
-  const argv = buildArgv(runSpec);
-  const childEnv = agyEnv(env, { platform, sandbox: argv.includes('--sandbox') });
-  createExclusive(runSpec.settingsPath, settingsOverlay(runSpec, env));
-  checkInstallation(installation);
-  const child = launch(candidate.command, [...candidate.prefix, ...argv], {
-    cwd: runSpec.cwd,
-    env: childEnv,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
+  const child = launch(program.path, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   await new Promise((resolve, reject) => {
     child.once('spawn', resolve);
-    child.once('error', (error) => reject(new AdapterError('capability_missing', `agy did not start: ${error.message}`)));
-  });
+    child.once('error', reject);
+  }).catch((error) => stop('start_failed', `agy did not start (${error.code ?? 'unknown'}).`));
   const spawnedAt = iso();
-  const isUnchanged = () => sameIdentity(binary, binaryIdentity(candidate.path));
+  const isUnchanged = () => sameIdentity(program.identity, binaryIdentity(program.path));
   const agyVersion = isUnchanged() ? version : 'unknown';
-  const tracker = runTracker({ platform, limits, version: agyVersion, emit: onEvent, agyPid: child.pid, whenReceived });
+  const { promise: firstMessage, resolve: whenFirst } = Promise.withResolvers();
+  const tracker = runTracker({ platform, limits, version: agyVersion, emit: onEvent, agyPid: child.pid, whenFirst, whenReceived });
   void exited.then(() => {
     tracker.state.exited = true;
     tracker.stopTimer();
@@ -553,7 +486,7 @@ export const start = async (runSpec, onEvent, { env, launch, heldBack, whenRecei
     },
     lineFailure('stdout'),
   );
-  const maskStderr = stderrMasker(env.HOME ?? env.USERPROFILE ?? null);
+  const maskStderr = stderrMasker(homePrefix);
   const stderrDone = lineReader(
     child.stderr,
     (line) => {
@@ -568,13 +501,20 @@ export const start = async (runSpec, onEvent, { env, launch, heldBack, whenRecei
   );
   // WHY: agy exits with EPIPE noise when it closes stdin early; the exit and the result carry the real outcome.
   child.stdin.on('error', () => {});
-  const reason = heldBack({ pid: child.pid, version }) ?? (isUnchanged() ? null : 'binary_changed');
-  if (reason !== null) tracker.state.stopSent = true;
-  const prompt = handOver(child, runSpec.turnText, reason);
+  const holding = (reason) => {
+    if (reason !== null) tracker.state.stopSent = true;
+    return { isOver: false, reason };
+  };
+  // A run that is being stopped or has ended needs neither the text nor one more signal.
+  const decided = (first) => (tracker.state.stopSent ? { isOver: true } : holding(heldBack(first) ?? (isUnchanged() ? null : 'binary_changed')));
+  const isNoted = whenSpawned({ pid: child.pid, version });
+  const decision = isNoted === true ? Promise.race([firstMessage.then(decided), exited.then(() => ({ isOver: true }))]) : Promise.resolve(holding('not_recorded'));
+  const prompt = handOver(child, text, decision);
   void prompt.then(({ promptSent }) => {
     tracker.state.promptSent = promptSent;
     if (promptSent) tracker.state.promptSentAtMs = Date.now();
-  });
+    // A failure of the hand-over reaches the caller with the facts of the run.
+  }).catch(() => {});
   const processIdentity = await identityWithRetry(child.pid);
   // WHY: the census at init can fill the identity during the failed reads, and a failed read must not erase it.
   tracker.state.agy = processIdentity ? { pid: processIdentity.pid, startedAt: processIdentity.startedAt, command: processIdentity.command } : tracker.state.agy;

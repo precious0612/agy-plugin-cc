@@ -2,7 +2,8 @@
 /** @file Checks that the masked copy of a log replaces the raw one, that no cut of it leaves part of a masked value readable, at the head cut and at the tail start, and the open key block scan. */
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { linkSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openKeyBlock, redact } from '../plugins/agy/scripts/lib/redact.mjs';
@@ -21,25 +22,29 @@ const BODY_LINES = Array.from({ length: 30 }, (_, i) => `MIIBODY${String(i).padS
 const BLOCK = `-----BEGIN RSA PRIVATE KEY-----\n${BODY_LINES.join('\n')}\n-----END RSA PRIVATE KEY-----\n`;
 const END_OF_RUN = 'I1213 end of run\n';
 
+const mask = (dir, homePrefix = null) => maskLog(join(dir, 'agy.log'), join(dir, 'agy-log.txt'), homePrefix);
+
 const copyOf = (t, raw) => {
   const dir = makeTempDir(t);
   writeFileSync(join(dir, 'agy.log'), raw);
-  const text = maskLog(dir, null);
+  const text = mask(dir);
   assert.equal(readFileSync(join(dir, 'agy-log.txt'), 'utf8'), text);
   assert.deepEqual(readdirSync(dir), ['agy-log.txt'], 'the raw log is gone');
   return text;
 };
 
-test('only the masked copy stays, for its owner alone; without a log, or with a link in its place, there is no copy', (t) => {
-  const dir = makeTempDir(t);
-  assert.equal(maskLog(dir, null), null);
+test('only the masked copy stays, for its owner alone; without a log, or with a link, another name of a file or a pipe in its place, there is no copy', (t) => {
+  assert.equal(mask(makeTempDir(t)), null);
   const outside = join(makeTempDir(t), 'secret.txt');
   writeFileSync(outside, 'outside content');
-  symlinkSync(outside, join(dir, 'agy.log'));
-  assert.deepEqual([maskLog(dir, null), readdirSync(dir)], [null, ['agy.log']]);
+  for (const plant of [symlinkSync, linkSync, (_, path) => assert.equal(spawnSync('mkfifo', [path]).status, 0)]) {
+    const dir = makeTempDir(t);
+    plant(outside, join(dir, 'agy.log'));
+    assert.deepEqual([mask(dir), readdirSync(dir)], [null, ['agy.log']]);
+  }
   const run = makeTempDir(t);
   writeFileSync(join(run, 'agy.log'), `settings: /Users/fixture-user/.gemini\naccount ${ADDRESS} signed in\n`);
-  assert.equal(maskLog(run, '/Users/fixture-user'), 'settings: ~/.gemini\naccount [REDACTED:email_address] signed in\n');
+  assert.equal(mask(run, '/Users/fixture-user'), 'settings: ~/.gemini\naccount [REDACTED:email_address] signed in\n');
   if (process.platform !== 'win32') assert.equal(statSync(join(run, 'agy-log.txt')).mode & 0o777, 0o600);
 });
 

@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Uses the right to start one attempt: takes it once, checks that it still holds, lets agy run, and notes in the journal how far it got and how it ended. */
 
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
-import { runAgent } from './agent-run.mjs';
+import { layOut, runAgent } from './agent-run.mjs';
+import { openHome } from './agy-home.mjs';
 import { classify } from './outcome.mjs';
 import { isStale, presentProblem } from './grant.mjs';
 import { openJournal } from './journal.mjs';
+import { storedOrNull } from './path-trust.mjs';
 import { ofDisk } from './private-folder.mjs';
-import { refuse } from './refusal.mjs';
+import { VIEW_LIMITS, takeView } from './project-view.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
+import { LIST, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
 import { openState } from './state-root.mjs';
 import { bounds } from './supervision.mjs';
 import { addObject, sealObject } from './task-objects.mjs';
 import { RUN } from './task-records.mjs';
+import { closedToAgents } from './user-rules.mjs';
 
 const MIB = 1024 * 1024;
 const SECOND = 1000;
@@ -22,21 +28,9 @@ const SECOND = 1000;
 const RUN_FOLDER = Object.freeze({ area: 'work', class: 'run', shape: 'tree', bytes: 32 * MIB, entries: 1000 });
 const ANSWER = Object.freeze({ area: 'state', class: 'exchange', shape: 'file', bytes: 64 * MIB, entries: 1 });
 
-/**
- * The isolation in which agy runs.
- *
- * @typedef {object} Isolation
- * @property {() => Promise<{ok: true} | import('./refusal.mjs').Refusal>} check - Proves right before the start that the isolation holds.
- * @property {import('./agent-run.mjs').RunPort['launch']} launch - Starts a program in it.
- */
+const readsFiles = ({ effective }) => effective.read.length > 0;
 
-/** The isolation of the product. It proves nothing yet, so nothing starts. */
-export const NO_ISOLATION = Object.freeze({
-  check: async () => refuse('confinement_unavailable', 'This version cannot confine the agent yet, so it does not start.'),
-  launch: () => {
-    throw new Error('Nothing starts without an isolation.');
-  },
-});
+const roomFor = (form) => (readsFiles(form) ? { ...RUN_FOLDER, bytes: RUN_FOLDER.bytes + VIEW_LIMITS.bytes, entries: RUN_FOLDER.entries + VIEW_LIMITS.files } : RUN_FOLDER);
 
 /**
  * Finds the bounds of a run. The caller of a task can make its time shorter, never longer.
@@ -70,6 +64,50 @@ export const endOf = (report) => {
 };
 
 /**
+ * Puts the copy of the project and the list of its files into the working folder of agy.
+ *
+ * @param {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @param {string} files - The working folder.
+ * @param {Record<string, string | undefined>} env - The surrounding environment.
+ * @returns {ReturnType<typeof takeView>} What the copy holds and what stayed out, or the refusal.
+ */
+const copyProject = async ({ workspace, effective, named }, files, env) => {
+  const rules = closedToAgents(env.HOME ?? homedir(), workspace);
+  if (!rules.ok) return rules;
+  const target = join(files, PROJECT);
+  mkdirSync(target, { mode: 0o700 });
+  const view = await takeView(workspace, { read: effective.read, named, extensions: false, closed: rules.closed }, { target, env });
+  if (view.ok) writeFileSync(join(files, LIST), view.manifest.files.map(({ path }) => `${path}\n`).join(''), { mode: 0o600 });
+  return view;
+};
+
+/**
+ * Puts everything in place that agy finds at its start, and proves the isolation for exactly these places.
+ *
+ * @returns {Promise<{ok: true, order: object, isolation: import('./agent-isolation.mjs').Isolation, given: object} | import('./refusal.mjs').Refusal>} The parts of the run, and what the model service can get to see; or the refusal, after which nothing starts.
+ */
+const prepareRun = async ({ form, program }, folder, { state, isolate, env }) => {
+  const folders = layOut(folder);
+  const { key, attempt } = form.task;
+  const hasProject = readsFiles(form);
+  const view = hasProject ? await copyProject(form, folders.files, env) : { ok: true, manifest: null };
+  if (!view.ok) return view;
+  const agent = agentOf({ attempt, files: folders.files, hasProject });
+  const opened = openHome(state, key, agent);
+  if (!opened.ok) return opened;
+  const { home } = opened;
+  const reserved = [storedOrNull(env.HOME ?? homedir()), dirname(state.folder)];
+  const isolation = await isolate({ program: program.path, folders, home, stateFolder: state.folder, reserved });
+  if (!isolation.ok) return isolation;
+  return {
+    ok: true,
+    order: { program, folders, home, agent: agent.name, tools: TOOLS },
+    isolation,
+    given: { text: form.input.text, instructions: agent.text, tools: TOOLS, project: view.manifest, isolation: { provider: isolation.provider, limits: isolation.limits } },
+  };
+};
+
+/**
  * Uses a grant.
  *
  * The first record takes the right for this program alone, so whoever comes second with the same
@@ -78,13 +116,13 @@ export const endOf = (report) => {
  * @param {Readonly<import('./grant.mjs').Grant>} grant - The grant.
  * @param {object} port - What this program found out by itself.
  * @param {import('./discovery.mjs').ServerSituation} port.situation - The installation, found again from the start arguments.
- * @param {Isolation} port.isolation - The isolation.
- * @param {Record<string, string | undefined>} port.env - The environment from which the one of agy is built.
+ * @param {(places: import('./agent-isolation.mjs').RunPlaces) => Promise<import('./agent-isolation.mjs').Isolation>} port.isolate - Proves the isolation for one run and gives its launchers.
+ * @param {Record<string, string | undefined>} port.env - The surrounding environment.
  * @param {(form: import('./submission.mjs').SealedForm) => import('./supervision.mjs').Bounds} [port.boundsFor] - The bounds of a run.
  * @param {() => number} [port.now] - The clock in milliseconds.
  * @returns {Promise<{isUsed: boolean, outcome?: string, code: string}>} The end that was noted; or, for a grant that was not used, why not.
  */
-export const supervise = async ({ form, text, program, memory }, { situation, isolation, env, boundsFor = boundsOf, now = Date.now }) => {
+export const supervise = async ({ form, text, program, memory }, { situation, isolate, env, boundsFor = boundsOf, now = Date.now }) => {
   const unused = ({ code }) => ({ isUsed: false, code });
   if (!situation.binding.ok) return unused(situation.binding);
   const { instance } = situation.binding;
@@ -115,20 +153,19 @@ export const supervise = async ({ form, text, program, memory }, { situation, is
     if (!remembered.ok) return ended('refused', remembered.code);
     const changed = presentProblem(form, { instance, binding: state.instance, workspaces, remembered: remembered.limits });
     if (changed) return ended('refused', changed.code);
-    const proof = await isolation.check();
-    if (!proof.ok) return ended('refused', proof.code);
 
-    const folder = addObject(state, journal, { ...RUN_FOLDER, path: `run-${attempt}` }, { now });
+    const folder = addObject(state, journal, { ...roomFor(form), path: `run-${attempt}` }, { now });
     if (!folder.ok) return ended('refused', folder.code);
-    const report = await runAgent({ program, text, folder: folder.path, limits: boundsFor(form) }, {
-      launch: isolation.launch,
+    const ready = await prepareRun({ form, program }, folder.path, { state, isolate, env });
+    const report = ready.ok ? await runAgent({ ...ready.order, text, limits: boundsFor(form) }, {
+      isolation: ready.isolation,
       env,
       ask,
       whenSpawned: ({ pid, version }) => note('spawned', { pid, version }).ok,
       whenReceived: () => note('received', { bytes: form.input.text.bytes, digest: form.input.text.sha256 }),
-    });
+    }) : { state: 'refused', code: ready.code };
     const end = endOf(report);
-    const kept = keepAnswer(state, journal, { attempt, report, end, now });
+    const kept = keepAnswer(state, journal, { attempt, report, given: ready.given, end, now });
     // WHY: a folder in which something may still write has no final content, so it stays open.
     if (report.state !== 'ran' || report.writers === 'stopped') sealObject(state, journal, folder.object, { now });
     return kept.ok ? ended(end.outcome, end.code) : ended('failed', 'answer_not_kept');
@@ -138,12 +175,12 @@ export const supervise = async ({ form, text, program, memory }, { situation, is
   }
 };
 
-const keepAnswer = (state, journal, { attempt, report, end, now }) => {
+const keepAnswer = (state, journal, { attempt, report, given, end, now }) => {
   if (report.state !== 'ran') return { ok: true };
   const answer = addObject(state, journal, { ...ANSWER, path: `answer-${attempt}.json` }, { now });
   if (!answer.ok) return answer;
   try {
-    writeFileSync(answer.path, `${JSON.stringify({ version: 1, end, report })}\n`);
+    writeFileSync(answer.path, `${JSON.stringify({ version: 1, end, given, report })}\n`);
   } catch (error) {
     return ofDisk(error);
   }

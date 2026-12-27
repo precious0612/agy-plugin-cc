@@ -9,7 +9,7 @@ import { join, relative, sep } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { FAKE_AGY, REPO_ROOT } from './helpers.mjs';
+import { PLUGIN_ROOT, REPO_ROOT } from './helpers.mjs';
 
 const insideTemp = (path) => {
   const rest = relative(realpathSync(tmpdir()), realpathSync(path));
@@ -32,11 +32,12 @@ test('Hermetic run: a child process that inherits the environment of a test sees
 
 test('Hermetic run: a plugin host, a sandbox mark, a proxy and a credential of the shell never reach a test process', () => {
   const guard = pathToFileURL(join(REPO_ROOT, 'tests', 'agy-guard.mjs')).href;
-  const shell = { SANDBOX_RUNTIME: '1', CLAUDE_PLUGIN_DATA: '/other/plugin', HTTPS_PROXY: 'http://127.0.0.1:9', GEMINI_API_KEY: 'synthetic', AGYCC_AGY_PATH: '/real/agy', HOME: '/real/home', NODE_OPTIONS: '--no-warnings' };
-  const child = spawnSync(process.execPath, ['--import', guard, '-e', 'process.stdout.write(JSON.stringify(process.env))'], { env: { PATH: process.env.PATH, LANG: 'C', TMPDIR: tmpdir(), ...shell }, encoding: 'utf8' });
+  const shell = { SANDBOX_RUNTIME: '1', CLAUDE_PLUGIN_DATA: '/other/plugin', HTTPS_PROXY: 'http://127.0.0.1:9', GEMINI_API_KEY: 'synthetic', HOME: '/real/home', NODE_OPTIONS: '--no-warnings' };
+  const look = `import { resolve } from ${JSON.stringify(pathToFileURL(join(PLUGIN_ROOT, 'scripts', 'lib', 'agy-install.mjs')).href)};\nprocess.stdout.write(JSON.stringify({ env: process.env, found: resolve(process.env).find(({ reason }) => reason === null).path }));`;
+  const child = spawnSync(process.execPath, ['--import', guard, '--input-type=module', '-e', look], { env: { PATH: '/real/bin:/usr/bin', LANG: 'C', TMPDIR: tmpdir(), ...shell }, encoding: 'utf8' });
   assert.equal(child.status, 0, child.stderr);
-  const seen = JSON.parse(child.stdout);
-  assert.deepEqual(Object.keys(seen).sort(), ['AGYCC_AGY_PATH', 'HOME', 'LANG', 'PATH', 'TMPDIR', 'USERPROFILE']);
-  assert.equal(seen.AGYCC_AGY_PATH, FAKE_AGY);
-  assert.ok(relative(realpathSync(tmpdir()), seen.HOME).startsWith('agy-test-home-'), seen.HOME);
+  const { env, found } = JSON.parse(child.stdout);
+  assert.deepEqual(Object.keys(env).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR', 'USERPROFILE']);
+  assert.deepEqual([env.PATH, found], [`${env.HOME}/.local/bin:/real/bin:/usr/bin`, `${env.HOME}/.local/bin/agy`], 'the first agy that a search finds is the fake');
+  assert.ok(relative(realpathSync(tmpdir()), env.HOME).startsWith('agy-test-home-'), env.HOME);
 });

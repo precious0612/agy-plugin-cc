@@ -20,7 +20,7 @@ import { observerOf } from './view-selection.mjs';
  *
  * @type {Readonly<{files: number, bytes: number, entries: number, repositories: number, gitMs: number}>}
  */
-export const VIEW_LIMITS = Object.freeze({ files: 8000, bytes: 192 * 1024 * 1024, entries: 200_000, repositories: 100, gitMs: 60_000 });
+export const VIEW_LIMITS = Object.freeze({ files: 8000, bytes: 128 * 1024 * 1024, entries: 200_000, repositories: 100, gitMs: 60_000 });
 
 // WHY: a file that is saved once while it is copied needs three looks: before the change, after it, and one that finds everything at rest. This leaves room for a few more.
 const LOOKS = 10;
@@ -186,7 +186,7 @@ const checkPlaces = (root, place) => {
  * they are only read, for work in place.
  *
  * @param {string} workspace - The project folder.
- * @param {{read: readonly string[], named: readonly string[], extensions: boolean}} approved - The entries of the right to read; those among them that the request itself named and that are not the whole workspace; and whether the task may load extensions of the project.
+ * @param {{read: readonly string[], named: readonly string[], extensions: boolean, closed?: readonly string[]}} approved - The entries of the right to read; those among them that the request itself named and that are not the whole workspace; whether the task may load extensions of the project; and the places that the user's own rules of the agent close, without a slash at the end.
  * @param {object} call - The circumstances of the call.
  * @param {string | null} call.target - An empty private folder outside of the project, or null to copy nothing.
  * @param {boolean} [call.withoutGaps] - Whether to refuse a view with the coverage `partial`, for work whose result is wrong when a part is missing.

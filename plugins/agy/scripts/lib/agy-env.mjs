@@ -1,44 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Builds the environment that every agy process receives, without effects. */
+/** @file Builds the environment of agy from a list of allowed names, so that nothing else of the surrounding shell reaches it. */
 
-/** The variable that marks a process as part of a delegated agy run. */
+/** The variable that marks a process as part of a run of this plugin. */
 export const DELEGATION_MARKER = 'AGYCC_DELEGATED';
 
-const UPDATE_HOLD_VARIABLE = 'AGY_CLI_DISABLE_AUTO_UPDATE';
+const TAKEN_OVER = Object.freeze(['HOME', 'USER', 'LOGNAME']);
+const PROXIES = Object.freeze(['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy']);
 
-// WHY: the terminal sandbox cannot read a shell outside the system folders, so these lead the PATH of such a task.
-const SYSTEM_PATH = Object.freeze(['/usr/bin', '/bin', '/usr/sbin', '/sbin']);
-
-// WHY: Windows environments can spell the variable `Path`, and the sandbox PATH must replace that spelling, not add a second one.
-const pathOf = (env) => (env.PATH === undefined && 'Path' in env ? 'Path' : 'PATH');
+const FIXED = Object.freeze({
+  // WHY: the plugin reads the messages of agy, which can follow the language of the user.
+  LANG: 'en_US.UTF-8',
+  TERM: 'dumb',
+  PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+  [DELEGATION_MARKER]: '1',
+  // The program that was examined stays the one that runs.
+  AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+  // WHY: the sign-in of this plugin lies in its own file, and the Keychain with everything else in it stays closed.
+  AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true',
+});
 
 /**
- * Builds the environment of a run from the one of the supervisor.
+ * Finds the proxy variables whose address holds a user name or a password.
  *
- * The marker shows an agy that loads this plugin again that it runs for this plugin already. A run in
- * agy's own sandbox gets the system folders first on its PATH outside native Windows.
- *
- * @param {Record<string, string | undefined>} parentEnv - The environment of the supervisor.
- * @param {{platform?: string, sandbox?: boolean}} [options] - The operating system platform, and whether agy runs with `--sandbox`.
- * @returns {Record<string, string | undefined>} A new environment.
+ * @param {Record<string, string | undefined>} env - The surrounding environment.
+ * @returns {string[]} The names of the variables.
  */
-export const agyEnv = (parentEnv, { platform, sandbox = false } = {}) => {
-  const key = pathOf(parentEnv);
-  const inherited = parentEnv[key];
-  return {
-    ...parentEnv,
-    [DELEGATION_MARKER]: '1',
-    ...(sandbox && platform !== 'win32' ? { [key]: [...SYSTEM_PATH, ...(inherited ? [inherited] : [])].join(':') } : {}),
-  };
+export const proxiesWithPassword = (env) =>
+  // WHY: an address can come without its scheme, and then a parser takes the user name for one. Nothing but a user name or a password brings this sign into a proxy address.
+  PROXIES.filter((name) => env[name]?.includes('@'));
+
+/**
+ * Builds the environment of agy.
+ *
+ * @param {Record<string, string | undefined>} env - The surrounding environment.
+ * @param {string} temp - The folder for temporary files.
+ * @returns {Record<string, string>} The complete environment. A proxy whose address holds a password is left out.
+ */
+export const agyEnv = (env, temp) => {
+  const secret = proxiesWithPassword(env);
+  const names = [...TAKEN_OVER, ...PROXIES].filter((name) => env[name] !== undefined && !secret.includes(name));
+  return { ...Object.fromEntries(names.map((name) => [name, env[name]])), ...FIXED, TMPDIR: temp };
 };
-
-/**
- * Builds the environment of a local agy probe, such as `agy --version`.
- *
- * A probe also holds the background self-update, so the binary that the probe reports stays the
- * binary that the run starts.
- *
- * @param {Record<string, string | undefined>} parentEnv - The environment of the caller.
- * @returns {Record<string, string | undefined>} A new environment with the marker and the update hold.
- */
-export const agyProbeEnv = (parentEnv) => ({ ...agyEnv(parentEnv), [UPDATE_HOLD_VARIABLE]: 'true' });

@@ -145,7 +145,7 @@ test('review rule 7: a supervision stop takes the rule-8 job state from the revi
   const valid = { runFacts: facts(), expectation: { schema: SCHEMA }, jobFacts: {} };
   const partial = { runFacts: facts({ structuredOutput: null, response: 'partial words', responseText: 'partial words' }), expectation: { schema: SCHEMA }, jobFacts: {} };
   const empty = { runFacts: facts({ structuredOutput: null, response: '', responseText: '' }), expectation: { schema: SCHEMA }, jobFacts: {} };
-  for (const slot of ['7:supervision', '7:startup', '7:K6', '8:K7', '8:billing', '8:agent_error']) {
+  for (const slot of ['7:supervision', '7:startup', '8:billing', '8:agent_error']) {
     assert.equal(reviewRules.stateFor(slot, { failureClass: 'stalled' }, valid), 'degraded', slot);
     assert.equal(reviewRules.stateFor(slot, { failureClass: 'stalled' }, partial), 'partial', slot);
     assert.equal(reviewRules.stateFor(slot, { failureClass: 'stalled' }, empty), 'failed', slot);
@@ -220,11 +220,11 @@ test('the shared slots of rules 2 and 8 answer task and seed tables and leave th
 
 test('notices quote counts, checked tool names and fixed labels only', () => {
   const classification = classifyReview(
-    facts({ decodeFailures: 2, unknownEvents: 1, otherToolErrors: [{ stepIndex: 4, tool: 'read_file', text: 'not found' }, { stepIndex: 5, tool: 'Weird Tool!', text: 'x' }], confirmation: { ok: true, problems: [], savedPermission: 'always-proceed' } }),
-    { commandMode: 'denied', drift: { change: { changed: true, added: ['a'], removed: [], modified: ['b'], partial: false } }, missingGitProtections: ['attr-source'], dirtyBranchReview: true },
+    facts({ decodeFailures: 2, unknownEvents: 1, otherToolErrors: [{ stepIndex: 4, tool: 'read_file', text: 'not found' }, { stepIndex: 5, tool: 'Weird Tool!', text: 'x' }] }),
+    { drift: { change: { changed: true, added: ['a'], removed: [], modified: ['b'], partial: false } }, missingGitProtections: ['attr-source'], dirtyBranchReview: true },
   );
   const ids = classification.notices.map((entry) => entry.id);
-  for (const id of ['drift', 'dirty_branch_review', 'decode_failures', 'unknown_events', 'other_tool_error', 'git_protection_missing', 'saved_permission_accepted']) assert.ok(ids.includes(id), id);
+  for (const id of ['drift', 'dirty_branch_review', 'decode_failures', 'unknown_events', 'other_tool_error', 'git_protection_missing']) assert.ok(ids.includes(id), id);
   const values = classification.notices.flatMap((entry) => Object.values(entry.params ?? {}));
   assert.ok(values.every((value) => typeof value === 'number' || /^[a-z0-9_-]{1,64}$/.test(value)), JSON.stringify(values));
   assert.deepEqual(classification.outcome.state, 'completed', 'notices never change the state');

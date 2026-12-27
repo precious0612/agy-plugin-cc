@@ -15,20 +15,15 @@ const PURE_MODULES = [
   'outcome-task',
   'outcome-seed',
   'outcome-gate',
-  'outcome-conflicts',
-  'outcome-notices',
   'outcome-startup',
   'outcome-supervision',
   'prompts',
   'schema-check',
   'agy-events',
   'agy-env',
-  'agy-profiles',
-  'agy-profiles-review',
-  'agy-profiles-task',
-  'agy-profiles-seed',
-  'agy-profiles-confirm',
   'agy-tools',
+  'run-rules',
+  'confine-rules',
   'review-target',
   'review-input',
   'review-result',
@@ -39,7 +34,6 @@ const PURE_MODULES = [
   'redact',
   'agy-versions',
   'agy-signatures',
-  'agy-conflicts',
   'canonical',
   'refusal',
   'rights',
@@ -66,8 +60,13 @@ const PURE_MODULES = [
   'discovery',
   'notice-channels',
 ];
-// WHY: a digest and the check of a signature depend on their input alone; every other function of the module, such as a random number, stays forbidden.
-const PURE_CRYPTO = { canonical: ['createHash'], precondition: ['createPublicKey', 'verify'] };
+// WHY: a digest, the check of a signature and the arithmetic of a path depend on their input alone; everything else of these modules, such as a random number, stays forbidden.
+const PURE_PARTS = {
+  canonical: { 'node:crypto': ['createHash'] },
+  precondition: { 'node:crypto': ['createPublicKey', 'verify'] },
+  'confine-rules': { 'node:path': ['posix'] },
+  'run-rules': { 'node:path': ['posix'] },
+};
 const FORBIDDEN = [
   ['process', /\bprocess\b/],
   ['Date', /\bDate\b/],
@@ -131,8 +130,9 @@ test('each pure module imports only other pure modules', () => {
     const source = readFileSync(join(LIB, `${name}.mjs`), 'utf8');
     const imports = [...source.matchAll(/^\s*import\s([^'"]*)['"]([^'"]+)['"]/gm)];
     for (const [, names, specifier] of imports) {
-      if (specifier === 'node:crypto' && PURE_CRYPTO[name]) {
-        assert.deepEqual(names.match(/\w+/g).filter((word) => word !== 'from'), PURE_CRYPTO[name], `${name}.mjs`);
+      const parts = PURE_PARTS[name]?.[specifier];
+      if (parts) {
+        assert.deepEqual(names.match(/\w+/g).filter((word) => word !== 'from'), parts, `${name}.mjs`);
         continue;
       }
       const target = specifier.match(/^\.\/([a-z-]+)\.mjs$/)?.[1];

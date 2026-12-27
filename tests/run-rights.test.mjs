@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+/** @file Checks which places of a project the user's own rules of agy close, and what the folder of agy for one conversation holds before a run. */
+
+import assert from 'node:assert/strict';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import process from 'node:process';
+import { test } from 'node:test';
+import { openHome } from '../plugins/agy/scripts/lib/agy-home.mjs';
+import { closedToAgents } from '../plugins/agy/scripts/lib/user-rules.mjs';
+import { isClosedBy } from '../plugins/agy/scripts/lib/view-rule.mjs';
+import { forAll } from './generators.mjs';
+import { makeTempDir } from './helpers.mjs';
+import { signInAt } from './run-stage.mjs';
+
+const homeWith = (t, permissions) => {
+  const home = makeTempDir(t);
+  const folder = join(home, '.gemini', 'antigravity-cli');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'settings.json'), JSON.stringify({ permissions }));
+  return home;
+};
+
+test('without settings, or with rules about other things, nothing is closed', (t) => {
+  const home = makeTempDir(t);
+  assert.deepEqual(closedToAgents(home, '/w/project'), { ok: true, closed: [] });
+  const rules = ['read_url(*)', 'command(*)', 'write_file(*)', 'read_file(/w/other)', 'read_file(/w/project-two/a)', 'read_file(../beside)', ' custom ( x ) '];
+  assert.deepEqual(closedToAgents(homeWith(t, { deny: rules, ask: rules, allow: ['read_file(secret)'] }), '/w/project'), { ok: true, closed: [] });
+  writeFileSync(join(home, '.gemini'), 'a file in the place of the folder');
+  assert.deepEqual(closedToAgents(home, '/w/project'), { ok: true, closed: [] });
+});
+
+test('settings that cannot be read are never taken for settings without rules', { skip: process.getuid?.() === 0 }, (t) => {
+  const home = homeWith(t, {});
+  const path = join(home, '.gemini', 'antigravity-cli', 'settings.json');
+  chmodSync(path, 0);
+  assert.equal(closedToAgents(home, '/w').code, 'limit_unknown');
+  chmodSync(path, 0o600);
+  writeFileSync(path, JSON.stringify({ permissions: {}, note: 'x'.repeat(1024 * 1024) }));
+  assert.equal(closedToAgents(home, '/w').code, 'limit_unknown', 'a file beyond the size is not read in part');
+});
+
+test('a rule closes exactly the file or folder that it names, by whichever way and in whichever spelling', (t) => {
+  const base = makeTempDir(t);
+  const project = join(base, 'Project');
+  for (const folder of ['a/b', 'c']) mkdirSync(join(project, folder), { recursive: true });
+  const alias = join(base, 'alias');
+  symlinkSync(project, alias);
+  // The reference: a path is closed when it is the named place or lies below it.
+  const forms = {
+    absolute: (place) => `${project}/${place}`, 'absolute with a slash': (place) => `${project}/${place}/`, 'through a link': (place) => `${alias}/${place}`, relative: (place) => place,
+    'with a dot': (place) => `./${place}`, 'with a detour': (place) => `${project}/x/../${place}`, capitals: (place) => place.toUpperCase(), 'in the home folder': (place) => `~/Project/${place}`,
+  };
+  const places = ['a', 'a/b', 'a/b/c.txt', 'c', 'c/d', 'ab', 'a b (1)', 'é'];
+  const paths = [...places, 'a/', 'a/b/', 'abc', 'a/bc', 'c/d/e', 'A/B', 'e\u0301/x', 'other'];
+  // The home folder of the user is where the project lies, so that a tilde leads there.
+  mkdirSync(join(base, '.gemini', 'antigravity-cli'), { recursive: true });
+  forAll(200, 4_300, (random) => {
+    const pick = (list) => list[Math.floor(random() * list.length)];
+    const chosen = Array.from({ length: 1 + Math.floor(random() * 3) }, () => [pick(Object.keys(forms)), pick(places)]);
+    const rules = chosen.map(([form, place]) => `read_file(${forms[form](place)})`);
+    writeFileSync(join(base, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({ permissions: { [pick(['deny', 'ask'])]: rules } }));
+    const answer = closedToAgents(base, pick([project, alias]));
+    assert.equal(answer.ok, true, rules.join(' '));
+    const isClosed = isClosedBy(answer.closed);
+    const plain = (path) => path.normalize('NFC').toLowerCase().replace(/\/$/, '');
+    for (const path of paths) assert.equal(isClosed(path), chosen.some(([, place]) => plain(path) === plain(place) || plain(path).startsWith(`${plain(place)}/`)), `${path} under ${rules.join(' ')}`);
+  });
+});
+
+const AGENT = Object.freeze({ name: 'agy-plugin-1', text: 'the instructions\n' });
+const stateAt = (base) => ({ folder: join(base, 'state') });
+
+test('each conversation has a folder of its own, with nothing but what the plugin wrote and a link to the one sign-in', (t) => {
+  const base = makeTempDir(t);
+  const token = signInAt(base);
+  const [one, two] = ['one', 'two'].map((key) => openHome(stateAt(base), key, AGENT).home);
+  assert.notEqual(one.folder, two.folder);
+  assert.deepEqual([one.signIn, posix.dirname(one.folder)], [token, join(base, 'agy', 'tasks')]);
+  for (const path of [one.folder, ...one.work, ...one.setup]) assert.deepEqual([lstatSync(path).isDirectory(), lstatSync(path).mode & 0o777], [true, 0o700], path);
+  assert.deepEqual(readdirSync(one.folder, { recursive: true }).map(String).filter((name) => !lstatSync(join(one.folder, name)).isDirectory()).sort(), ['antigravity-cli/antigravity-oauth-token-unified', 'antigravity-cli/settings.json', 'config/agents/agy-plugin-1.md', 'config/hooks.json', 'config/mcp_config.json']);
+  assert.equal(readlinkSync(join(one.folder, 'antigravity-cli', 'antigravity-oauth-token-unified')), token);
+});
+
+test('what decides about the rights is written anew before each run, and a conversation stays', (t) => {
+  const base = makeTempDir(t);
+  signInAt(base);
+  const { home } = openHome(stateAt(base), 'one', AGENT);
+  const [hooks, link, conversation] = ['config/hooks.json', 'antigravity-cli/antigravity-oauth-token-unified', 'antigravity-cli/conversations/c.db'].map((name) => join(home.folder, name));
+  writeFileSync(hooks, '{"PreInvocation":[{}]}');
+  writeFileSync(conversation, 'kept');
+  renameSync(link, `${link}.old`);
+  writeFileSync(link, 'a copy of a sign-in');
+  assert.deepEqual(openHome(stateAt(base), 'one', { ...AGENT, name: 'agy-plugin-2' }).home, home);
+  assert.deepEqual([readFileSync(hooks, 'utf8'), lstatSync(link).isSymbolicLink(), readFileSync(conversation, 'utf8')], ['{}\n', true, 'kept']);
+  assert.deepEqual(readdirSync(join(home.folder, 'config', 'agents')).sort(), ['agy-plugin-1.md', 'agy-plugin-2.md']);
+});
+
+test('without a sign-in no folder is made, and one that others can enter is refused', (t) => {
+  const base = makeTempDir(t);
+  assert.equal(openHome(stateAt(base), 'one', AGENT).code, 'sign_in_needed');
+  assert.deepEqual(readdirSync(base), []);
+  signInAt(base);
+  mkdirSync(join(base, 'agy', 'tasks'), { mode: 0o755 });
+  chmodSync(join(base, 'agy', 'tasks'), 0o755);
+  assert.equal(openHome(stateAt(base), 'one', AGENT).code, 'state_unavailable');
+});

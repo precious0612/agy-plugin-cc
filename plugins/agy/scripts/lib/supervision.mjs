@@ -162,9 +162,9 @@
  * The stop that ended or cut a run.
  *
  * @typedef {object} StopFact
- * @property {StopTrigger} trigger - What started the stop.
+ * @property {StopTrigger | 'output_limit' | 'foreign_step'} trigger - What started the stop; the last two are found in the output of agy, too much of it or a step beyond the rights of the run.
  * @property {'before_prompt' | 'after_prompt' | 'after_result'} phase - Where the run stood when the stop started.
- * @property {StopSource} source - The observation behind the trigger, which the diagnostics name.
+ * @property {StopSource | string} source - The observation behind the trigger, which the diagnostics name; for the last two triggers the stream or the tool.
  * @property {string} at - When the stop started, in ISO 8601.
  * @property {import('./backend-print.mjs').SignalRecord[]} signals - The signals of the stop sequence with their times.
  */

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Gives the one right to start an attempt, and hands it to a new supervisor through a pipe that only the two of them hold. No other module does that. */
 
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { DELEGATION_MARKER } from './agy-env.mjs';
-import { binaryIdentity, candidates } from './agy-install.mjs';
+import { DELEGATION_MARKER, proxiesWithPassword } from './agy-env.mjs';
+import { isSignedIn, notSignedIn } from './agy-home.mjs';
+import { binaryIdentity, resolve } from './agy-install.mjs';
 import { isSealedText, presentProblem, writeGrant } from './grant.mjs';
 import { channelsOf } from './notice-channels.mjs';
 import { onDisk } from './private-folder.mjs';
@@ -15,6 +17,7 @@ import { mayRelease } from './release-rule.mjs';
 import { rememberLimits } from './remembered-limits.mjs';
 import { NO_RIGHTS, exceeding } from './rights.mjs';
 import { RUN } from './task-records.mjs';
+import { closedToAgents } from './user-rules.mjs';
 
 const SUPERVISOR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'agy-supervisor.mjs');
 const GRANT_DESCRIPTOR = 3;
@@ -23,12 +26,13 @@ const GRANT_DESCRIPTOR = 3;
  * Finds the program of agy by the files alone. Nothing is started for it.
  *
  * @param {Record<string, string | undefined>} env - The environment to search.
+ * @param {string | null} configured - The path that the installation names, or null.
  * @returns {import('./grant.mjs').AgentProgram | null} The first program that fits, or null.
  */
-const programIn = (env) => {
-  const [found] = candidates(env);
-  const identity = found ? binaryIdentity(found.path) : null;
-  return identity === null ? null : { path: found.path, command: found.command, prefix: found.prefix, identity };
+const programIn = (env, configured) => {
+  const path = resolve(env, { configured }).find(({ reason }) => reason === null)?.realPath;
+  const identity = path === undefined ? null : binaryIdentity(path);
+  return identity === null ? null : { path, identity };
 };
 
 /**
@@ -57,13 +61,25 @@ export const spawnSupervisor = (grant, { env, entry = SUPERVISOR }) => new Promi
   child.unref();
 });
 
+const BUILT = Object.freeze({ ...NO_RIGHTS, read: Object.freeze(['./']) });
+
 // What a run can do until the later parts are built. Everything else is refused before the right to start is given.
-const unbuilt = ({ effective, resume, options, input }) => {
-  const [right] = exceeding(effective, NO_RIGHTS);
+const unbuilt = ({ effective, workspace, resume, options, input }) => {
+  const [right] = exceeding(effective, BUILT);
   if (right !== undefined) return refuse('capability_unavailable', `This version cannot give a task the right ${right} yet.`);
+  if (effective.read.length > 0 && workspace === '') return refuse('view_unavailable', 'The request names files but no project folder.');
   if (resume !== null) return refuse('capability_unavailable', 'This version cannot go on with a conversation yet.');
   if (input.context !== null) return refuse('capability_unavailable', 'This version cannot hand over a context yet.');
   return Object.keys(options).length > 0 ? refuse('capability_unavailable', 'This version cannot pass options to agy yet.') : null;
+};
+
+// What would stop the supervisor later, as far as the files and the environment show it. The supervisor looks at the rules of the user again.
+const obstacleFor = ({ effective, workspace }, state, env) => {
+  const [proxy] = proxiesWithPassword(env);
+  if (proxy !== undefined) return refuse('capability_unavailable', `The variable ${proxy} holds a password or a user name, and agy would get it.`, 'Use a proxy address without them, for example a proxy on this machine.');
+  if (!isSignedIn(state)) return notSignedIn();
+  const rules = effective.read.length > 0 ? closedToAgents(env.HOME ?? homedir(), workspace) : { ok: true };
+  return rules.ok ? null : rules;
 };
 
 /**
@@ -94,8 +110,10 @@ export const startJob = async ({ situation, state, journal, form, text, verdict 
   const missing = unbuilt(form);
   if (missing) return missing;
   if (!isSealedText(form, text)) return refuse('request_changed', 'The text is not the one that was prepared.');
-  const program = programIn(env);
+  const program = programIn(env, instance.agyPath);
   if (program === null) return refuse('capability_unavailable', 'No program of agy was found.', 'Install the Antigravity CLI, or name its file in the installation.');
+  const obstacle = obstacleFor(form, state, env);
+  if (obstacle) return obstacle;
   const remembered = rememberLimits(state, instance);
   if (!remembered.ok) return remembered;
   const changed = presentProblem(form, { instance, binding: state.instance, workspaces: situation.workspaces, remembered: remembered.limits });

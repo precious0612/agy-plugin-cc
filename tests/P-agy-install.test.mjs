@@ -2,34 +2,51 @@
 /** @file Checks which installed agy is found, and the environment that every agy process gets. */
 
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { agyEnv, agyProbeEnv } from '../plugins/agy/scripts/lib/agy-env.mjs';
-import { candidates, resolve } from '../plugins/agy/scripts/lib/agy-install.mjs';
-import { FAKE_AGY, installFakeAgyOnPath, makeTempDir } from './helpers.mjs';
+import { agyEnv, proxiesWithPassword } from '../plugins/agy/scripts/lib/agy-env.mjs';
+import { resolve } from '../plugins/agy/scripts/lib/agy-install.mjs';
+import { installFakeAgy, makeTempDir } from './helpers.mjs';
 
 const POSIX = process.platform !== 'win32';
-
-test('an override that names a .mjs script starts with the running Node.js binary', () => {
-  assert.deepEqual(candidates({ AGYCC_AGY_PATH: FAKE_AGY, PATH: '' }), [{ path: FAKE_AGY, command: process.execPath, prefix: [FAKE_AGY], source: 'override' }]);
-});
 
 test('PATH gives the programs with the exact name in absolute folders, then the default folder; the others are skipped with a reason', { skip: !POSIX }, (t) => {
   const base = makeTempDir(t);
   const [bin, bundle, gemini, local] = ['bin', 'Antigravity.app/bin', '.gemini/bin', '.local/bin'].map((name) => join(base, name));
   for (const folder of [bin, bundle, gemini, local]) mkdirSync(folder, { recursive: true });
-  const [onPath, inBundle, , byDefault] = [bin, bundle, gemini, local].map(installFakeAgyOnPath);
+  const [onPath, inBundle, , byDefault] = [bin, bundle, gemini, local].map((folder) => installFakeAgy(folder));
   const env = { PATH: ['relative/bin', bundle, gemini, bin, bin, join(base, 'missing')].join(':'), HOME: base };
-  assert.deepEqual(resolve(env, process.platform).map(({ path, reason }) => [path, reason]), [[inBundle, 'ide_folder'], [onPath, null], [byDefault, null]]);
-  assert.deepEqual(candidates(env).map(({ path, source }) => [path, source]), [[onPath, 'path'], [byDefault, 'default']]);
+  assert.deepEqual(resolve(env).map(({ path, reason, source }) => [path, reason, source]), [[inBundle, 'ide_folder', 'path'], [onPath, null, 'path'], [byDefault, null, 'default']]);
 });
 
-test('every agy process carries the marker of this plugin, a probe also holds updates, and only a run in the sandbox of agy gets another PATH', () => {
-  const parent = Object.freeze({ PATH: '/tools/bin', KEEP: 'yes' });
-  assert.deepEqual(agyEnv(parent), { ...parent, AGYCC_DELEGATED: '1' });
-  assert.deepEqual(agyProbeEnv(parent), { ...parent, AGYCC_DELEGATED: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
-  assert.equal(agyEnv(parent, { platform: 'darwin', sandbox: true }).PATH, '/usr/bin:/bin:/usr/sbin:/sbin:/tools/bin');
-  assert.equal(agyEnv(parent, { platform: 'win32', sandbox: true }).PATH, '/tools/bin');
+test('the path that an installation names is the only one that counts, and its links are followed', { skip: !POSIX }, (t) => {
+  const base = makeTempDir(t);
+  const [bin, other] = ['bin', 'other'].map((name) => join(base, name));
+  for (const folder of [bin, other]) mkdirSync(folder);
+  const [onPath, elsewhere] = [bin, other].map((folder) => installFakeAgy(folder));
+  const env = { PATH: bin, HOME: base };
+  const verdictOn = (configured) => resolve(env, { configured }).map(({ realPath, reason, source }) => [realPath, reason, source]);
+  assert.deepEqual(verdictOn(elsewhere), [[elsewhere, null, 'configured']]);
+  const link = join(base, 'agy');
+  symlinkSync(onPath, link);
+  assert.deepEqual(verdictOn(link), [[onPath, null, 'configured']]);
+  chmodSync(elsewhere, 0o600);
+  assert.deepEqual(verdictOn(elsewhere), [[elsewhere, 'not_executable', 'configured']]);
+  for (const [path, reason] of [[join(base, 'missing', 'agy'), 'broken_link'], [join(base, 'program'), 'wrong_name']]) assert.deepEqual(verdictOn(path), [[null, reason, 'configured']]);
+});
+
+test('agy gets a few named values, fixed ones of the plugin, and nothing else of the shell', () => {
+  const taken = { HOME: '/home/u', USER: 'u', LOGNAME: 'u', https_proxy: 'http://127.0.0.1:6152', NO_PROXY: 'localhost,127.0.0.1' };
+  const fixed = { LANG: 'en_US.UTF-8', TERM: 'dumb', PATH: '/usr/bin:/bin:/usr/sbin:/sbin', AGYCC_DELEGATED: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true', TMPDIR: '/run/tmp' };
+  const shell = { ...taken, PATH: '/tools/bin', LANG: 'de_DE', TMPDIR: '/tmp', AGYCC_DELEGATED: '0', AGY_CLI_DISABLE_AUTO_UPDATE: 'false', KEEP: 'no', NODE_OPTIONS: '--inspect', USERNAME: undefined };
+  assert.deepEqual(agyEnv(shell, '/run/tmp'), { ...taken, ...fixed });
+  assert.deepEqual(agyEnv({}, '/run/tmp'), fixed);
+});
+
+test('a proxy whose address holds a name or a password never reaches agy, and it is named', () => {
+  const secret = { HTTPS_PROXY: 'http://user:synthetic@proxy.example:8080', http_proxy: 'http://user@proxy.example', ALL_PROXY: 'user:synthetic@proxy.example:1080', all_proxy: 'socks5h://:synthetic@127.0.0.1:1' };
+  assert.deepEqual(proxiesWithPassword({ ...secret, HTTP_PROXY: 'http://proxy.example:8080', NO_PROXY: '*', https_proxy: 'proxy.example:8080' }).sort(), Object.keys(secret).sort());
+  assert.ok(!JSON.stringify(agyEnv(secret, '/t')).includes('synthetic'));
 });

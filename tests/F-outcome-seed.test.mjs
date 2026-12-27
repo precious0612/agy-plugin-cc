@@ -79,7 +79,7 @@ test('X6: status WAITING fails with incomplete_run', () => {
   expectOutcome(classifySeed({ ...recordedFacts(), resultStatus: 'waiting', rawResultStatus: 'WAITING' }), 'failed', 'incomplete_run');
 });
 
-test('seed rule 8 without K7 or billing: a failed end signal fails with the class of the end signal', () => {
+test('seed rule 8 without billing: a failed end signal fails with the class of the end signal', () => {
   expectOutcome(classifySeed({ ...recordedFacts(), exit: { code: 1, signal: null, spawnError: null } }), 'failed', 'agent_error');
   expectOutcome(classifySeed({ ...recordedFacts(), finishedReason: 'print_timeout' }), 'failed', 'timeout');
   expectOutcome(classifySeed({ ...recordedFacts(), exit: { code: null, signal: 'SIGINT', spawnError: null } }), 'failed', 'interrupted');
@@ -104,9 +104,8 @@ test('seed rule 1: a lease wait beyond the queue bound or a preparation failure 
   expectOutcome(classifySeed(null, { cancelRequested: false, preparation: { failureClass: 'preparation_failed', message: 'digest' } }), 'failed', 'preparation_failed');
 });
 
-test('K8 and K9 have no seed case: the seed table has no K8 slot and no schema slot', () => {
+test('the seed table has no schema slot', () => {
   const slots = RULE_TABLES.seed.map(([slot]) => slot);
-  assert.ok(!slots.includes('9:K8') && !slots.includes('10:K8'));
   assert.ok(!slots.some((slot) => slot.startsWith('10') && slot !== '10:billing'));
 });
 

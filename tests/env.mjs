@@ -10,8 +10,6 @@ const WINDOWS_NAMES = ['COMSPEC', 'PATHEXT', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP'
 const RUNNER_NAMES = ['NODE_TEST_CONTEXT', 'NODE_TEST_WORKER_ID', 'NODE_V8_COVERAGE', 'WATCH_REPORT_DEPENDENCIES'];
 const NEUTRAL_NAMES = new Set([...SYSTEM_NAMES, ...WINDOWS_NAMES, ...RUNNER_NAMES]);
 
-// WHY: without HOME a program falls back to the home folder of the account, and without AGYCC_AGY_PATH the plugin searches for an installed agy.
-const REQUIRED_NAMES = ['HOME', 'AGYCC_AGY_PATH'];
 
 /**
  * Tells whether a variable of the surrounding shell may reach a test.
@@ -28,13 +26,12 @@ export const isNeutral = (name) => NEUTRAL_NAMES.has(name.toUpperCase());
  *
  * Every other variable, such as a plugin host, a sandbox mark, a proxy or a credential, stays out.
  *
- * @param {Record<string, string>} extra - The variables of the test; `HOME` and `AGYCC_AGY_PATH` are required.
+ * @param {Record<string, string>} extra - The variables of the test; `HOME` is required.
  * @param {Record<string, string | undefined>} [source] - The surrounding environment; the one of this process by default.
  * @returns {Record<string, string>} A new environment.
- * @throws {TypeError} When a required variable is missing, because the program could then reach the real agy or its configuration.
+ * @throws {TypeError} When `HOME` is missing, because a program then falls back to the home folder of the account with its real agy.
  */
 export const neutralEnv = (extra, source = process.env) => {
-  const missing = REQUIRED_NAMES.filter((name) => typeof extra[name] !== 'string');
-  if (missing.length > 0) throw new TypeError(`neutralEnv needs ${missing.join(' and ')} from the test.`);
+  if (typeof extra.HOME !== 'string') throw new TypeError('neutralEnv needs HOME from the test.');
   return { ...Object.fromEntries(Object.entries(source).filter(([name]) => isNeutral(name))), ...extra };
 };

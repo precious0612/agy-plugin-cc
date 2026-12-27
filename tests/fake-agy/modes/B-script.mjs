@@ -16,7 +16,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'fixtures', 'agy');
-const DEFAULT_CONVERSATION_ID = '00000000-0000-4000-8000-000000000001';
 
 /**
  * Starts one child process that lives for a time, in its own process group or in the group of the fake.
@@ -76,17 +75,11 @@ const hang = (ignore, record) =>
  * @returns {Promise<number | undefined>} The exit code, or undefined for a call that the default fake answers.
  */
 export const run = async ({ argv, env, helpers }) => {
-  if (argv.includes('--version') || argv.includes('-p') || argv[0] === 'conversations' || argv[0] === 'models') return undefined;
+  if (argv.includes('--version') || argv.includes('-p') || argv[0] === 'models') return undefined;
   const script = loadScript(env);
-  const schemaPath = helpers.flagValue(argv, '--json-schema');
-  const values = {
-    cwd: process.cwd(),
-    conversationId: helpers.flagValue(argv, '--conversation') ?? env.FAKE_AGY_CONVERSATION_ID ?? DEFAULT_CONVERSATION_ID,
-    schema: schemaPath ? JSON.parse(readFileSync(schemaPath, 'utf8')) : undefined,
-  };
+  const values = helpers.runOf(argv);
   const children = new Map();
-  // WHY: agy echoes the sent `--json-schema` in its init and result events, as the default replay does.
-  const emit = (event) => helpers.writeLine(helpers.echoSchema(helpers.fill(event, values), values.schema));
+  const emit = (event) => helpers.writeLine(helpers.echoOptions(helpers.fill(event, values), values));
   const own = (selector) => (Array.isArray(selector) ? script.stream.slice(selector[0], selector[1]) : [script.stream[selector]]);
   const actions = {
     emit: (selector) => own(selector).forEach(emit),

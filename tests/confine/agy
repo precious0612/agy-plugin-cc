@@ -1,0 +1,54 @@
+#!/usr/bin/perl
+# SPDX-License-Identifier: Apache-2.0
+# Stands in for agy inside the real confinement. It needs nothing but the system folders, so the rules of the product stay as they are.
+# It answers the two questions like agy, and takes the text of a run as a JSON list of shell commands, whose output it returns as a JSON list.
+
+use strict;
+use warnings;
+use Cwd qw(getcwd);
+use JSON::PP;
+
+$| = 1;
+my $json = JSON::PP->new->utf8->canonical;
+my %after = map { $ARGV[$_] => $ARGV[$_ + 1] // '' } 0 .. $#ARGV;
+my ($home) = map { /^--gemini_dir=(.*)/s ? $1 : () } @ARGV;
+my $project = "$home/config/projects/default-cli-project.json";
+
+sub say_json { print $json->encode($_[0]), "\n"; }
+
+sub text_of {
+  open(my $in, '<', $_[0]) or die "$_[0]: $!\n";
+  local $/;
+  return scalar <$in>;
+}
+
+sub output_of {
+  open(my $run, '-|', '/bin/sh', '-c', "$_[0] 2>&1") or die "sh: $!\n";
+  local $/;
+  my $text = <$run>;
+  close $run;
+  return $text // '';
+}
+
+if (exists $after{'--version'}) {
+  print "1.6.4\n";
+  exit 0;
+}
+
+if (exists $after{'/permissions'}) {
+  my $settings = $json->decode(text_of($after{'--settings'}));
+  mkdir "$home/config/projects";
+  open(my $out, '>', $project) or die "the project cannot be created: $!\n";
+  print $out "{}\n";
+  close $out;
+  say_json({ status => 'SUCCESS', num_turns => 0, conversation_id => '', command => { data => { permissions => [{ scope => 'global', deny => $settings->{permissions}{deny} }] } } });
+  exit 0;
+}
+
+-e $project or die "failed to get the default project\n";
+-e "$home/config/agents/$after{'--agent'}.md" or die "agent not found\n";
+say_json({ event => 'init', conversation_id => 'c', init => { cwd => getcwd(), agent => $after{'--agent'}, permission_mode => 'request-review' } });
+my $message = $json->decode(scalar <STDIN>);
+say_json({ event => 'step_update', step_update => { step_index => 0, state => 'DONE', step_type => 'user_input' } });
+my @said = map { output_of($_) } @{ $json->decode($message->{message}{content}) };
+say_json({ event => 'result', result => { status => 'SUCCESS', num_turns => 1, response => $json->encode(\@said) } });

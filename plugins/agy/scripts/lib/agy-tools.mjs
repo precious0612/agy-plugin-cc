@@ -5,18 +5,6 @@
 export const ACTION_KINDS = Object.freeze(['read_file', 'write_file', 'command', 'unsandboxed', 'mcp', 'execute_url', 'read_url', 'custom']);
 
 /**
- * Classifies a permission rule without retaining its target.
- *
- * @param {string} rule - A permission list entry.
- * @returns {Readonly<{action: string, targetsAll: boolean}>} The known action or other, and whether its target is a wildcard.
- */
-export const ruleSummary = (rule) => {
-  const match = /^([a-z_]+)\((.*)\)$/s.exec(rule.trim());
-  const action = match && ACTION_KINDS.includes(match[1]) ? match[1] : 'other';
-  return Object.freeze({ action, targetsAll: match?.[2].trim() === '*' });
-};
-
-/**
  * The class of a tool: read, effect, web, fan-out or unknown.
  *
  * @typedef {'read' | 'effect' | 'web' | 'fanout' | 'unknown'} ToolClass
@@ -121,16 +109,6 @@ export const permissionAction = (name, stepError = null) => {
  * @returns {string} The canonical name of the command tool.
  */
 export const commandTool = (version) => tableFor(version).table.command;
-
-/**
- * Tells whether a step is the command tool in a sandboxed job.
- *
- * @param {{name: string | null}} step - The tool step.
- * @param {string | null | undefined} version - The agy version of the run.
- * @param {string | null | undefined} mode - The job's command mode.
- * @returns {boolean} True for a command whose job permits sandboxed commands.
- */
-export const isSandboxedCommand = (step, version, mode) => mode === 'sandboxed' && step.name === commandTool(version);
 
 /**
  * Reads the path that a tool step names, from the path parameter that the tool table of the version lists first among the parameters of the step.

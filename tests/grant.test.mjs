@@ -18,7 +18,7 @@ import { forAll, randomString } from './generators.mjs';
 import { clock, failing, formFor, stateOf, taskIn, withDisk } from './records-stage.mjs';
 
 const DIGEST = 'a'.repeat(64);
-const PROGRAM = Object.freeze({ path: '/x/agy', command: '/x/agy', prefix: [], identity: Object.freeze({ size: 1, mtimeMs: 1.5, dev: 2, ino: 3 }) });
+const PROGRAM = Object.freeze({ path: '/x/agy', identity: Object.freeze({ size: 1, mtimeMs: 1.5, dev: 2, ino: 3 }) });
 
 const stagesFor = (form) => {
   const attempt = { form: form.digest, task: form.task.key, attempt: form.task.attempt, at: NOW };
@@ -138,7 +138,7 @@ test('a grant that is cut, changed, has another form or another text is none', (
   assert.equal(readGrant(Buffer.concat([Buffer.alloc(GRANT_BYTES, ' '), bytes])), null, 'too long');
   const wrong = {
     args: [null, 'x', [1]], form: [null, {}, { ...whole.form, digest: DIGEST }, { ...whole.form, caller: 'other' }], text: [null, 1, 'Summarize this text. ', 'Summarize this text'],
-    program: [null, {}, { ...PROGRAM, path: 1 }, { ...PROGRAM, command: null }, { ...PROGRAM, prefix: 'x' }, { ...PROGRAM, identity: null }, { ...PROGRAM, identity: { ...PROGRAM.identity, ino: '3' } }, { ...PROGRAM, extra: 1 }],
+    program: [null, {}, { ...PROGRAM, path: 1 }, { ...PROGRAM, identity: null }, { ...PROGRAM, identity: { ...PROGRAM.identity, ino: '3' } }, { ...PROGRAM, extra: 1 }],
     memory: [null, {}, { count: 0, head: DIGEST }, { count: 1, head: 'x' }, { count: 1.5, head: DIGEST }],
   };
   assert.deepEqual(Object.keys(wrong).sort(), Object.keys(whole).sort());

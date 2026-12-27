@@ -70,16 +70,14 @@ test('task rule 2: run ended before the prompt without a plugin stop: conversati
   assert.equal(matchSlot('task', '2:conversation_not_found', input({ facts: { ...unknown, pluginStop: { phase: 'before_prompt', reason: 'init_check', signal: 'SIGINT', at: 't' } }, followUp })), null);
   assert.equal(matchSlot('task', '2:conversation_not_found', input({ facts: { ...unknown, promptSent: true }, followUp })), null);
   assert.equal(matchSlot('task', '2:conversation_not_found', input({ facts: { ...unknown, conversationNotFound: false }, followUp })), null);
-  for (const slot of ['2:interrupted', '2:usage_error', '2:config_error', '2:agent_error', '2:K5', '2:startup']) assert.equal(stateFor(slot, { failureClass: 'x' }, input()), 'failed');
+  for (const slot of ['2:interrupted', '2:usage_error', '2:config_error', '2:agent_error', '2:startup']) assert.equal(stateFor(slot, { failureClass: 'x' }, input()), 'failed');
 });
 
-test('task rule 3: plugin stop before the prompt: profile_unconfirmed, and the K4 and startup refinements fail too', () => {
-  // WHY: the adapter records an init_check stop only after the init event arrived, so the facts carry that init.
-  const init = { cwd: '/w', permissionMode: 'request-review', model: null, agent: 'iso-probe', toolCount: 60, schemaAccepted: false };
-  const stopped = runFacts({ exit: { code: null, signal: 'SIGINT', spawnError: null }, resultStatus: null, response: null, promptSent: false, init, pluginStop: { phase: 'before_prompt', reason: 'init_check', signal: 'SIGINT', at: 't' }, confirmation: { ok: false, problems: [{ fact: 'agent', expected: null, found: 'iso-probe' }], savedPermission: null } });
+test('task rule 3: plugin stop before the prompt: profile_unconfirmed, and the startup refinement fails too', () => {
+  const stopped = runFacts({ exit: { code: null, signal: 'SIGINT', spawnError: null }, resultStatus: null, response: null, promptSent: false, pluginStop: { phase: 'before_prompt', reason: 'rights_unconfirmed', signal: 'SIGINT', at: 't' } });
   assert.deepEqual(outcomeOf(input({ facts: stopped, profile: 'task-read-only', steps: [] })), ['failed', 'profile_unconfirmed']);
   assert.equal(matchSlot('task', '3:profile_unconfirmed', input()), null);
-  for (const slot of ['3:K4', '3:startup', '3:profile_unconfirmed']) assert.equal(stateFor(slot, { failureClass: 'x' }, input()), 'failed');
+  for (const slot of ['3:startup', '3:profile_unconfirmed']) assert.equal(stateFor(slot, { failureClass: 'x' }, input()), 'failed');
 });
 
 test('task rule 4: task-read-only effect step DONE or open: read_only_violation, failed; a missing census fails closed', () => {
@@ -136,7 +134,7 @@ test('stateFor: rule 7 and rule 8 matches end partial with output and failed oth
   const withWrite = input({ facts: runFacts({ response: '' }), steps: [step({})] });
   const withOutsideWriteOnly = input({ facts: runFacts({ response: '' }), steps: [step({ outside: true })] });
   const silent = input({ facts: runFacts({ response: '' }) });
-  for (const slot of ['7:supervision', '7:startup', '7:K6', '7:startup_timeout', '8:interrupted', '8:timeout', '8:usage_error', '8:agent_error', '8:incomplete_run', '8:billing', '8:K7']) {
+  for (const slot of ['7:supervision', '7:startup', '7:startup_timeout', '8:interrupted', '8:timeout', '8:usage_error', '8:agent_error', '8:incomplete_run', '8:billing']) {
     assert.equal(stateFor(slot, { failureClass: 'x' }, withResponse), 'partial', slot);
     assert.equal(stateFor(slot, { failureClass: 'x' }, withWrite), 'partial', slot);
     assert.equal(stateFor(slot, { failureClass: 'x' }, withOutsideWriteOnly), 'failed', slot);
@@ -195,13 +193,11 @@ test('task rule 9: approval_unavailable denial: soft_denied, partial with output
   assert.deepEqual(outcomeOf(input({ facts: runFacts({ response: '', denials: [APPROVAL] }), steps: [step({})] })), ['partial', 'soft_denied']);
   assert.deepEqual(outcomeOf(input({ facts: runFacts({ response: '', denials: [APPROVAL] }) })), ['failed', 'soft_denied']);
   assert.deepEqual(outcomeOf(input({ facts: runFacts({ denials: [APPROVAL, DENY_RULE] }) })), ['partial', 'soft_denied']);
-  assert.equal(stateFor('9:K8', { failureClass: 'inherited_config_conflict' }, input()), 'partial');
 });
 
 test('task rule 10: deny_rule denial: soft_denied, degraded with output, failed otherwise', () => {
   assert.deepEqual(outcomeOf(input({ facts: runFacts({ denials: [DENY_RULE] }) })), ['degraded', 'soft_denied']);
   assert.deepEqual(outcomeOf(input({ facts: runFacts({ response: '', denials: [DENY_RULE] }) })), ['failed', 'soft_denied']);
-  assert.equal(stateFor('10:K8', { failureClass: 'inherited_config_conflict' }, input()), 'degraded');
 });
 
 test('task rule 11: task-write outside write DONE or open: outside_write, degraded with output', () => {

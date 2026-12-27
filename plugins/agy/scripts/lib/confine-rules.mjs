@@ -26,7 +26,7 @@ import { posix } from 'node:path';
  * @property {string[]} services - The macOS system services that the program may use, besides the lookup of users.
  */
 
-// WHY: agy verifies TLS certificates, resolves names and reads its sign-in from the Keychain through these services, which no file or network rule covers.
+// WHY: agy verifies TLS certificates and resolves names through these services, which no file or network rule covers. The files of the Keychain stay closed all the same.
 const AGY_SERVICES = Object.freeze([
   'com.apple.SecurityServer',
   'com.apple.SystemConfiguration.DNSConfiguration',

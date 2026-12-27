@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Replaces the raw log of a run by a bounded, masked copy. */
 
-import { closeSync, constants, fstatSync, openSync, readSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, fstatSync, openSync, readSync, unlinkSync } from 'node:fs';
+import { READ_ONLY } from './read-whole.mjs';
 import { openKeyBlock, redact } from './redact.mjs';
 import { createExclusive } from './state.mjs';
 
-const RAW = 'agy.log';
-const MASKED = 'agy-log.txt';
 // WHY: the head holds the startup and settings lines and the tail holds the end of the run; diagnosis needs both and no more.
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = 64 * 1024;
@@ -121,20 +119,20 @@ const endingWithLineFeed = (text) => (text === '' || text.endsWith('\n') ? text 
  *
  * @param {string} path - The raw log.
  * @param {string | null} homePrefix - The home-folder prefix that the mask shows as `~`.
- * @returns {string | null} The masked text with a note on the raw bytes between head and tail, or null when no regular file exists.
+ * @returns {string | null} The masked text with a note on the raw bytes between head and tail, or null when no regular file with this one name exists.
  */
 const maskedCopyOf = (path, homePrefix) => {
   let fd;
   try {
-    // SAFETY: O_NOFOLLOW refuses a link in place of the raw log, so the copy never holds another file; Windows lacks the flag.
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    // SAFETY: agy can put anything in this place. No link is followed, so the copy never holds another file, and a pipe is not waited for.
+    fd = openSync(path, READ_ONLY);
   } catch (error) {
     if (['ENOENT', 'ELOOP', 'EMLINK'].includes(error.code)) return null;
     throw error;
   }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile()) return null;
+    if (!stat.isFile() || stat.nlink !== 1) return null;
     const size = stat.size;
     if (size <= HEAD_BYTES + TAIL_BYTES) return redact(readAt(fd, 0, size).toString('utf8'), homePrefix).text;
     const head = headOf(fd);
@@ -147,22 +145,23 @@ const maskedCopyOf = (path, homePrefix) => {
 };
 
 /**
- * Replaces the raw log in the folder of a run, `agy.log`, by its masked copy, `agy-log.txt`.
+ * Replaces the raw log of a run by its masked copy.
  *
  * The copy keeps a bounded head and tail of the log, masked with the redaction table, because a raw
  * log can hold the account address. The head and the tail hold whole lines only, and a key block that
  * is open where the tail starts stays masked, so no cut leaves part of a masked value readable. The
  * raw log leaves only once the copy exists.
  *
- * @param {string} folder - The folder of the run.
+ * @param {string} raw - The raw log, which lies where agy can write.
+ * @param {string} copy - The place of the copy, where agy cannot write.
  * @param {string | null} homePrefix - The home folder that the mask shows as `~`.
  * @returns {string | null} The text of the copy, or null without a log.
  * @throws {Error} When the log cannot be read or the copy cannot be written.
  */
-export const maskLog = (folder, homePrefix) => {
-  const text = maskedCopyOf(join(folder, RAW), homePrefix);
+export const maskLog = (raw, copy, homePrefix) => {
+  const text = maskedCopyOf(raw, homePrefix);
   if (text === null) return null;
-  createExclusive(join(folder, MASKED), text);
-  unlinkSync(join(folder, RAW));
+  createExclusive(copy, text);
+  unlinkSync(raw);
   return text;
 };

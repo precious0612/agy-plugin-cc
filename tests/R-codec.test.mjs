@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { encodeTurn, mergeDenials, noticeOf, toEvent, toFacts, toLogFacts, toProbeFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
+import { encodeTurn, mergeDenials, noticeOf, toEvent, toFacts, toLogFacts, toPermissionFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { tableFor } from '../plugins/agy/scripts/lib/agy-tools.mjs';
 import { FIXTURES } from './helpers.mjs';
 import { forAll, randomString } from './generators.mjs';
@@ -109,23 +109,22 @@ test('stderr notices carry their class, and the AGY_ERROR line becomes a fact', 
   assert.match(facts.agyError, /RESOURCE_EXHAUSTED/);
 });
 
-test('the SP-06B permissions envelope parses into readable probe facts with the global deny list', () => {
-  const envelope = JSON.parse(readFileSync(join(FIXTURES, '1.5.25', 'permissions-sp06b.json'), 'utf8')).envelope;
-  const facts = toProbeFacts(JSON.stringify(envelope));
-  assert.equal(facts.readable, true);
-  assert.equal(facts.status, 'SUCCESS');
-  assert.equal(facts.numTurns, 0);
-  assert.equal(facts.conversationId, '');
-  assert.deepEqual(facts.globalDeny, ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)']);
-  assert.ok(facts.rules.every((rule) => rule.scope === 'global' && rule.kind === 'deny'));
+test('the recorded list of rules is read with every rule of every scope', () => {
+  const { envelope } = JSON.parse(readFileSync(join(FIXTURES, '1.5.25', 'permissions-sp06b.json'), 'utf8'));
+  const denied = ['write_file(*)', 'command(*)', 'mcp(*)', 'execute_url(*)', 'read_url(*)'].map((rule) => ({ scope: 'global', kind: 'deny', rule }));
+  assert.deepEqual(toPermissionFacts(`a line of text\n${JSON.stringify(envelope)}\n`), { readable: true, rules: denied, status: 'SUCCESS', numTurns: 0, conversationId: '' });
+  const [project] = envelope.command.data.permissions;
+  Object.assign(project, { allow: ['command(git)'], ask: ['mcp(*)'] });
+  assert.deepEqual(toPermissionFacts(JSON.stringify(envelope)).rules.slice(0, 2), [{ scope: 'project', kind: 'ask', rule: 'mcp(*)' }, { scope: 'project', kind: 'allow', rule: 'command(git)' }]);
 });
 
-test('any probe output that is not the envelope shape reads as unreadable, never as a pass', () => {
-  for (const text of ['', 'not json', '{"status":"SUCCESS"}', '{"command":{"data":{"permissions":"all"}}}', '[1,2]']) {
-    assert.equal(toProbeFacts(text).readable, false, text);
+test('any answer that is no list of rules reads as unreadable, never as a list without rules', () => {
+  const listing = (permissions) => JSON.stringify({ command: { data: { permissions } } });
+  for (const text of ['', 'not json', '{"status":"SUCCESS"}', listing('all'), '[1,2]', listing([{ scope: 'global', allow: 'all' }]), listing([{ scope: 'global', deny: [1] }]), listing([{ allow: [] }]), listing([{ scope: 'global' }, { scope: 'global' }])]) {
+    assert.equal(toPermissionFacts(text).readable, false, text);
   }
   forAll(500, 13, (random) => {
-    const facts = toProbeFacts(randomString(random, '{}[]":,command data permissions scope global deny', 80));
+    const facts = toPermissionFacts(randomString(random, '{}[]":,command data permissions scope global deny', 80));
     assert.equal(typeof facts.readable, 'boolean');
   });
 });

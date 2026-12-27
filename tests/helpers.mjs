@@ -75,27 +75,27 @@ export const alive = (pid) => {
  */
 export const fakeAgyEnv = ({ fixture, version, record, extra = {} } = {}) => ({
   ...process.env,
-  AGYCC_AGY_PATH: FAKE_AGY,
   ...(fixture ? { FAKE_AGY_FIXTURE: fixture } : {}),
   ...(version ? { FAKE_AGY_VERSION: version } : {}),
   ...(record ? { FAKE_AGY_RECORD: record } : {}),
   ...extra,
 });
 
+const quoted = (text) => `'${text.replaceAll("'", String.raw`'\''`)}'`;
+
 /**
- * Writes an executable `agy` launcher for the fake into a folder, for tests that resolve agy from PATH.
+ * Writes an executable `agy` that runs a Node.js script in its place.
  *
- * @param {string} binDir - The folder that receives the launcher.
- * @returns {string} The launcher path.
+ * WHY: agy gets no variable of the surrounding shell but a few named ones, so the program itself carries what a test tells it.
+ *
+ * @param {string} binDir - The folder that receives the program.
+ * @param {{vars?: Record<string, string>, script?: string}} [options] - The variables that the script gets, and the script; the fake by default.
+ * @returns {string} The path of the program.
  */
-export const installFakeAgyOnPath = (binDir) => {
-  if (process.platform === 'win32') {
-    const path = join(binDir, 'agy.cmd');
-    writeFileSync(path, `@"${process.execPath}" "${FAKE_AGY}" %*\r\n`);
-    return path;
-  }
+export const installFakeAgy = (binDir, { vars = {}, script = FAKE_AGY } = {}) => {
   const path = join(binDir, 'agy');
-  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_AGY}" "$@"\n`);
+  const set = Object.entries(vars).map(([name, value]) => `export ${name}=${quoted(value)}\n`).join('');
+  writeFileSync(path, `#!/bin/sh\n${set}exec ${quoted(process.execPath)} ${quoted(script)} "$@"\n`);
   chmodSync(path, 0o755);
   return path;
 };

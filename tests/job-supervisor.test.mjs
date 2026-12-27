@@ -2,22 +2,19 @@
 /** @file Checks what is refused before the right to start is given, what a supervisor does with that right, what it keeps, and how it names an end. */
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { readGrant } from '../plugins/agy/scripts/lib/grant.mjs';
 import { spawnSupervisor } from '../plugins/agy/scripts/lib/job-start.mjs';
 import { boundsOf, endOf, supervise } from '../plugins/agy/scripts/lib/job-supervisor.mjs';
-import { spawnDetached } from '../plugins/agy/scripts/lib/process.mjs';
 import { refuse } from '../plugins/agy/scripts/lib/refusal.mjs';
 import { bounds } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { addObject, areaFolder } from '../plugins/agy/scripts/lib/task-objects.mjs';
 import { alive, makeTempDir, runNode, waitFor } from './helpers.mjs';
-import { FAST, seenBy } from './run-stage.mjs';
+import { FAST, OPEN, seenBy } from './run-stage.mjs';
 import { installed, situationOf } from './start-stage.mjs';
-
-const ISOLATION = Object.freeze({ check: async () => ({ ok: true }), launch: spawnDetached });
 
 // Claims a start and keeps the grant, so that a supervisor of the test can use it inside this process.
 const claimed = async (place, job = {}, port = {}) => {
@@ -27,7 +24,7 @@ const claimed = async (place, job = {}, port = {}) => {
   return readGrant(Buffer.from(held.grant));
 };
 const use = (place, grant, port = {}) => supervise(grant, {
-  situation: situationOf(place), isolation: ISOLATION, env: place.env, boundsFor: () => bounds('task', 'task-read-only', { platform: process.platform, shorter: FAST }), ...port,
+  situation: situationOf(place), isolate: async () => OPEN, env: place.env, boundsFor: () => bounds('task', 'task-read-only', { platform: process.platform, shorter: FAST }), ...port,
 });
 const objectsOf = (place) => Object.fromEntries(place.journal.look().view.objects.map(({ path, state }) => [path, state]));
 
@@ -39,29 +36,40 @@ test('what this version cannot do, and what does not fit any more, is refused be
     assert.deepEqual([ok, place.kinds()], [false, ['prepared', 'notice']], code);
     return code;
   };
-  const unfit = { effective: { ...form.effective, read: ['./'] }, resume: { job: 'j' }, options: { model: 'x' }, input: { ...form.input, context: { bytes: 1, sha256: 'x' } } };
+  const unfit = { resume: { job: 'j' }, options: { model: 'x' }, input: { ...form.input, context: { bytes: 1, sha256: 'x' } } };
   for (const [name, value] of Object.entries(unfit)) assert.equal(await without({ form: { ...form, [name]: value } }), 'capability_unavailable', name);
+  assert.equal(await without({ form: { ...form, effective: { ...form.effective, read: ['./'] } } }), 'view_unavailable', 'a task with files needs a project');
   assert.equal(await without({}, { env: { ...place.env, AGYCC_DELEGATED: '1' } }), 'right_not_granted');
+  const proxied = await place.start({}, { env: { ...place.env, HTTPS_PROXY: 'http://u:synthetic@proxy.example' } });
+  assert.deepEqual([proxied.code, proxied.reason.includes('HTTPS_PROXY'), JSON.stringify(proxied).includes('synthetic')], ['capability_unavailable', true, false]);
   assert.equal(await without({ situation: { ...place.situation, binding: refuse('instance_unbound', 'r') } }), 'instance_unbound');
   assert.equal(await without({ form: place.formOf({ text: 'Another one.' }), text: 'Another one.' }), 'request_changed');
   place.declare({ caller: 'somebody-else' });
   assert.equal(await without({ situation: situationOf(place) }), 'instance_mismatch');
+  place.declare({ agyPath: join(place.base, 'nothing', 'agy') });
+  assert.equal(await without({ situation: situationOf(place) }), 'capability_unavailable');
+  // Without a sign-in of its own, or with a link in its place, nothing starts.
+  const outside = join(place.base, 'elsewhere');
+  renameSync(place.token, outside);
+  assert.equal(await without({}), 'sign_in_needed');
+  symlinkSync(outside, place.token);
+  assert.equal(await without({}), 'sign_in_needed');
   assert.deepEqual([seenBy(place).probes, seenBy(place).runs], [0, 0]);
 });
 
 test('a completed run leaves its whole answer as a sealed object, and its folder stays open while something may still write', async (t) => {
   const place = installed(t);
   assert.deepEqual(await use(place, await claimed(place)), { isUsed: true, outcome: 'completed', code: 'ok' });
-  const { version, end, report } = JSON.parse(readFileSync(join(areaFolder(place.state, place.form.task.key, 'state'), 'answer-1.json'), 'utf8'));
-  assert.deepEqual([version, end, report.state, report.version, report.stop], [1, { outcome: 'completed', code: 'ok' }, 'ran', '1.5.25', null]);
+  const { version, end, given, report } = JSON.parse(readFileSync(join(areaFolder(place.state, place.form.task.key, 'state'), 'answer-1.json'), 'utf8'));
+  assert.deepEqual([version, end, report.state, report.version, report.stop], [1, { outcome: 'completed', code: 'ok' }, 'ran', '1.6.4', null]);
   assert.match(report.facts.response, /The loop condition/);
+  assert.deepEqual([given.text, given.tools, given.project, given.isolation], [place.form.input.text, ['read_file'], null, { provider: 'none', limits: [] }]);
   assert.deepEqual(objectsOf(place), { 'run-1': report.writers === 'stopped' ? 'sealed' : 'created', 'answer-1.json': 'sealed' });
 });
 
 test('a run that never happened leaves no answer and no open object', async (t) => {
-  const place = installed(t);
-  const env = { ...place.env, FAKE_AGY_VERSION: 'none' };
-  assert.deepEqual(await use(place, await claimed(place), { env }), { isUsed: true, outcome: 'refused', code: 'version_unknown' });
+  const place = installed(t, { extra: { FAKE_AGY_VERSION: 'none' } });
+  assert.deepEqual(await use(place, await claimed(place)), { isUsed: true, outcome: 'refused', code: 'version_unknown' });
   assert.deepEqual(objectsOf(place), { 'run-1': 'sealed' });
 });
 
@@ -104,7 +112,7 @@ test('whatever goes wrong around a run is noted as its end', async (t) => {
   }
   const place = installed(t);
   const grant = await claimed(place);
-  await assert.rejects(use(place, grant, { isolation: { ...ISOLATION, check: async () => { throw new Error('broken'); } } }), /broken/);
+  await assert.rejects(use(place, grant, { isolate: async () => { throw new Error('broken'); } }), /broken/);
   assert.deepEqual([place.endedOf().outcome, place.endedOf().code], ['failed', 'supervisor_error']);
 });
 

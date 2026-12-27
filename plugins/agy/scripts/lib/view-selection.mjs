@@ -7,7 +7,7 @@ import { askerOf, repositoryOf } from './git-classes.mjs';
 import { inAnyOrder } from './measure.mjs';
 import { changed, isChange, isDenied } from './read-whole.mjs';
 import { stop } from './refusal.mjs';
-import { barredBy, folded, foldersAbove, isCovered, isOnWayTo, isRepositoryData, leadsInto } from './view-rule.mjs';
+import { barredBy, folded, foldersAbove, isClosedBy, isCovered, isOnWayTo, isRepositoryData, leadsInto } from './view-rule.mjs';
 
 const MOST_DEPTH = 100;
 
@@ -87,12 +87,13 @@ const isSameFile = (place, { dev, ino }) => {
  * recorded them, and each speaks for its own files alone.
  *
  * @param {string} root - The real path of the project folder.
- * @param {{read: readonly string[], named: readonly string[], extensions: boolean}} approved - The rights, as `takeView` gets them.
+ * @param {{read: readonly string[], named: readonly string[], extensions: boolean, closed?: readonly string[]}} approved - The rights, as `takeView` gets them.
  * @param {{env: Record<string, string | undefined>, limits: {entries: number, repositories: number, gitMs: number}, breathe: () => Promise<void>}} circumstances - The environment for git, the limits, and what lets other work go first.
  * @returns {{usesGit: boolean, look: () => Promise<Selection | null>}} Whether the project belongs to a repository, and the look; it gives null when a part of the project changed under it, and throws a `Refused` when there can be no view.
  */
-export const observerOf = (root, { read, named, extensions }, { env, limits, breathe }) => {
+export const observerOf = (root, { read, named, extensions, closed = [] }, { env, limits, breathe }) => {
   const questions = questionsAbout(root, { env, limits });
+  const isClosed = isClosedBy(closed);
   // WHY: only the repository that git itself uses in the project folder counts. A further one above it often ignores the whole folder, for example when the project is a second worktree or lies in a home folder under git.
   const ownPlace = repositoryOf(root);
   const isNamed = new Set(named);
@@ -163,7 +164,7 @@ export const observerOf = (root, { read, named, extensions }, { env, limits, bre
     const path = `${folder.path}${child.name}${isFolder ? '/' : ''}`;
     if (type === 'link') refuseWayThrough(path);
     if (!(isFolder ? leadsInto(read, path) : isCovered(read, path))) return null;
-    const reason = reasonAgainst(child, type, folder.path === '');
+    const reason = reasonAgainst(child, type, folder.path === '') ?? (isClosed(path) ? 'closed' : null);
     if (reason !== null) return leave(path, reason);
     const standing = folder.repository === null ? { isIgnored: false, isLifted: false } : await standingOf(folder, path, isFolder);
     if (standing.isIgnored && !standing.isLifted && !(isFolder && isOnWayTo(named, path))) return leave(path, 'ignored');

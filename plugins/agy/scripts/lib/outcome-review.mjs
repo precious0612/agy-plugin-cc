@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Answers the review rule slots and the shared pre-prompt and end-signal classes, and decides review job states, without effects. */
 
-import { isSandboxedCommand } from './agy-tools.mjs';
-import { permissionNotices } from './outcome-notices.mjs';
 import { buildReviewResult } from './review-result.mjs';
 
 /** Whether the outcome dispatcher applies the slots of this module; the owning package sets it once the slots are implemented. */
@@ -104,14 +102,6 @@ const workerStoppedBeforePrompt = (supervisionFacts) => {
 export const endedOnItsOwnBeforePrompt = (facts, supervisionFacts = null) =>
   Boolean(facts) && endedBeforePrompt(facts) && !pluginStopped(facts) && !workerStoppedBeforePrompt(supervisionFacts);
 
-/**
- * Tells whether the plugin stopped a run before its prompt because its init check failed, the init cause of rule 3.
- *
- * @param {import('./agy-events.mjs').RunFacts | null} facts - The facts of the run.
- * @returns {boolean} True for a stop by the init check.
- */
-export const stoppedByInitCheck = (facts) => Boolean(facts) && endedBeforePrompt(facts) && pluginStopped(facts) && facts.pluginStop.reason === 'init_check';
-
 const textOf = (facts) => [facts.resultError, facts.agyError, facts.stderrTail].filter(Boolean).join('\n');
 
 const rule2RunClass = (facts) => {
@@ -157,8 +147,7 @@ const profileStop = (input) => {
 const stepsOf = (facts) => facts?.toolSteps ?? [];
 const reached = (step) => step.lastState === 'done' || step.open;
 
-const effectSteps = (input) => stepsOf(factsOf(input)).filter((step) =>
-  step.toolClass === 'effect' && !isSandboxedCommand(step, factsOf(input)?.agyVersion, jobOf(input).commandMode));
+const effectSteps = (input) => stepsOf(factsOf(input)).filter((step) => step.toolClass === 'effect');
 
 const effectReached = (input) => effectSteps(input).some(reached);
 
@@ -279,11 +268,9 @@ const driftNotices = (job) => {
   ];
 };
 
-const runNotices = (facts, effectErrorSteps, commandMode) => {
+const runNotices = (facts, effectErrorSteps) => {
   if (!facts) return [];
-  // WHY: separate unindexed steps can share a null index, so a forbidden effect error cannot hide a sandboxed command error.
-  const otherErrors = (facts.otherToolErrors ?? []).filter(({ stepIndex, tool }) =>
-    !effectErrorSteps.has(stepIndex) || isSandboxedCommand({ name: tool }, facts.agyVersion, commandMode));
+  const otherErrors = (facts.otherToolErrors ?? []).filter(({ stepIndex }) => !effectErrorSteps.has(stepIndex));
   const unknownTools = stepsOf(facts).filter((step) => step.toolClass === 'unknown' && reached(step));
   return [
     ...(facts.decodeFailures > 0 ? [notice('decode_failures', { count: facts.decodeFailures })] : []),
@@ -318,7 +305,7 @@ const inputNotices = (job) => [
  * The notices quote counts, checked tool names and fixed labels only: drift, a partial drift check,
  * a dirty branch review, decode failures, unknown events and stderr lines, other tool errors,
  * unknown tools, a differing schema echo, a review from the response, location problems, input
- * stubs and skipped files, missing git protections and the permission decision.
+ * stubs and skipped files, and missing git protections.
  *
  * @param {string} kind - The job kind of the table.
  * @param {import('./outcome.mjs').ClassifyInput} input - The facts of the job.
@@ -330,7 +317,7 @@ export const notices = (kind, input, outcome) => {
   const facts = factsOf(input);
   const job = jobOf(input);
   const effectErrorSteps = new Set(unknownEffectErrors(input).map((step) => step.stepIndex));
-  return [...driftNotices(job), ...runNotices(facts, effectErrorSteps, job.commandMode), ...resultNotices(input), ...inputNotices(job), ...permissionNotices(input, true)];
+  return [...driftNotices(job), ...runNotices(facts, effectErrorSteps), ...resultNotices(input), ...inputNotices(job)];
 };
 
 const responseTextOf = (facts) => {

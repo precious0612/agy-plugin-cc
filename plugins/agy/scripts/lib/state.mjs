@@ -7,9 +7,6 @@ import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstat
 import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
 
-/** The schema version of the lists that are read from the settings of the user. */
-export const SCHEMA_VERSION = 1;
-
 const POSIX = process.platform !== 'win32';
 const RETRY_DELAY_MS = 50;
 const TRANSIENT_OPEN_ERRORS = new Set(['EACCES', 'EPERM', 'EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE']);

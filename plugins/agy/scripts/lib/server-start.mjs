@@ -12,7 +12,7 @@ import { VIEW_LIMITS } from './project-view.mjs';
 import { refuse } from './refusal.mjs';
 import { LIMITS } from './space-rule.mjs';
 
-// WHY: what needs an approval is allowed here, because the user of the host gives it there. The web addresses come from the user's own list, which this version does not read.
+// WHY: what needs an approval is allowed here, because the user of the host gives it there. There is no web address, because agy gives the model no tool for pages in a run without a terminal.
 const HOST_LIMITS = Object.freeze({ read: Object.freeze(['./']), write: Object.freeze(['./']), domains: Object.freeze([]), commands: true, webSearch: true, connectors: true, subagents: true, extensions: true });
 
 const NO_HOST = Object.freeze({ client: null, surface: 'unknown' });

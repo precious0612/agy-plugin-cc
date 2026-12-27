@@ -34,9 +34,7 @@ import { redact } from './redact.mjs';
  * @property {object | null} usage - The token usage of the result.
  * @property {boolean} [promptSent] - Whether the whole text was written to agy.
  * @property {{phase: string, reason: string, signal: string, at: string} | null} [pluginStop] - The stop that the plugin sent because something held the text back, such as a cancel or an exchanged program.
- * @property {import('./agy-profiles-confirm.mjs').Confirmation | null} [confirmation] - The verdict of the profile confirmation at init.
- * @property {{cwd: string | null, permissionMode: string | null, model: string | null, agent: string | null, toolCount: number | null, schemaAccepted: boolean} | null} [init] - The facts of the first init event, which the confirmation and the conflict rules read.
- * @property {import('./agy-install.mjs').BinaryIdentity | null} [identity] - The binary identity after the spawn event, which a review compares with the identity of its probe spawn.
+ * @property {{cwd: string | null, permissionMode: string | null, model: string | null, agent: string | null, toolCount: number | null, schemaAccepted: boolean} | null} [init] - The facts of the first init event.
  * @property {number | null} [numTurns] - The `num_turns` of the result.
  * @property {string | null} [responseText] - The result response, or the streamed agent_response text when no result line arrives.
  * @property {unknown} [schemaEcho] - The `json_schema` that the result echoed, for the notice when it differs from the sent schema.
@@ -275,16 +273,15 @@ const rulesOf = (entries) =>
   );
 
 /**
- * Parses the JSON envelope of the prompt-free `/permissions` probe into probe facts.
+ * Reads the list of rules that agy prints for its `/permissions` command.
  *
- * The reader takes the last stdout line that parses as an object with a `command` entry. An
- * envelope that does not parse, or that lacks the permissions list, yields facts with `readable`
- * false, so the profile confirmation fails closed on a new output shape.
+ * The reader takes the last stdout line that parses as an object with a `command` entry. A list that
+ * does not parse or has another shape is not readable, so nobody takes it for a list without rules.
  *
- * @param {string} envelopeText - The stdout text of the probe.
- * @returns {{readable: boolean, rules: {scope: string, kind: string, rule: string}[]}} The parsed facts, with the lists of the global scope and the marks of the envelope when it could be read.
+ * @param {string} envelopeText - What agy printed.
+ * @returns {{readable: boolean, rules: {scope: string, kind: 'deny' | 'ask' | 'allow', rule: string}[], status: string | null, numTurns: number | null, conversationId: string | null}} The rules of every scope, and what agy says about the call: its status, its number of model turns and its conversation.
  */
-export const toProbeFacts = (envelopeText) => {
+export const toPermissionFacts = (envelopeText) => {
   const envelope = envelopeOf(envelopeText);
   const permissions = envelope?.command?.data?.permissions;
   const validList = (list) => Array.isArray(list) && list.every((rule) => typeof rule === 'string');
@@ -296,20 +293,9 @@ export const toProbeFacts = (envelopeText) => {
     permissions.filter((entry) => entry.scope === 'global').length > 1 ||
     (Object.hasOwn(envelope, 'conversation_id') && typeof envelope.conversation_id !== 'string')
   ) {
-    return { readable: false, rules: [], status: null, numTurns: null, conversationId: null, globalDeny: [], globalAllow: [], globalAsk: [] };
+    return { readable: false, rules: [], status: null, numTurns: null, conversationId: null };
   }
-  const global = permissions.find((entry) => entry.scope === 'global');
-  const rules = rulesOf(permissions);
-  return {
-    readable: true,
-    rules,
-    status: text(envelope.status),
-    numTurns: number(envelope.num_turns),
-    conversationId: typeof envelope.conversation_id === 'string' ? envelope.conversation_id : null,
-    globalDeny: global?.deny ?? [],
-    globalAllow: global?.allow ?? [],
-    globalAsk: global?.ask ?? [],
-  };
+  return { readable: true, rules: rulesOf(permissions), status: text(envelope.status), numTurns: number(envelope.num_turns), conversationId: text(envelope.conversation_id) };
 };
 
 // WHY: the agy log format is undocumented, so these forms only feed diagnostics and never a job state.

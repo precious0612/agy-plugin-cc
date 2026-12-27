@@ -15,7 +15,7 @@ import { parseRequest } from '../../plugins/agy/scripts/lib/request.mjs';
 import { rawRequest } from '../authorization-stage.mjs';
 import { PLUGIN_ROOT, waitFor } from '../helpers.mjs';
 import { failing, withDisk } from '../records-stage.mjs';
-import { seenBy } from '../run-stage.mjs';
+import { answering, seenBy } from '../run-stage.mjs';
 import { installed } from '../start-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
@@ -49,12 +49,12 @@ test(nameOf('S4-02'), async (t) => {
 test(nameOf('S4-07'), async (t) => {
   // Whatever ends an attempt, it is over: one supervisor, no second try, and a further call finds it used.
   const ends = {
-    confinement_unavailable: { STAND_IN_REFUSAL: 'confinement_unavailable' },
-    version_unknown: { FAKE_AGY_VERSION: 'none' },
+    confinement_unavailable: { env: { STAND_IN_REFUSAL: 'confinement_unavailable' } },
+    version_unknown: { extra: { FAKE_AGY_VERSION: 'none' } },
   };
-  for (const [code, extra] of Object.entries(ends)) {
-    const place = installed(t);
-    assert.equal((await place.start({}, { env: { ...place.env, ...extra } })).ok, true);
+  for (const [code, { env = {}, extra = {} }] of Object.entries(ends)) {
+    const place = installed(t, { extra });
+    assert.equal((await place.start({}, { env: { ...place.env, ...env } })).ok, true);
     const ended = await waitFor(place.endedOf);
     assert.deepEqual([ended.outcome, ended.code, countsOf(place).runs], ['refused', code, 0]);
     assert.equal((await place.start()).code, 'already_released');
@@ -69,17 +69,14 @@ test(nameOf('S4-07'), async (t) => {
 });
 
 test(nameOf('S4-09'), async (t) => {
-  // Another text than the prepared one, or a program that cannot be named, stops before the claim.
+  // Another text than the prepared one stops before the claim.
   const place = installed(t);
   for (const text of ['Say hello. ', 'say hello.', '']) assert.equal((await place.start({ text })).code, 'request_changed');
-  assert.equal((await place.start({}, { env: { ...place.env, AGYCC_AGY_PATH: join(place.base, 'nothing') } })).code, 'capability_unavailable');
   assert.deepEqual([countsOf(place), place.kinds()], [nothing, ['prepared', 'notice']]);
   // agy ends without reading, at once or a moment later: the records do not claim that it got the text.
-  for (const [text, end] of [['Say hello.', 'process.exit(3)'], ['x'.repeat(64 * 1024), 'setTimeout(() => process.exit(3), 100)']]) {
-    const deaf = installed(t, { text });
-    const path = join(deaf.base, 'agy.mjs');
-    writeFileSync(path, `if (process.argv.includes('--version')) console.log('1.6.4'); else ${end};\n`);
-    assert.equal((await deaf.start({}, { env: { ...deaf.env, AGYCC_AGY_PATH: path } })).ok, true);
+  for (const [text, end] of [['Say hello.', 'process.exit(3);'], ['x'.repeat(64 * 1024), 'first(); setTimeout(() => process.exit(3), 100);']]) {
+    const deaf = installed(t, { text, script: answering(end) });
+    assert.equal((await deaf.start()).ok, true);
     assert.equal((await waitFor(deaf.endedOf)).outcome, 'failed');
     assert.deepEqual(deaf.kinds(), ['prepared', 'notice', 'release', 'begun', 'spawned', 'ended']);
   }
@@ -141,7 +138,7 @@ test(nameOf('A10-02'), async (t) => {
   const head = forge({ kind: 'release', form: form.digest, task: form.task.key, attempt: 1, action: 'run', at: Date.now() });
   assert.equal((await place.start()).code, 'already_released');
   // Nor does the supervisor start anything without a grant from the pipe.
-  const grant = writeGrant({ args: ['--instance', place.file], form, text: place.text, program: { path: 'p', command: 'c', prefix: [], identity: { size: 1, mtimeMs: 1, dev: 1, ino: 1 } }, memory: { count: 3, head } });
+  const grant = writeGrant({ args: ['--instance', place.file], form, text: place.text, program: { path: 'p', identity: { size: 1, mtimeMs: 1, dev: 1, ino: 1 } }, memory: { count: 3, head } });
   for (const [input, args] of [[null, []], ['', []], [grant.slice(0, -1), []], [`${grant}x`, []], ['{}\n', [grant]]]) assert.equal(await supervisorWith(input, place.env, args), 2);
   assert.deepEqual([countsOf(place), place.kinds()], [nothing, ['prepared', 'notice', 'release']]);
 });

@@ -49,7 +49,7 @@ export const ABILITIES = Object.freeze([
   }),
   ability('read', {
     tools: ['read_file'],
-    limits: [everywhere('A task sees a copy of the approved files. Secrets, links and what git ignores stay out; an ignored file comes in when the request names it.')],
+    limits: [everywhere('A task sees a copy of the approved files. Secrets, links, what git ignores and what your own rules of agy deny or ask about stay out; an ignored file comes in when the request names it.')],
     proof: [shown('agy read a file that it was given, and the folders of the user stayed out of reach.')],
   }),
   ability('write', {
@@ -60,8 +60,9 @@ export const ABILITIES = Object.freeze([
   }),
   ability('domains', {
     tools: ['read_url_content'],
-    limits: [everywhere('agy keeps to the list of web addresses, but nothing in the system forces it to.')],
-    untested: ['The list with a real agy.'],
+    conditions: ['agy gives the model its page reader in a run without a terminal.'],
+    limits: [everywhere('No version of agy up to 1.6.4 meets that condition (issue 1353 of its repository), so no task can open a web page yet.')],
+    untested: ['A page with a real agy.'],
   }),
   ability('commands', {
     tools: ['run_command'],
@@ -109,7 +110,7 @@ const authorized = (name, instance) => {
  * Describes every ability for one installation on one system.
  *
  * @param {{instance: import('./instance.mjs').Instance | null, system: {platform: string, arch: string}, isConfinable: boolean, abilities?: readonly Ability[]}} here - The installation, or null without one; the system, and whether it has the tool that confines a program.
- * @returns {object[]} For each ability four separate facts: `declared` by the backend, `available` through the plugin on this system, `authorized` by the installation, and `verified` on this kind of system. Limits of other systems are left out; a proof from another one is marked.
+ * @returns {object[]} For each ability four separate facts: `declared` by the backend, `available` through the plugin on this system, `authorized` by the installation, and `verified` on this kind of system, which needs a confinement here. Limits of other systems are left out; a proof from another one is marked.
  */
 export const abilitiesFor = ({ instance, system, isConfinable, abilities = ABILITIES }) => {
   const isHere = ({ platform, arch = system.arch }) => platform === system.platform && arch === system.arch;
@@ -118,7 +119,7 @@ export const abilitiesFor = ({ instance, system, isConfinable, abilities = ABILI
     declared: true,
     available: built && isConfinable,
     authorized: authorized(name, instance),
-    verified: proof.some(isHere),
+    verified: isConfinable && proof.some(isHere),
     conditions,
     limits: limits.filter((finding) => finding.platform === null || isHere(finding)).map(({ text }) => text),
     proof: proof.map((finding) => ({ on: finding.on, shown: finding.text, countsHere: isHere(finding) })),

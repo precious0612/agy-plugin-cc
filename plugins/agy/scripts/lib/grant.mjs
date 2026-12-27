@@ -18,9 +18,7 @@ export const CLAIM_MS = 60_000;
  * The program of the agent, as it was found without starting it.
  *
  * @typedef {object} AgentProgram
- * @property {string} path - The file that decides about its identity.
- * @property {string} command - The file that is started.
- * @property {string[]} prefix - The arguments that come first.
+ * @property {string} path - The file, with every link followed.
  * @property {{size: number, mtimeMs: number, dev: number, ino: number}} identity - What tells this file from a replaced one.
  */
 
@@ -42,7 +40,7 @@ const hasFields = (value, fields) => value !== null && typeof value === 'object'
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 
 const IDENTITY = Object.freeze({ size: isNumber, mtimeMs: isNumber, dev: isNumber, ino: isNumber });
-const PROGRAM = Object.freeze({ path: (value) => typeof value === 'string', command: (value) => typeof value === 'string', prefix: isTexts, identity: (value) => hasFields(value, IDENTITY) });
+const PROGRAM = Object.freeze({ path: (value) => typeof value === 'string', identity: (value) => hasFields(value, IDENTITY) });
 const MEMORY = Object.freeze({ count: (value) => isWhole(value) && value > 0, head: (value) => /^[0-9a-f]{64}$/.test(value) });
 const FIELDS = Object.freeze({
   version: (value) => value === VERSION,
