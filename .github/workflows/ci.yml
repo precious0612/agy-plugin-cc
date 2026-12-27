@@ -48,6 +48,35 @@ jobs:
           node:22-alpine
           sh -euc "apk add --no-cache git procps su-exec && exec su-exec $(id -u):$(id -g) npm test"
 
+  confine:
+    name: Confinement (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 22
+
+      # Ubuntu refuses user namespaces to programs without an AppArmor profile, and bubblewrap needs one. The change lasts as long as this runner.
+      - name: Prepare bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Run confinement tests
+        run: npm run test:confine
+
   validate:
     name: Validate plugin manifests
     runs-on: ubuntu-latest
