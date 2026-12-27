@@ -27,7 +27,12 @@ const randomWork = (random) => (copy) => {
     mark: () => chmodSync(join(copy, pick(random, files())), pick(random, [0o600, 0o700])),
     rename: () => renameSync(join(copy, pick(random, files())), join(copy, `r${Math.floor(random() * 1e6)}`)),
     unfold: () => { const path = pick(random, files()); unlinkSync(join(copy, path)); fill(copy, { [`${path}/inside`]: 'i', [`${path}/deep/inside`]: 'd' }); },
-    fold: () => { const path = pick(random, ['a', 'a/b', 'd', 'd/e']); rmSync(join(copy, path), { recursive: true, force: true }); if (statSync(dirname(join(copy, path)), { throwIfNoEntry: false })?.isDirectory()) writeFileSync(join(copy, path), 'folded'); },
+    fold: () => {
+      const place = join(copy, pick(random, ['a', 'a/b', 'd', 'd/e']));
+      if (!statSync(dirname(place), { throwIfNoEntry: false })?.isDirectory()) return;
+      rmSync(place, { recursive: true, force: true });
+      writeFileSync(place, 'folded');
+    },
   };
   for (let count = 0; count < 6; count += 1) if (files().length > 0) steps[pick(random, ['add', 'add', 'change', 'change', 'grow', 'remove', 'mark', 'rename', 'unfold', 'fold'])]();
 };

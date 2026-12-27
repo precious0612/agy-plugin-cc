@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Decides what a checked request may do: never more than any single limit allows, and never by what its text says. */
 
+import { inOrder } from './canonical.mjs';
 import { refuse } from './refusal.mjs';
 import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, pathCovers, rightsProblem } from './rights.mjs';
 
@@ -72,7 +73,7 @@ const unusable = (request, { limits, backend, predecessor }) => {
 // WHY: the effective rights are kept in their shortest form, in which `./` swallows every other entry. What the caller named beside it would be lost there.
 const namedIn = ({ read = [] }, effective) => {
   const wanted = read.filter((entry) => entry !== './' && effective.read.some((outer) => pathCovers(outer, entry)));
-  return Array.from(new Set(wanted)).sort((one, two) => (one < two ? -1 : 1));
+  return inOrder(wanted);
 };
 
 const standingRights = (policy) => (policy?.trusted === true && rightsProblem(policy.standing) === null ? policy.standing : NO_RIGHTS);

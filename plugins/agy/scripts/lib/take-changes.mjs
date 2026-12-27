@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { inOrder } from './canonical.mjs';
 import { changesBetween, problemsWith } from './changeset.mjs';
 import { writeChangeset } from './changeset-file.mjs';
 import { inAnyOrder } from './measure.mjs';
@@ -85,7 +86,7 @@ const statesIn = async (root, limits, breathe) => {
     });
   }
   // In order, because the disk lists a folder in any order and the digest of the set also names the problems.
-  return { files, strange: strange.sort() };
+  return { files, strange: inOrder(strange) };
 };
 
 // Nobody can tell what became of a file in a place that cannot be read, so it is not called deleted.

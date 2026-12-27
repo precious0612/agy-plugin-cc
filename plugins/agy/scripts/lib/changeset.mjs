@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Compares a copy before and after a run, and tells which files were added, changed or deleted and what keeps them out of the project. */
 
+import { inOrder } from './canonical.mjs';
 import { pathCovers } from './rights.mjs';
 import { barredBy, folded } from './view-rule.mjs';
 
@@ -48,8 +49,6 @@ const stateOf = ({ bytes, sha256, executable }) => ({ bytes, sha256, executable 
  * @returns {boolean} True when size, content and executable bit are equal, or when both stand for no file.
  */
 export const isSameState = (one, two) => (one === null || two === null ? one === two : one.bytes === two.bytes && one.sha256 === two.sha256 && one.executable === two.executable);
-
-const inOrder = (paths) => Array.from(new Set(paths)).sort((one, two) => (one < two ? -1 : 1));
 
 /**
  * Lists the changes between two states of a copy.

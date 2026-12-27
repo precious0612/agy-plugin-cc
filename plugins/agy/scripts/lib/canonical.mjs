@@ -6,6 +6,14 @@ import { createHash } from 'node:crypto';
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
+ * Puts texts into the one order that digests rely on, each text once. It is the same on every machine and in every language.
+ *
+ * @param {Iterable<string>} texts - The texts.
+ * @returns {string[]} The texts in order.
+ */
+export const inOrder = (texts) => Array.from(new Set(texts)).sort((one, two) => (one < two ? -1 : 1));
+
+/**
  * Serializes a value with sorted object keys, so equal content always yields equal text.
  *
  * @param {unknown} value - A JSON value.
@@ -16,8 +24,7 @@ export const canonicalJson = (value) => {
   if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError('A number that is not finite has no JSON text.');
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (isObject(value)) {
-    return `{${Object.keys(value)
-      .sort((one, two) => (one < two ? -1 : 1))
+    return `{${inOrder(Object.keys(value))
       .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
       .join(',')}}`;
   }
