@@ -35,9 +35,9 @@ export const isChange = ({ code }) => ['ECHANGED', 'ENOENT', 'ENOTDIR', 'ELOOP']
  * Tells whether an error means that the system does not let the component read a place.
  *
  * @param {{code?: string}} error - The error.
- * @returns {boolean} True for a missing permission.
+ * @returns {boolean} True for a missing permission and for a path that is longer than the system takes.
  */
-export const isDenied = ({ code }) => code === 'EACCES' || code === 'EPERM';
+export const isDenied = ({ code }) => ['EACCES', 'EPERM', 'ENAMETOOLONG'].includes(code);
 
 /**
  * Hands out every byte of a file, in order. The file is closed when the last part was taken or the reader stops.

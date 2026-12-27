@@ -102,14 +102,15 @@ test('a set with very many changes can be opened again', async (t) => {
 
 test('what nobody can read is named, and never called deleted', { skip: process.getuid() === 0 }, async (t) => {
   let shut;
-  const { sealed } = await runIn(t, { ...TREE, 'shut/x': 'x' }, (place) => {
-    shut = [join(place, 'src/three'), join(place, 'shut')];
-    for (const one of shut) chmodSync(one, 0o000);
+  const { sealed } = await runIn(t, { ...TREE, 'shut/x': 'x', 'names/inner/x': 'x' }, (place) => {
+    shut = [join(place, 'src/three'), join(place, 'shut'), join(place, 'names')];
+    // The last folder still tells its names, but not what lies under them.
+    for (const [index, one] of shut.entries()) chmodSync(one, [0o000, 0o000, 0o400][index]);
     writeFileSync(join(place, 'src/deep/four'), 'vier');
     unlinkSync(join(place, 'two'));
   });
   for (const one of shut) chmodSync(one, 0o700);
-  assert.deepEqual(sealed.problems, ['shut/', 'src/three'].map((path) => ({ path, problem: 'kind' })));
+  assert.deepEqual(sealed.problems, ['names/inner', 'shut/', 'src/three'].map((path) => ({ path, problem: 'kind' })));
   assert.deepEqual(sealed.changes.map(({ path, after }) => [path, after === null]), [['src/deep/four', false], ['two', true]]);
 });
 

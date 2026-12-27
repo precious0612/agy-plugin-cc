@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Defines what a run may do as a value, and compares and combines such values. */
 
+import { inOrder } from './canonical.mjs';
+
 /**
  * What a run may do. Everything that no field grants is out of reach.
  *
@@ -92,7 +94,7 @@ export const rightsProblem = (value, { asked = false } = {}) => {
 // The shortest list with the same meaning: no entry lies inside another one, in a fixed order.
 const reduced = (entries, covers) => {
   const unique = [...new Set(entries)];
-  return unique.filter((entry) => !unique.some((other) => other !== entry && covers(other, entry))).sort((one, two) => (one < two ? -1 : 1));
+  return inOrder(unique.filter((entry) => !unique.some((other) => other !== entry && covers(other, entry))));
 };
 
 const narrower = (left, right, covers) => {

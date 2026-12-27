@@ -105,6 +105,17 @@ export const foldersAbove = (entry) => {
 };
 
 /**
+ * Prepares the question whether a path lies in a place that nobody could read, so that nothing is known about it.
+ *
+ * @param {readonly string[]} places - The places. A folder ends with a slash. One without a slash can be a folder too, when not even its kind could be found out.
+ * @returns {(path: string) => boolean} Tells it for one path.
+ */
+export const isHiddenBy = (places) => {
+  const hidden = new Set(places);
+  return (path) => hidden.has('./') || hidden.has(path) || foldersAbove(path).some((folder) => hidden.has(folder) || hidden.has(folder.slice(0, -1)));
+};
+
+/**
  * Tells whether a request named an entry itself or something inside it.
  *
  * WHY: a folder that is named opens what git ignores only when git ignores the folder itself. Who

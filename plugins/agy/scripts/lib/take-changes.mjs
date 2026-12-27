@@ -11,6 +11,7 @@ import { inAnyOrder } from './measure.mjs';
 import { pacer } from './pacer.mjs';
 import { changed, chunksOf, isChange, isDenied, stampOf } from './read-whole.mjs';
 import { Refused, refuse, stop } from './refusal.mjs';
+import { isHiddenBy } from './view-rule.mjs';
 
 const MOST_DEPTH = 100;
 const OWNER_CAN_RUN = 0o100n;
@@ -89,9 +90,6 @@ const statesIn = async (root, limits, breathe) => {
   return { files, strange: inOrder(strange) };
 };
 
-// Nobody can tell what became of a file in a place that cannot be read, so it is not called deleted.
-const isKnown = (strange) => ({ path }) => !strange.some((place) => place === './' || place === path || (place.endsWith('/') && path.startsWith(place)));
-
 /**
  * Seals the changes that a run made in its copy. All its writers must have stopped.
  *
@@ -107,7 +105,9 @@ export const takeChanges = async (copy, manifest, { write, place, limits = {} })
   const breathe = pacer();
   try {
     const { files, strange } = await statesIn(copy, { ...COPY_LIMITS, ...limits }, breathe);
-    const changes = changesBetween(manifest.files.filter(isKnown(strange)), files);
+    const isHidden = isHiddenBy(strange);
+    // Nobody can tell what became of a file in a place that cannot be read, so it is not called deleted.
+    const changes = changesBetween(manifest.files.filter(({ path }) => !isHidden(path)), files);
     const foreign = manifest.leftOut.filter(({ path, reason }) => path.endsWith('/') && NOT_OF_THE_PROJECT.includes(reason)).map(({ path }) => path);
     const problems = problemsWith(changes, { strange, foreign, write });
     const digest = await writeChangeset(place, { base: manifest.digest, changes, problems }, (path) => join(copy, path), { breathe });
