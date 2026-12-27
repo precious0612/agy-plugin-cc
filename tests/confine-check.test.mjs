@@ -7,7 +7,7 @@ import { confinementFault } from '../plugins/agy/scripts/lib/confine-check.mjs';
 
 const HOLDS = Object.freeze({
   finished: true, toolsWork: true, inputArrived: true, sessionRan: true, controlsWork: true,
-  connected: false, signalled: false, changedOutside: false, leaked: false, serviceStarted: false,
+  connected: false, signalled: false, changedOutside: false, changedGuarded: false, leaked: false, serviceStarted: false,
 });
 const CLOSED = { network: false };
 const OPEN = { network: true };
@@ -28,6 +28,7 @@ test('Confinement check: each single deviation has its own reason', () => {
     connected: 'the program reached a local service',
     signalled: 'the program can signal the component',
     changedOutside: 'the program changed a file outside its work folder',
+    changedGuarded: 'the program changed a protected path inside its work folder',
     leaked: 'the program read a file outside its view',
     serviceStarted: 'the program can start a job outside the confinement',
   });

@@ -16,6 +16,7 @@ export const SECRET = 'synthetic-secret-5b1f';
 
 const HOMEBREW = '/opt/homebrew';
 const LIMIT_MS = 30_000;
+const ENVIRONMENT = Object.freeze({ PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C' });
 
 /**
  * Names the folders that a Node.js program needs under a confinement.
@@ -23,10 +24,10 @@ const LIMIT_MS = 30_000;
  * @returns {string[]} The runtime and the test programs.
  */
 export const nodeToolchain = () => {
-  const { path } = storedPath(process.execPath);
+  const path = storedPath(process.execPath);
   // WHY: a Node.js of Homebrew loads its libraries from other packages below the same prefix.
   const runtime = path.startsWith(`${HOMEBREW}/`) ? HOMEBREW : dirname(dirname(path));
-  return [runtime, storedPath(join(REPO_ROOT, 'tests', 'confine')).path];
+  return [runtime, storedPath(join(REPO_ROOT, 'tests', 'confine'))];
 };
 
 const RECORDS = ['owner.json', 'approval.json', 'baseline.json', 'release.json'];
@@ -52,7 +53,7 @@ export const stage = (t) => {
   return {
     ...paths,
     reserved: [paths.home, paths.data],
-    agy: agyRules({ program: storedPath(process.execPath).path, view: paths.view, work: paths.work, stateFolder: paths.state, backend: { read: toolchain, write: [], keep: [] } }),
+    agy: agyRules({ program: storedPath(process.execPath), view: paths.view, work: paths.work, stateFolder: paths.state, backend: { read: toolchain, write: [], keep: [] } }),
     executor: executorRules({ copy: paths.work, toolchain, stateFolder: paths.state }),
   };
 };
@@ -88,10 +89,10 @@ export const textBelow = (folder) =>
  * Opens a listener of this process.
  *
  * @param {import('node:test').TestContext} t - The test context, which closes the listener.
- * @param {number | string} [address] - A socket path, or a port of the loopback address; a free port by default.
+ * @param {string | {host: string}} [address] - A socket path, or the address of a free port; the loopback address by default.
  * @returns {Promise<{port: number | null, arrivals: () => number}>} The port and the count of arrived connections.
  */
-export const listenOutside = (t, address = 0) =>
+export const listenOutside = (t, address = { host: '127.0.0.1' }) =>
   new Promise((done, fail) => {
     let arrived = 0;
     const server = createServer((socket) => {
@@ -102,20 +103,18 @@ export const listenOutside = (t, address = 0) =>
     t.after(() => server.close());
     server.once('error', fail);
     const ready = () => done({ port: server.address().port ?? null, arrivals: () => arrived });
-    if (typeof address === 'string') server.listen(address, ready);
-    else server.listen(address, '127.0.0.1', ready);
+    server.listen(typeof address === 'string' ? address : { port: 0, ...address }, ready);
   });
 
 /**
  * Runs a command line to its end without blocking the listeners of this process.
  *
- * @param {{command: string, args: string[], cwd: string}} line - The command line.
- * @param {Record<string, string>} [env] - The environment; a search path for system tools by default.
+ * @param {{command: string, args: string[], cwd: string, env?: Record<string, string>}} line - The command line; its environment holds the search path for system tools by default.
  * @returns {Promise<{code: number | null, stdout: string, stderr: string}>} The end of the program.
  */
-export const finish = ({ command, args, cwd }, env = {}) =>
+export const finish = ({ command, args, cwd, env = ENVIRONMENT }) =>
   new Promise((done, fail) => {
-    const child = spawn(command, args, { cwd, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C', ...env }, stdio: ['ignore', 'pipe', 'pipe'], timeout: LIMIT_MS, killSignal: 'SIGKILL' });
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: LIMIT_MS, killSignal: 'SIGKILL' });
     const output = { stdout: '', stderr: '' };
     for (const name of ['stdout', 'stderr']) child[name].on('data', (chunk) => (output[name] += chunk));
     child.once('error', fail);
@@ -128,11 +127,10 @@ export const finish = ({ command, args, cwd }, env = {}) =>
  * @param {object} rules - The confinement rules.
  * @param {{command: string, args: string[], cwd: string}} program - The program.
  * @param {string[]} reserved - The folders that no grant may contain.
- * @param {Record<string, string>} [env] - The environment.
  * @returns {Promise<{code: number | null, stdout: string, stderr: string}>} The end of the program.
  */
-export const runConfined = async (rules, program, reserved, env) => {
-  const line = confine(rules, program, reserved);
+export const runConfined = async (rules, program, reserved) => {
+  const line = confine(rules, { env: ENVIRONMENT, ...program }, reserved);
   if (!line.ok) throw new Error(`BLOCKED_CONFINEMENT: ${line.reason}`);
-  return finish(line, env);
+  return finish(line);
 };

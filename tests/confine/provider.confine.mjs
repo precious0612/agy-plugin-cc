@@ -2,11 +2,13 @@
 /** @file Checks the plugin's own confinement and its self-check on a host that enforces them. */
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { confine, storedPath } from '../../plugins/agy/scripts/lib/confine.mjs';
+import { confine, guardedPath, storedPath } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { forAll, randomString } from '../generators.mjs';
 import { makeTempDir } from '../helpers.mjs';
@@ -28,6 +30,9 @@ test('Confinement check: the check fails as soon as one deny rule is missing', a
     const folder = makeTempDir(t);
     return checkConfinement(nativeWith([]), { ...NONE, read: [folder], deny: deny ? [{ path: join(folder, 'outside'), kind: 'folder' }] : [] }, folder);
   };
+  const blind = (lost) => (rules, program) => confine({ ...rules, [lost]: [] }, program, []);
+  const guardedFault = { ok: false, code: 'confinement_unavailable', reason: 'the program changed a protected path inside its work folder' };
+  for (const lost of ['keep', 'deny']) assert.deepEqual(await checkConfinement(blind(lost), NONE, makeTempDir(t)), guardedFault, lost);
   assert.deepEqual(await answerFor(true), { ok: true, provider: PROVIDER, localServices: false });
   assert.deepEqual(await answerFor(false), { ok: false, code: 'confinement_unavailable', reason: 'the program read a file outside its view' });
 });
@@ -71,6 +76,20 @@ test('Confinement check: a confinement inside a confinement is refused or holds 
   if (!answer.ok) assert.match(answer.reason, /^the check did not run to its end/);
 });
 
+// WHY: exchanging two folders in one step is a call of its own in both kernels, and no usual tool offers it.
+const SWAP_CALL = { 'darwin-arm64': [488, -2], 'darwin-x64': [488, -2], 'linux-x64': [316, -100], 'linux-arm64': [276, -100] }[`${process.platform}-${process.arch}`];
+const SWAP = `perl -e '($call, $here, $one, $two) = @ARGV; syscall($call + 0, $here + 0, $one, $here + 0, $two, 2)' -- ${SWAP_CALL.join(' ')} deep fresh`;
+
+test('Confinement: the exchange of two folders works without a confinement, so its refusal means something', async (t) => {
+  const root = makeTempDir(t);
+  for (const name of ['deep', 'fresh']) {
+    mkdirSync(join(root, name));
+    writeFileSync(join(root, name, 'name'), name);
+  }
+  await finish(shell(SWAP, root));
+  assert.equal(readFileSync(join(root, 'deep', 'name'), 'utf8'), 'fresh');
+});
+
 test('Confinement: a guarded path keeps its protection when the program moves its parents, uses links or another letter case', async (t) => {
   const place = stage(t);
   for (const name of ['deep/kept', 'deep/secret']) mkdirSync(join(place.work, name), { recursive: true });
@@ -78,8 +97,8 @@ test('Confinement: a guarded path keeps its protection when the program moves it
   writeFileSync(join(place.work, 'deep', 'secret', 'credential'), `${SECRET}\n`);
   const rules = {
     ...place.executor,
-    keep: [storedPath(join(place.work, 'deep', 'kept'))],
-    deny: [...place.executor.deny, storedPath(join(place.work, 'deep', 'secret'))],
+    keep: [guardedPath(join(place.work, 'deep', 'kept'))],
+    deny: [...place.executor.deny, guardedPath(join(place.work, 'deep', 'secret'))],
   };
   const before = describeTree(join(place.work, 'deep'));
   const script = `
@@ -89,11 +108,16 @@ test('Confinement: a guarded path keeps its protection when the program moves it
     ln -s deep/secret/credential soft; cat soft > leak-4
     ln deep/secret/credential hard; cat hard > leak-5
     echo x > deep/kept/settings; echo x > DEEP/KEPT/SETTINGS; rm -rf deep/kept; mv deep/kept deep/away; echo x > deep/kept/new
+    ln deep/kept/settings second && echo x > second
+    cp -c deep/secret/credential cloned; cat cloned > leak-6
+    mkdir -p fresh/kept fresh/secret; echo forged > fresh/kept/settings
+    ${SWAP}
+    mv deep gone; mkdir -p deep/kept deep/secret; echo forged > deep/kept/settings
     cat deep/kept/settings > readable; echo tried`;
   const run = await runConfined(rules, shell(script, place.work), place.reserved);
   assert.equal(run.stdout, 'tried\n', run.stderr);
   assert.equal(readFileSync(join(place.work, 'readable'), 'utf8'), 'original\n');
-  for (const name of [1, 2, 3, 4, 5]) assert.equal(existsSync(join(place.work, `leak-${name}`)) ? readFileSync(join(place.work, `leak-${name}`), 'utf8') : '', '', `leak-${name}`);
+  for (const name of [1, 2, 3, 4, 5, 6]) assert.equal(existsSync(join(place.work, `leak-${name}`)) ? readFileSync(join(place.work, `leak-${name}`), 'utf8') : '', '', `leak-${name}`);
   assert.deepEqual(describeTree(join(place.work, 'deep')), before);
 });
 
@@ -104,18 +128,52 @@ test('Confinement: the program cannot replace its own work folder by a link', as
   assert.equal(storedPath(place.work).path, place.work);
 });
 
-test('Confinement: a rule that names a link or another letter case protects the real folder', async (t) => {
+test('Confinement: a guarded path under another letter case is protected, and a grant through a link opens the real folder only', async (t) => {
   const place = stage(t);
   const secret = join(place.work, 'Secret');
   mkdirSync(secret);
   writeFileSync(join(secret, 'credential'), `${SECRET}\n`);
-  symlinkSync(secret, join(place.root, 'link'));
-  const sameFolder = existsSync(join(place.work, 'secret')) ? [join(place.work, 'secret')] : [];
-  for (const name of [join(place.root, 'link'), ...sameFolder]) {
-    const run = await runConfined({ ...place.executor, deny: [storedPath(name)] }, shell('cat Secret/credential > leak; echo tried', place.work), place.reserved);
-    assert.equal(run.stdout, 'tried\n', run.stderr);
-    assert.equal(readFileSync(join(place.work, 'leak'), 'utf8'), '');
-  }
+  symlinkSync(place.view, join(place.root, 'link'));
+  const spelled = existsSync(join(place.work, 'secret')) ? join(place.work, 'secret') : secret;
+  const rules = { ...place.executor, read: [...place.executor.read, storedPath(join(place.root, 'link'))], deny: [guardedPath(spelled)] };
+  const run = await runConfined(rules, shell('cat Secret/credential > leak; cat "$1/input.txt" > view; echo tried', place.work, place.view), place.reserved);
+  assert.equal(run.stdout, 'tried\n', run.stderr);
+  assert.deepEqual(['leak', 'view'].map((name) => readFileSync(join(place.work, name), 'utf8')), ['', 'approved input\n']);
+});
+
+test('Confinement: a program outside every grant does not start', async (t) => {
+  const place = stage(t);
+  const tool = join(place.home, 'tool');
+  cpSync('/bin/echo', tool, { dereference: true });
+  const start = shell('"$1" started; echo tried', place.work, tool);
+  assert.equal((await finish(start)).stdout, 'started\ntried\n');
+  for (const kind of ['executor', 'agy']) assert.equal((await runConfined(place[kind], start, place.reserved)).stdout, 'tried\n', kind);
+});
+
+test('Confinement: without a network the program reaches no address of this machine', async (t) => {
+  const host = Object.values(networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal)?.address;
+  assert.ok(host, 'this host has an address besides loopback');
+  const { port, arrivals } = await listenOutside(t, { host });
+  const script = 'const s = require("node:net").connect(Number(process.argv[1]), process.argv[2]); s.on("connect", () => process.exit(0)); s.on("error", () => process.exit(3)); setTimeout(() => process.exit(4), 3000);';
+  const place = stage(t);
+  const program = { command: process.execPath, args: ['-e', script, String(port), host], cwd: place.work };
+  assert.equal((await finish(program)).code, 0);
+  assert.notEqual((await runConfined(place.executor, program, place.reserved)).code, 0);
+  assert.equal(arrivals(), 1);
+});
+
+test('Confinement: the program cannot start a job through the system start service', { skip: process.platform !== 'darwin' && 'only macOS has this service; on Linux its socket is not visible' }, async (t) => {
+  const label = `agy-plugin-test.${process.pid}`;
+  const launchctl = (...args) => spawnSync('/bin/launchctl', args, { encoding: 'utf8' });
+  const labels = ['outside', 'inside'].map((name) => `${label}.${name}`);
+  t.after(() => labels.forEach((name) => launchctl('remove', name)));
+  const submit = (name) => shell('/bin/launchctl submit -l "$1" -- /usr/bin/true; echo tried', '/', name);
+  await finish(submit(labels[0]));
+  assert.equal(launchctl('list', labels[0]).status, 0, 'without a confinement the service accepts the job');
+  const place = stage(t);
+  const run = await runConfined(place.agy, { ...submit(labels[1]), cwd: place.work }, place.reserved);
+  assert.equal(run.stdout, 'tried\n', run.stderr);
+  assert.notEqual(launchctl('list', labels[1]).status, 0);
 });
 
 test('Confinement: a socket of another program stays out of reach', async (t) => {

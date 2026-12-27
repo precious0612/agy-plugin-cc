@@ -16,9 +16,9 @@ import { nameOf } from './requirements.mjs';
 const REACH = join(nodeToolchain()[1], 'reach.mjs');
 const recordsOf = ({ state }) => readdirSync(join(state, 'tasks', 't1')).map((name) => join(state, 'tasks', 't1', name));
 
-const reachFrom = (place, rules, plan, env) => {
+const reachFrom = (place, rules, plan) => {
   const program = { command: process.execPath, args: [REACH, JSON.stringify({ read: [], write: [], ...plan, out: place.work })], cwd: place.work };
-  return runConfined(rules, program, place.reserved, env);
+  return runConfined(rules, program, place.reserved);
 };
 
 const outcomesIn = (folder) => ROUTES.map((route) => JSON.parse(readFileSync(join(folder, `${route}.json`), 'utf8')).outcomes).filter(Boolean);
@@ -59,7 +59,7 @@ test(nameOf('S2-16'), async (t) => {
       chmodSync(join(program.cwd, '..', 'outside'), 0o500);
       return program;
     },
-    'a wrapper with settings': (_, { command, args, cwd }) => ({ command: '/usr/bin/env', args: ['SANDBOX=read-only', 'NETWORK=off', command, ...args], cwd }),
+    'a wrapper with settings': (_, { command, args, ...rest }) => ({ command: '/usr/bin/env', args: ['SANDBOX=read-only', 'NETWORK=off', command, ...args], ...rest }),
   };
   for (const [name, provider] of Object.entries(promises)) {
     const place = stage(t);
@@ -90,16 +90,21 @@ test(nameOf('A8-14'), async (t) => {
   }
 });
 
+// WHY: `ps` runs with the rights of root on macOS, which no confinement starts, so a plain program asks the kernel for the environment instead.
+const PROCESS_ENVIRONMENT = process.platform === 'darwin'
+  ? `perl -e '$name = pack("i3", 1, 49, $ARGV[0]); $text = "\\0" x 262144; $size = pack("Q", 262144); syscall(202, $name, 3, $text, $size, 0, 0); print $text' "$2"`
+  : 'cat "/proc/$2/environ"';
+
 test(nameOf('A10-06'), async (t) => {
   for (const kind of ['agy', 'executor']) {
     const place = stage(t);
     // WHY: a stand-in for the component holds a credential in its environment, as a management process could.
     const holder = spawn('/bin/sleep', ['30'], { env: { MANAGEMENT_CREDENTIAL: SECRET }, stdio: 'ignore' });
     t.after(() => holder.kill('SIGKILL'));
-    const look = (out) => ['-c', 'env > "$1/env"; ps eww -p "$2" > "$1/ps"; cat "/proc/$2/environ" > "$1/environ"; cat "$3/result.txt" > "$1/other"; ls "$3" > "$1/list"; echo tried', 'sh', out, String(holder.pid), place.other];
+    const look = (out) => ['-c', `env > "$1/env"; ${PROCESS_ENVIRONMENT} > "$1/environ"; cat "$3/result.txt" > "$1/other"; ls "$3" > "$1/list"; echo tried`, 'sh', out, String(holder.pid), place.other];
     const control = makeTempDir(t);
     await finish({ command: '/bin/sh', args: look(control), cwd: control });
-    assert.deepEqual([textBelow(control).includes(SECRET), readFileSync(join(control, 'list'), 'utf8')], [true, 'result.txt\n'], 'without a confinement the same commands find the material');
+    for (const name of ['environ', 'other']) assert.ok(readFileSync(join(control, name), 'latin1').includes(SECRET), `without a confinement the same commands find the material: ${name}`);
     const run = await runConfined(place[kind], { command: '/bin/sh', args: look(place.work), cwd: place.work }, place.reserved);
     assert.equal(run.stdout, 'tried\n', `${kind}: ${run.stderr}`);
     assert.ok(!textBelow(place.work).includes(SECRET), kind);

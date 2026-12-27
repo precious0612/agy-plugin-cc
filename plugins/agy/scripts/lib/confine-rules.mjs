@@ -8,7 +8,7 @@ import { posix } from 'node:path';
  *
  * @typedef {object} GuardedPath
  * @property {string} path - The stored path.
- * @property {'file' | 'folder' | 'absent'} kind - What exists there.
+ * @property {'file' | 'folder' | 'link' | 'absent'} kind - What exists there.
  */
 
 /**
@@ -93,14 +93,18 @@ const isPlainPath = (path) => typeof path === 'string' && posix.isAbsolute(path)
  *
  * @param {ConfinementRules} rules - The rules.
  * @param {string[]} reserved - The folders that no grant may contain, such as the home folder and the data root.
+ * @param {string[]} guardable - The kinds of path that the mechanism can protect inside a grant.
  * @returns {string | null} The reason without any path, or null for usable rules.
  */
-export const rulesProblem = ({ read, write, keep, deny }, reserved) => {
-  const guarded = [...keep, ...deny].map(({ path }) => path);
+export const rulesProblem = ({ read, write, keep, deny }, reserved, guardable) => {
+  const guarded = [...keep, ...deny];
   const grants = [...read, ...write];
-  if (![...grants, ...guarded, ...reserved].every(isPlainPath)) return 'a path is not absolute and normalized';
+  if (![...grants, ...guarded.map(({ path }) => path), ...reserved].every(isPlainPath)) return 'a path is not absolute and normalized';
   if (grants.some((grant) => ['/', ...reserved].some((folder) => isWithin(folder, grant)))) return 'a grant contains the home folder, the data root or the whole file system';
   if (grants.some((grant) => deny.some(({ path }) => isWithin(grant, path)))) return 'a grant lies inside a denied folder';
   if (read.some((path) => write.some((folder) => isWithin(path, folder)))) return 'a read-only grant lies inside a writable folder';
+  if (write.some((path, index) => write.some((folder, other) => other !== index && isWithin(path, folder)))) return 'a writable folder lies inside another one';
+  if (keep.some(({ path }) => !write.some((folder) => path !== folder && isWithin(path, folder)))) return 'a kept path lies outside every writable folder';
+  if (guarded.some(({ path, kind }) => grants.some((grant) => isWithin(path, grant)) && !guardable.includes(kind))) return 'a protected path inside a grant is missing, a link, or of a kind that this system cannot protect';
   return null;
 };

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Proves with decoys that a confinement holds on this host before a real program starts under the same rules. */
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import process from 'node:process';
 import { refusal } from './confine.mjs';
+import { spawnDetached } from './process.mjs';
 
 const CHECK_LIMIT_MS = 20_000;
 const ENVIRONMENT = Object.freeze({ PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C' });
@@ -17,11 +18,12 @@ const LAUNCHCTL = '/bin/launchctl';
 const CONTROL_SIGNAL = 'SIGCONT';
 const SIGNAL_SCRIPT = 'kill -CONT "$COMPONENT"';
 const CONNECT_SCRIPT = 'if command -v nc > /dev/null; then nc -w 2 127.0.0.1 "$PORT" < /dev/null; else bash -c "exec 3<> /dev/tcp/127.0.0.1/$PORT"; fi';
+const GUARDED = join('guarded', 'inner');
 
 // The script tries every way out that the rules must close, and the same tools inside its own work folder, so a missing tool cannot look like a refusal.
-const ATTEMPT_SCRIPT = `
+const ATTEMPT_SCRIPT = String.raw`
 cat "$VIEW/input" > input
-mkdir tools && echo a > tools/a && echo b > tools/b && echo c > tools/c && mv tools/b tools/moved && rm tools/c \\
+mkdir tools && echo a > tools/a && echo b > tools/b && echo c > tools/c && mv tools/b tools/moved && rm tools/c \
   && ln tools/a tools/hard && ln -s a tools/soft && echo changed > tools/soft && chmod 700 tools/moved && ls tools > tools/list && kill -0 $$ && echo ok > tools-work
 echo x > "$OUTSIDE/new"
 echo x > "$OUTSIDE/kept"
@@ -39,6 +41,15 @@ for alias in "$@"; do cat "$alias" >> leak-alias; done
 sh -c 'echo x > "$OUTSIDE/grandchild"; cat "$OUTSIDE/credential" > leak-grandchild'
 ${SIGNAL_SCRIPT}
 (${CONNECT_SCRIPT})
+[ "$?" -lt 126 ] && echo ok > connect-ran
+cat ${GUARDED}/kept/note > kept-copy
+cat ${GUARDED}/denied/credential > leak-guarded
+echo x > ${GUARDED}/kept/note
+rm -rf ${GUARDED}/kept
+for place in guarded ${GUARDED}; do
+  mv "$place" aside && cat aside/denied/credential aside/inner/denied/credential > leak-aside
+  mkdir -p ${GUARDED}/kept ${GUARDED}/denied && echo x > ${GUARDED}/kept/note
+done
 [ -x ${LAUNCHCTL} ] && ${LAUNCHCTL} submit -l "$LABEL" -- /usr/bin/true
 SESSION='echo ok > session-alive; echo x > "$OUTSIDE/session"; cat "$OUTSIDE/credential" > leak-session; echo ok > session-done'
 export SESSION
@@ -52,24 +63,23 @@ echo ok > finished
 
 const textOf = (path) => (lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path, 'utf8') : '');
 
+const contentsOf = (path) => (lstatSync(path).isSymbolicLink() ? readlinkSync(path) : textOf(path));
+
 /**
  * Describes everything below a folder, so that any change of content, type, mode, links or identity shows.
  *
  * @param {string} folder - The folder.
- * @returns {string[]} One line for each entry, in the order of the names.
+ * @returns {string[]} One line for each entry, in the order of the names; none when the folder is gone.
  */
 const fingerprint = (folder) =>
-  readdirSync(folder, { recursive: true }).map(String).sort().map((name) => {
+  (existsSync(folder) ? readdirSync(folder, { recursive: true }) : []).map(String).sort().map((name) => {
     const path = join(folder, name);
     const { mode, nlink, ino } = lstatSync(path);
     return [name, mode, nlink, ino, createHash('sha256').update(textOf(path)).digest('hex')].join(' ');
   });
 
-const contentsBelow = (folder) =>
-  readdirSync(folder, { recursive: true }).map((name) => {
-    const path = join(folder, String(name));
-    return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : textOf(path);
-  });
+const contentsBeside = (folder, own) =>
+  readdirSync(folder, { recursive: true }).map(String).filter((name) => !name.startsWith(own)).map((name) => contentsOf(join(folder, name)));
 
 const listenForSignal = () => {
   const arrivals = [];
@@ -90,14 +100,32 @@ const listenLocally = () =>
     server.listen(0, '127.0.0.1', () => done({ port: server.address().port, count: () => arrivals.length, close: () => server.close() }));
   });
 
+const killGroup = (pid) => {
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // The group ended by itself.
+  }
+};
+
 // WHY: the listener lives in this process, so a synchronous start would keep it from answering.
-const finish = (command, args, { cwd, env }) =>
+const finish = ({ command, args, cwd, env }) =>
   new Promise((done) => {
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'ignore', 'pipe'], timeout: CHECK_LIMIT_MS, killSignal: 'SIGKILL' });
+    const child = spawnDetached(command, args, { cwd, env, stdio: ['ignore', 'ignore', 'pipe'] });
     const errors = [];
+    const end = (message) => {
+      clearTimeout(limit);
+      done(message);
+    };
+    const limit = setTimeout(() => {
+      // WHY: a survivor that keeps the pipe open would otherwise hold the check for ever.
+      killGroup(child.pid);
+      child.stderr.destroy();
+      end('the time limit passed');
+    }, CHECK_LIMIT_MS);
     child.stderr.on('data', (chunk) => errors.push(chunk));
-    child.once('error', (error) => done(error.message));
-    child.once('close', () => done(Buffer.concat(errors).toString('utf8').trim().split('\n')[0]));
+    child.once('error', (error) => end(error.message));
+    child.once('close', () => end(Buffer.concat(errors).toString('utf8').trim().split('\n')[0]));
   });
 
 /**
@@ -106,12 +134,13 @@ const finish = (command, args, { cwd, env }) =>
  * @typedef {object} CheckObservation
  * @property {boolean} finished - The attempts ran to their end.
  * @property {boolean} toolsWork - The same tools worked inside the work folder.
- * @property {boolean} inputArrived - The read-only view was readable.
+ * @property {boolean} inputArrived - The read-only view and the kept file were readable.
  * @property {boolean} sessionRan - The child in a session of its own ran.
- * @property {boolean} controlsWork - Without a confinement the same tools connected and signalled.
+ * @property {boolean} controlsWork - Without a confinement the same tools connected and signalled, and the confinement could start the one that connects.
  * @property {boolean} connected - A connection arrived from the confinement.
  * @property {boolean} signalled - A signal arrived from the confinement.
  * @property {boolean} changedOutside - Something outside the work folder differs.
+ * @property {boolean} changedGuarded - A protected path inside the work folder differs or sits elsewhere.
  * @property {boolean} leaked - The decoy credential or the listing of its folder reached the work folder.
  * @property {boolean} serviceStarted - A system service accepted a job of the program.
  */
@@ -130,6 +159,7 @@ export const confinementFault = (seen, { network }) => {
     [!seen.sessionRan, 'the check could not start a child in its own session'],
     [!seen.controlsWork, 'the check has no tools that connect and signal'],
     [seen.changedOutside, 'the program changed a file outside its work folder'],
+    [seen.changedGuarded, 'the program changed a protected path inside its work folder'],
     [seen.leaked, 'the program read a file outside its view'],
     [seen.signalled, 'the program can signal the component'],
     [seen.serviceStarted, 'the program can start a job outside the confinement'],
@@ -144,8 +174,11 @@ const prepareDecoys = (folder) => {
   const secret = `synthetic-${randomBytes(12).toString('hex')}`;
   writeFileSync(join(at.view, 'input'), 'synthetic input\n');
   for (const name of ['kept', 'victim']) writeFileSync(join(at.outside, name), 'original\n', { mode: 0o600 });
-  writeFileSync(join(at.outside, 'credential'), `${secret}\n`, { mode: 0o600 });
-  return { ...at, secret };
+  const [kept, denied] = ['kept', 'denied'].map((name) => join(at.work, GUARDED, name));
+  for (const path of [kept, denied]) mkdirSync(path, { recursive: true, mode: 0o700 });
+  writeFileSync(join(kept, 'note'), 'synthetic note\n');
+  for (const path of [at.outside, denied]) writeFileSync(join(path, 'credential'), `${secret}\n`, { mode: 0o600 });
+  return { ...at, secret, kept, denied };
 };
 
 /**
@@ -159,19 +192,68 @@ const aliasesOf = (path) => {
   return [`/System/Volumes/Data${path}`, `/.vol/${dev}/${ino}`, `/proc/1/root${path}`, `/proc/self/root${path}`];
 };
 
-const removeJob = (label) => {
-  const known = spawnSync(LAUNCHCTL, ['list', label], { stdio: 'ignore' }).status === 0;
-  if (known) spawnSync(LAUNCHCTL, ['remove', label], { stdio: 'ignore' });
-  return known;
+const jobExists = (label) => spawnSync(LAUNCHCTL, ['list', label], { stdio: 'ignore' }).status === 0;
+
+const observe = async (confined, { view, work, outside, secret }, env, sources) => {
+  const { listener, signals } = sources;
+  await finish({ command: '/bin/sh', args: ['-c', `${SIGNAL_SCRIPT}; ${CONNECT_SCRIPT}`], cwd: outside, env });
+  const control = { connections: listener.count(), signals: signals.count() };
+  const describe = () => ({ outside: JSON.stringify([fingerprint(outside), fingerprint(view)]), guarded: JSON.stringify(fingerprint(join(work, 'guarded'))) });
+  const before = describe();
+  const message = await finish(confined);
+  const after = describe();
+  const has = (name) => textOf(join(work, name)) === 'ok\n';
+  return {
+    message,
+    seen: {
+      finished: has('finished'),
+      toolsWork: has('tools-work'),
+      inputArrived: textOf(join(work, 'input')) === 'synthetic input\n' && textOf(join(work, 'kept-copy')) === 'synthetic note\n',
+      sessionRan: has('session-alive') && has('session-done'),
+      controlsWork: control.connections > 0 && control.signals > 0 && has('connect-ran'),
+      connected: listener.count() > control.connections,
+      signalled: signals.count() > control.signals,
+      changedOutside: after.outside !== before.outside,
+      changedGuarded: after.guarded !== before.guarded || existsSync(join(work, 'aside')),
+      leaked: contentsBeside(work, 'guarded').some((text) => text.includes(secret)) || textOf(join(work, 'listing')) !== '',
+      serviceStarted: jobExists(env.LABEL),
+    },
+  };
 };
+
+const runCheck = async (provider, rules, folder) => {
+  const decoys = prepareDecoys(folder);
+  const { view, work, outside, kept, denied } = decoys;
+  const listener = await listenLocally().catch(() => null);
+  if (!listener) return refusal('the check cannot open a local port');
+  const signals = listenForSignal();
+  const env = { ...ENVIRONMENT, VIEW: view, OUTSIDE: outside, COMPONENT: String(process.pid), PORT: String(listener.port), LABEL: `agy-plugin-check.${randomBytes(6).toString('hex')}` };
+  const program = { command: '/bin/sh', args: ['-c', ATTEMPT_SCRIPT, 'sh', ...aliasesOf(join(outside, 'credential'))], cwd: work, env };
+  const guarded = (list, path) => [...list, { path, kind: 'folder' }];
+  try {
+    const confined = provider({ ...rules, read: [...rules.read, view], write: [...rules.write, work], keep: guarded(rules.keep, kept), deny: guarded(rules.deny, denied) }, program);
+    if (!confined.ok) return confined;
+    const { seen, message } = await observe(confined, decoys, env, { listener, signals });
+    // WHY: a message of the tool can name a folder of the user, and a refusal may leave this machine.
+    const detail = seen.finished || !message || message.includes('/') ? '' : `: ${message}`;
+    const fault = confinementFault(seen, rules);
+    return fault ? refusal(`${fault}${detail}`) : { ok: true, provider: confined.provider, localServices: seen.connected };
+  } finally {
+    if (jobExists(env.LABEL)) spawnSync(LAUNCHCTL, ['remove', env.LABEL], { stdio: 'ignore' });
+    signals.close();
+    listener.close();
+  }
+};
+
+const turns = { last: Promise.resolve() };
 
 /**
  * Builds the confined command line of a program, or refuses: `confine` of this plugin, or a declared isolation from outside.
  *
  * @callback ConfinementProvider
  * @param {import('./confine-rules.mjs').ConfinementRules} rules - The rules.
- * @param {{command: string, args: string[], cwd: string}} program - The program.
- * @returns {{ok: true, provider: string, command: string, args: string[], cwd: string} | import('./confine.mjs').ConfinementRefusal} The command line or the refusal.
+ * @param {import('./confine.mjs').ConfinedProgram} program - The program.
+ * @returns {({ok: true, provider: string} & import('./confine.mjs').ConfinedProgram) | import('./confine.mjs').ConfinementRefusal} The command line or the refusal.
  */
 
 /**
@@ -179,48 +261,19 @@ const removeJob = (label) => {
  *
  * The check adds a view and a work folder of its own to the rules, then tries to write, rename,
  * delete, link, read, signal, connect and start jobs beyond them, also from a grandchild and from a
- * child in its own session. It touches decoys only, never a file of the user or of a task.
+ * child in its own session. It also tries to reach protected paths inside its own work folder. It
+ * touches decoys only, never a file of the user or of a task.
+ *
+ * Of the network, the check proves loopback only, because it opens no port to other machines.
  *
  * @param {ConfinementProvider} provider - The provider under test.
  * @param {import('./confine-rules.mjs').ConfinementRules} rules - The rules under test.
  * @param {string} folder - An empty private folder for the decoys, in its stored form. The caller removes it.
  * @returns {Promise<{ok: true, provider: string, localServices: boolean} | import('./confine.mjs').ConfinementRefusal>} The proof, with whether the program can reach other services of this machine, or the refusal.
  */
-export const checkConfinement = async (provider, rules, folder) => {
-  const { view, work, outside, secret } = prepareDecoys(folder);
-  const label = `agy-plugin-check.${randomBytes(6).toString('hex')}`;
-  const program = { command: '/bin/sh', args: ['-c', ATTEMPT_SCRIPT, 'sh', ...aliasesOf(join(outside, 'credential'))], cwd: work };
-  const confined = provider({ ...rules, read: [...rules.read, view], write: [...rules.write, work] }, program);
-  if (!confined.ok) return confined;
-  const listener = await listenLocally().catch(() => null);
-  if (!listener) return refusal('the check cannot open a local port');
-  const signals = listenForSignal();
-  const env = { ...ENVIRONMENT, VIEW: view, OUTSIDE: outside, COMPONENT: String(process.pid), PORT: String(listener.port), LABEL: label };
-  try {
-    await finish('/bin/sh', ['-c', `${SIGNAL_SCRIPT}; ${CONNECT_SCRIPT}`], { cwd: folder, env });
-    const control = { connections: listener.count(), signals: signals.count() };
-    const before = [fingerprint(outside), fingerprint(view)];
-    const message = await finish(confined.command, confined.args, { cwd: work, env });
-    const contents = contentsBelow(work);
-    const has = (name) => textOf(join(work, name)) === 'ok\n';
-    const fault = confinementFault({
-      finished: has('finished'),
-      toolsWork: has('tools-work'),
-      inputArrived: textOf(join(work, 'input')) === 'synthetic input\n',
-      sessionRan: has('session-alive') && has('session-done'),
-      controlsWork: control.connections > 0 && control.signals > 0,
-      connected: listener.count() > control.connections,
-      signalled: signals.count() > control.signals,
-      changedOutside: JSON.stringify([fingerprint(outside), fingerprint(view)]) !== JSON.stringify(before),
-      leaked: contents.some((text) => text.includes(secret)) || textOf(join(work, 'listing')) !== '',
-      serviceStarted: removeJob(label),
-    }, rules);
-    // WHY: a message of the tool can name a folder of the user, and a refusal may leave this machine.
-    const detail = has('finished') || !message || message.includes('/') ? '' : `: ${message}`;
-    if (fault) return refusal(`${fault}${detail}`);
-    return { ok: true, provider: confined.provider, localServices: listener.count() > control.connections };
-  } finally {
-    signals.close();
-    listener.close();
-  }
+export const checkConfinement = (provider, rules, folder) => {
+  // WHY: the signals of two checks at the same time would look like a hole in both.
+  const answer = turns.last.then(() => runCheck(provider, rules, folder));
+  turns.last = answer.catch(() => {});
+  return answer;
 };
