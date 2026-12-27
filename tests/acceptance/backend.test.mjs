@@ -16,7 +16,8 @@ const PARTS = ['program', 'folder', 'rules', 'session', 'loopback', 'sign_in', '
 const statesOf = ({ parts }) => Object.fromEntries(parts.map(({ part, state }) => [part, state]));
 const every = (state) => Object.fromEntries(PARTS.map((part) => [part, state]));
 const startsOf = (place) => { const { probes, lists, runs } = seenBy(place); return [probes, lists, runs]; };
-const failing = (line) => answering(`first(); console.error(${JSON.stringify(line)}); process.exit(1);`);
+// It ends before its first message, so it never gets the text. After that message nobody could tell.
+const failing = (line) => answering(`console.error(${JSON.stringify(line)}); process.exit(1);`);
 const LOOPBACK = 'Error: listen tcp 127.0.0.1:0: bind: operation not permitted';
 
 test(nameOf('A12-01'), async (t) => {
