@@ -57,7 +57,7 @@ export const installed = (t, { text = 'Say hello.', fields = {}, instance = {}, 
   const records = () => openJournal(state, form.task.key).look().records ?? [];
   const kinds = () => records().map(({ kind }) => kind).filter((kind) => !kind.startsWith('object_'));
   const endedOf = (attempt = 1) => records().find((record) => record.kind === 'ended' && record.attempt === attempt);
-  const supervisor = (grant, given = { env }) => spawnSupervisor(grant, { ...given, entry: ENTRY });
+  const supervisor = (grant, given = {}) => spawnSupervisor(grant, { env, ...given, entry: ENTRY });
   const start = (more = {}, port = {}) => startJob({ situation, state, journal, form, text, ...more }, { env, now, channels: CHANNELS, spawn: supervisor, ...port });
   return { ...place, env, situation, state, journal, form, formOf, prepare, records, kinds, endedOf, start, supervisor };
 };
