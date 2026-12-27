@@ -113,7 +113,7 @@ export const correct = (state, present, due) => {
   const needless = counting.filter((one) => !due.some(isOf(one)));
   // WHY: the right size is noted before a wrong one goes, so the object is counted at every moment.
   for (const one of wrong) note(state, one);
-  const outranking = wrong.flatMap((one) => present.filter(isOf(one)).filter((other) => rankOf(other) >= rankOf(one) && !isEqual(other, one)));
+  const outranking = wrong.flatMap((right) => present.filter(isOf(right)).filter((noted) => rankOf(noted) >= rankOf(right) && !isEqual(noted, right)));
   for (const one of [...outranking, ...needless.flatMap((gone) => present.filter(isOf(gone)))]) remove(state, one);
   return wrong.length + needless.length;
 };

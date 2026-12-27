@@ -57,6 +57,13 @@ const createPlace = (state, key, plan) => {
   }
 };
 
+// Withdraws an object that does not exist, if it was registered at all, and gives its space back.
+const withdraw = (state, journal, object, now) => {
+  const isRegistered = (entry) => entry.object === object && entry.state === 'registered';
+  const withdrawn = journal.append(({ view }) => (view.objects.some(isRegistered) ? { record: { kind: 'object_withdrawn', at: now(), object } } : { ok: true }));
+  if (withdrawn.ok || withdrawn.recorded) giveBack(state, { task: journal.key, object });
+};
+
 /**
  * Creates a file or folder of a task.
  *
@@ -83,9 +90,7 @@ export const addObject = (state, journal, plan, { limits = LIMITS, now, freeOf }
     onDisk(() => {
       // WHY: an object is only withdrawn when nothing lies in its place; otherwise it stays registered and reserved.
       if (isLeft) remove(place);
-      const withdrawn = journal.append(({ view }) =>
-        (view.objects.some((one) => one.object === object && one.state === 'registered') ? { record: { kind: 'object_withdrawn', at: now(), object } } : { ok: true }));
-      if (withdrawn.ok || withdrawn.recorded) giveBack(state, { task, object });
+      withdraw(state, journal, object, now);
     });
     return refuse(code, reason, remedy);
   };

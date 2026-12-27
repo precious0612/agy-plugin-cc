@@ -411,6 +411,9 @@ test('records count as protected only when every fact speaks for it', () => {
   });
   assert.equal(basisOf(facts()), 'protected');
   assert.equal(basisOf(facts({ protectedSince: 200, now: 200 })), 'protected', 'both ends count');
+  // The system states the times of a file with fractions of a millisecond, and the clock of the program has none.
+  assert.equal(basisOf(facts({ protectedSince: 200, now: 200 }, { files: { modified: 200.4, changed: 200.999 } })), 'protected', 'the same millisecond');
+  for (const times of [{ changed: 201 }, { modified: 201.2 }, { changed: 199.999 }, { modified: 199.5 }]) assert.equal(basisOf(facts({ protectedSince: 200, now: 200 }, { files: times })), 'unprotected', JSON.stringify(times));
   assert.deepEqual([true, false].map((held) => basisOf(facts({ held, protectedSince: null }))), ['held', 'changed']);
   assert.equal(basisOf(facts({ held: false })), 'changed', 'a protection does not outweigh what this program knows');
   const doubts = [

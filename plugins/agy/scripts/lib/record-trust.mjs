@@ -20,7 +20,8 @@ const WRITE_BY_OTHERS = 0o022;
 const belongs = ({ uid, mode }, user) => uid === user && (mode & WRITE_BY_OTHERS) === 0;
 
 // WHY: the owner of a file can set the time of its content but not that of its last change, and a record can state any time, so all three count.
-const isWithin = ({ stated, modified, changed }, since, now) => [stated, modified, changed].every((time) => time >= since && time <= now);
+// The times of a file have fractions of a millisecond and the clock has none, so a file of this very millisecond would otherwise lie in the future.
+const isWithin = ({ stated, modified, changed }, since, now) => [stated, modified, changed].map((time) => Math.floor(time)).every((time) => time >= since && time <= now);
 
 const areProtected = ({ look, protectedSince, user, now }) => {
   // WHY: a task without records proves nothing, so an empty journal must not pass every check below.
