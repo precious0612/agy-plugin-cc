@@ -2,13 +2,13 @@
 /** @file Finds what changed in the copy of a project since a commit, and writes it as a list and as a patch. */
 
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ask, gitFrom } from './git-call.mjs';
 import { repositoryOf } from './git-classes.mjs';
 import { historyOf } from './git-history.mjs';
 import { Refused, refuse, stop } from './refusal.mjs';
-import { barredBy, isClosedBy, isCovered } from './view-rule.mjs';
+import { barredBy, holderAmong, isClosedBy, isCovered } from './view-rule.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -24,10 +24,7 @@ const composed = (path) => path.normalize('NFC');
 
 const idOf = (content, { id }) => createHash(id.length === 40 ? 'sha1' : 'sha256').update(`blob ${content.length}\0`).update(content).digest('hex');
 
-// WHY: git can keep a text with other line ends than the disk has. Then no line has changed.
 const withPlainEnds = (content) => Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
-
-const isSame = (content, entry) => idOf(content, entry) === entry.id || (content.includes('\r\n') && idOf(withPlainEnds(content), entry) === entry.id);
 
 const idsOf = (changes) => Array.from(new Set(changes.map(({ entry }) => entry.id)));
 
@@ -41,12 +38,15 @@ const isKeptElsewhere = ({ file, entry }, notes) => {
  * One change.
  *
  * @typedef {object} Change
- * @property {'new' | 'changed' | 'deleted' | 'mode'} kind - What happened; `mode` when only the right to run the file changed.
+ * @property {'new' | 'changed' | 'deleted' | 'mode' | 'unknown'} kind - What happened; `mode` when only the right to run the file changed, and `unknown` for a file or folder that is not in the copy, so that nobody compared it.
  * @property {string} path - The path in the project.
- * @property {'large' | import('./view-rule.mjs').Reason | null} withoutPatch - Why the patch does not show it, or null when it does.
+ * @property {'large' | 'sparse' | import('./view-rule.mjs').Reason | null} withoutPatch - Why the patch does not show it, or null when it does; `sparse` for a file that git left out of the folder on purpose.
  */
 
-const lineOf = ({ kind, path, withoutPatch }) => `${kind.padEnd(8)}${path}${withoutPatch === null ? '' : ` (not in the patch: ${withoutPatch})`}\n`;
+const lineOf = ({ kind, path, withoutPatch }) => {
+  const note = withoutPatch === null ? '' : ` (not in the patch: ${withoutPatch})`;
+  return `${kind.padEnd(8)}${path}${note}\n`;
+};
 
 // The first folder or name on a path that no view may show.
 const reasonAgainst = (path) => {
@@ -54,51 +54,81 @@ const reasonAgainst = (path) => {
   return names.map((name, index) => barredBy(name, { isFolder: index < names.length - 1, isAtTop: index === 0, extensions: false })).find((reason) => reason !== null) ?? null;
 };
 
-const isThere = (place) => {
-  try {
-    return lstatSync(place, { throwIfNoEntry: false }) !== undefined;
-  } catch (error) {
-    if (error.code === 'ENOTDIR') return false;
-    throw error;
-  }
-};
-
 /**
  * Compares the copy with commits.
  *
- * WHY: git is asked about its own records alone, and the component compares by itself. When git
- * compares a file of the project, it can start a program that the project names. And so a change
- * always describes exactly the copy that the agent reads, whatever happens to the project meanwhile.
+ * WHY: git is asked about its own records and rules alone, and the component compares by itself.
+ * When git compares a file of the project, it can start a program that the project names. And the
+ * account of the copy names every place of the project: it is a file in the copy, it stayed out for
+ * a reason, or it is not there. So each difference is a change of the copy that the agent reads, a
+ * place that nobody compared, or a deleted file, whatever happens to the project meanwhile.
  *
- * @returns {(commit: string | null) => Promise<{kind: Change['kind'], path: string, file?: object, entry?: import('./git-history.mjs').Recorded}[]>} Finds the differences to a commit, or to nothing.
+ * @returns {(commit: string | null) => Promise<(Change & {file?: object, entry?: import('./git-history.mjs').Recorded})[]>} Finds the differences to a commit, or to nothing.
  */
-const comparerOf = ({ root, copy, place, history }, { read, manifest }) => {
-  const depth = place.within.split('/').length - 1;
-  const inProject = (path) => composed(path).startsWith(composed(place.within));
+const comparerOf = ({ copy, history }, { read, closed, manifest }) => {
+  const known = new Set(manifest.files.map(({ path }) => composed(path)));
+  const isClosed = isClosedBy(closed);
 
-  const kindOf = (file, entry) => {
-    if (entry === undefined) return 'new';
-    if (!isSame(readFileSync(join(copy, file.path)), entry)) return 'changed';
-    return (entry.mode === EXECUTABLE) === file.executable ? null : 'mode';
+  // Finds the files of the copy that differ from their entries.
+  const differencesOf = async (files, before) => {
+    const kindOf = (file, entry) => {
+      if (entry === undefined) return 'new';
+      if (idOf(readFileSync(join(copy, file.path)), entry) !== entry.id) return 'changed';
+      return (entry.mode === EXECUTABLE) === file.executable ? null : 'mode';
+    };
+    const found = files.flatMap((file) => {
+      const entry = before.get(composed(file.path));
+      const kind = kindOf(file, entry);
+      return kind === null ? [] : [{ kind, path: file.path, withoutPatch: null, file, entry }];
+    });
+    const changed = found.filter(({ kind }) => kind === 'changed');
+    const notes = await history.contentsOf(idsOf(changed.filter(({ entry }) => entry.size <= MOST_NOTE_BYTES)));
+    const free = await history.freeEndsAmong(changed.filter(({ path, entry }) => idOf(withPlainEnds(readFileSync(join(copy, path))), entry) === entry.id).map(({ path }) => path));
+    return found.filter((change) => !isKeptElsewhere(change, notes) && !free.has(change.path));
+  };
+
+  // Finds what is not in the copy: the deleted files, and the places that nobody compared.
+  const absencesOf = async (outside, before, kept) => {
+    const holderOf = holderAmong(outside.map(({ path }) => composed(path)));
+    const absent = Array.from(before).filter(([name, { path }]) => !known.has(name) && isCovered(read, path));
+    const holders = new Set(absent.map(([name]) => holderOf(name)));
+    const sparse = new Map(kept.filter(({ path, isSparse }) => isSparse && !known.has(composed(path)) && isCovered(read, path)).map((entry) => [composed(entry.path), entry]));
+    const gone = absent.filter(([name]) => holderOf(name) === undefined && !sparse.has(name)).map(([, entry]) => entry);
+    const ignored = await history.ignoredAmong([...outside, ...gone].map(({ path }) => path));
+    // The inner data of a repository matters only when git keeps it like other files.
+    const matters = ({ path, reason }) => holders.has(composed(path)) || (reason !== 'git' && !ignored.has(path));
+    // What is still in the project passed the rules when it was copied. What is gone is measured by them here.
+    const reasonOf = (path) => reasonAgainst(path) ?? (isClosed(path) ? 'closed' : null) ?? (ignored.has(path) ? 'ignored' : null);
+    return [
+      ...gone.map((entry) => ({ kind: 'deleted', path: entry.path, withoutPatch: reasonOf(entry.path), entry })),
+      ...outside.filter(matters).map(({ path, reason }) => ({ kind: 'unknown', path, withoutPatch: reason })),
+      ...Array.from(sparse).filter(([name, { id }]) => before.get(name)?.id !== id).map(([, { path }]) => ({ kind: 'unknown', path, withoutPatch: 'sparse' })),
+    ];
   };
 
   return async (commit) => {
-    const recorded = commit === null ? [] : await history.filesAt(commit);
-    const entries = recorded.filter(({ path }) => inProject(path)).map((entry) => ({ ...entry, path: entry.path.split('/').slice(depth).join('/') }));
-    const before = new Map(entries.filter(({ mode }) => mode.startsWith('100')).map((entry) => [composed(entry.path), entry]));
+    const entries = commit === null ? [] : await history.filesAt(commit);
+    const before = new Map(entries.filter(({ type }) => type === 'blob').map((entry) => [composed(entry.path), entry]));
+    const kept = await history.keptNow();
     // The files of a submodule belong to a history of their own.
-    const modules = entries.filter(({ type }) => type === 'commit').map(({ path }) => `${composed(path)}/`);
-    const files = manifest.files.filter(({ path, git }) => git !== 'ignored' && !modules.some((folder) => composed(path).startsWith(folder)));
-    const present = files.map((file) => ({ kind: kindOf(file, before.get(composed(file.path))), path: file.path, file, entry: before.get(composed(file.path)) }));
-    const differing = present.filter(({ kind }) => kind !== null);
-    const notes = await history.contentsOf(idsOf(differing.filter(({ entry }) => entry !== undefined && entry.size <= MOST_NOTE_BYTES)));
-    const known = new Set(manifest.files.map(({ path }) => composed(path)));
-    const gone = Array.from(before).filter(([name, { path }]) => !known.has(name) && isCovered(read, path) && !isThere(join(root, path)));
-    return [...differing.filter((change) => !isKeptElsewhere(change, notes)), ...gone.map(([, entry]) => ({ kind: 'deleted', path: entry.path, entry }))].sort((one, other) => (one.path < other.path ? -1 : 1));
+    const modules = Array.from(new Set([...entries, ...kept].filter(({ type, path }) => type === 'commit' && isCovered(read, `${path}/`)).map(({ path }) => `${path}/`)));
+    const moduleOf = holderAmong(modules.map((path) => composed(path)));
+    const isOwn = ({ path }) => moduleOf(composed(path)) === undefined;
+    return [
+      ...(await differencesOf(manifest.files.filter((file) => isOwn(file) && (file.git !== 'ignored' || before.has(composed(file.path)))), before)),
+      ...(await absencesOf(manifest.leftOut.filter((place) => isOwn(place) && place.reason !== 'missing'), before, kept)),
+      ...modules.map((path) => ({ kind: 'unknown', path, withoutPatch: 'repository' })),
+    ].sort((one, other) => (one.path < other.path ? -1 : 1));
   };
 };
 
-const NOTHING = 'Nothing changed since';
+const isChange = ({ kind }) => kind !== 'unknown';
+
+const nothingSince = (about, found) => {
+  if (found.length === 0) return `Nothing changed since ${about}.`;
+  const places = found.length === 1 ? '1 file or folder that stays out of it was' : `${found.length} files or folders that stay out of it were`;
+  return `Nothing in the copy changed since ${about}. ${places} not compared.`;
+};
 
 /**
  * Chooses the commit from which the changes count.
@@ -111,18 +141,18 @@ const chooseBase = async ({ scope, base }, history, compareWith) => {
   if (!isAboutBranch) {
     const about = head === null ? 'the beginning, because nothing was committed yet' : 'the last commit';
     const found = await compareWith(head);
-    if (found.length > 0) return { commit: head, about, found };
-    if (scope === 'uncommitted' || head === null) stop('view_unavailable', `${NOTHING} ${about}.`, 'Change something first, or name an earlier base.');
+    if (found.some(isChange)) return { commit: head, about, found };
+    if (scope === 'uncommitted' || head === null) stop('view_unavailable', nothingSince(about, found), 'Change something first, or name an earlier base.');
   }
   if (head === null) stop('view_unavailable', 'This branch has no commit yet.', 'Ask for the changes that are not committed.');
   const from = base === null ? await history.usualBase() : { name: base, commit: await history.commitAt(base) };
-  if (from === null) stop('view_unavailable', `${isAboutBranch ? '' : `${NOTHING} the last commit, and `}the branch from which this one comes is not known.`, 'Name it as the base.');
+  if (from === null) stop('view_unavailable', isAboutBranch ? 'The branch from which this one comes is not known.' : 'The copy shows no change since the last commit, and the branch from which this one comes is not known.', 'Name it as the base.');
   if (from.commit === null) stop('view_unavailable', 'The project has no commit with the name of the base.', 'Name a branch, a tag or a commit that is there.');
   const commit = await history.ancestorOf(head, from.commit);
   if (commit === null) stop('view_unavailable', 'This branch and the base have no commit in common.', 'Name another base.');
   const about = `this branch left ${from.name}`;
   const found = await compareWith(commit);
-  return found.length > 0 ? { commit, about, found } : stop('view_unavailable', `${NOTHING} ${about}.`, 'Change something first, or name an earlier base.');
+  return found.some(isChange) ? { commit, about, found } : stop('view_unavailable', nothingSince(about, found), 'Change something first, or name an earlier base.');
 };
 
 const write = (folder, path, content, isExecutable) => {
@@ -144,24 +174,24 @@ const patchBetween = async (scratch, env, until) => {
   return code === 0 || code === 1 ? bytes : stop('view_unavailable', 'Git could not write the patch of what changed.', 'Try again, or ask for fewer changes.');
 };
 
-// Chooses what the patch shows. The first files get the room that is there.
-const choosePatched = (found, isClosed, limits) => {
+// Takes out of the patch what is too large for it. The first files get the room that is there.
+const withoutLarge = (found, limits) => {
   let left = limits.allBytes;
   return found.map((change) => {
+    if (change.withoutPatch !== null) return change;
     const sizes = [change.file?.bytes ?? 0, change.entry?.size ?? 0];
-    // What is still in the project passed the rules when it was copied. What is gone is measured by them here.
-    const reason = change.kind === 'deleted' ? reasonAgainst(change.path) ?? (isClosed(change.path) ? 'closed' : null) : null;
-    const isLarge = Math.max(...sizes) > limits.fileBytes || sizes[0] + sizes[1] > left;
-    if (reason === null && !isLarge) left -= sizes[0] + sizes[1];
-    return { ...change, withoutPatch: reason ?? (isLarge ? 'large' : null) };
+    if (Math.max(...sizes) > limits.fileBytes || sizes[0] + sizes[1] > left) return { ...change, withoutPatch: 'large' };
+    left -= sizes[0] + sizes[1];
+    return change;
   });
 };
 
 /**
  * Writes what changed in a project beside its copy.
  *
- * The list names every change that the rights of the task cover. The patch leaves out large files,
- * and deleted ones that no view may show; the list says so for each.
+ * The list names every change that the rights of the task cover, and every place that nobody could
+ * compare because it is not in the copy. The patch leaves out large files, and deleted ones that no
+ * view may show; the list says so for each.
  *
  * @param {{root: string, read: readonly string[], closed: readonly string[], manifest: import('./project-view.mjs').ViewManifest}} view - The real path of the project, the right to read, the places that the rules of the user close, and what the copy holds.
  * @param {{scope: 'auto' | 'uncommitted' | 'branch', base: string | null}} wanted - Since when: the last commit, or since the branch left its base. `auto` takes the first of them that shows a change.
@@ -175,9 +205,10 @@ export const writeChanges = async ({ root, read, closed, manifest }, wanted, { c
   try {
     const place = repositoryOf(root);
     if (place === null) stop('view_unavailable', 'The project has no history in git, so nobody can tell what changed.', 'Ask without the changes, or work in a project with a history.');
-    const history = historyOf(place.top, env, limits.gitMs);
-    const { commit, about, found } = await chooseBase(wanted, history, comparerOf({ root, copy, place, history }, { read, manifest }));
-    const changes = choosePatched(found, isClosedBy(closed), limits);
+    const history = historyOf(place, env, limits.gitMs);
+    if (!(await history.isOwn())) stop('view_unavailable', 'The history that git finds for this project lies outside of it.', 'Ask without the changes. A submodule and a repository that shares its objects with another one cannot show them; a worktree of "git worktree add" can.');
+    const { commit, about, found } = await chooseBase(wanted, history, comparerOf({ copy, history }, { read, closed, manifest }));
+    const changes = withoutLarge(found, limits);
     const patched = changes.filter(({ withoutPatch }) => withoutPatch === null);
     const contents = await history.contentsOf(idsOf(patched.filter(({ entry }) => entry !== undefined)));
 

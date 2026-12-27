@@ -88,6 +88,20 @@ test('a conversation that was shown a file that is gone ends when a rule closes 
   assert.equal((await place.call('start', { request: asked(goOn) })).code, 'resume_outdated');
 });
 
+test('a conversation goes on when a closed file was only named to it, and the report says what nobody compared', async (t) => {
+  const place = reviewed(t);
+  fill(place.home, { '.gemini/antigravity-cli/settings.json': JSON.stringify({ permissions: { deny: ['read_file(README.md)'] } }) });
+  rmSync(`${place.project}/README.md`);
+  fill(place.project, { 'new.pem': 'SECRET' });
+  const { task } = await place.through({ ...REVIEW, task: { id: 'mine' } });
+  assert.equal((await answerOf(place, task)).given['changes.txt'], 'deleted README.md (not in the patch: closed)\nunknown new.pem (not in the patch: secret)\nchanged src/sum.js\n');
+  const { openPoints } = await place.call('result', { task });
+  assert.deepEqual(openPoints.filter((point) => /named to agy|is not known/.test(point)), ['1 changed files are named to agy, but not shown in the patch.', 'Whether 1 files or folders changed is not known, because they stayed out of the copy.']);
+  // Whether there is also room for it is another question, which comes later.
+  const goOn = await place.call('start', { request: asked({ task: { id: 'mine', attempt: 2 }, resume: 1, text: 'Go on.' }) });
+  assert.ok(goOn.ok || goOn.code === 'quota_exceeded', goOn.reason);
+});
+
 test('a review never lets the project start a program', async (t) => {
   const place = reviewed(t);
   const env = gitEnv(place.base);

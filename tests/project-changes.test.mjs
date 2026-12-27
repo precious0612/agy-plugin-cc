@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { writeChanges } from '../plugins/agy/scripts/lib/project-changes.mjs';
@@ -83,7 +83,7 @@ test('a project without a commit shows everything as new, and one without change
   ];
   const place = historyIn(t, { a: '1' });
   git(place.root, ['branch', '-M', 'odd'], place.env);
-  refusals.push([await changesIn(place), /^Nothing changed since the last commit\./], [await changesIn(place, AUTO), /^Nothing changed since the last commit, and the branch from which/], [await changesIn(place, { scope: 'branch', base: null }), /^the branch from which/]);
+  refusals.push([await changesIn(place), /^Nothing changed since the last commit\./], [await changesIn(place, AUTO), /^The copy shows no change since the last commit, and the branch from which/], [await changesIn(place, { scope: 'branch', base: null }), /^The branch from which/]);
   refusals.push([await changesIn(place, since('nothing')), /no commit with the name of the base/], [await changesIn(place, since('odd')), /^Nothing changed since this branch left odd\./]);
   // Another content, because two equal commits of one second would be the same commit.
   git(place.root, ['checkout', '-q', '--orphan', 'other'], place.env);
@@ -94,29 +94,128 @@ test('a project without a commit shows everything as new, and one without change
 });
 
 test('what the rights, the names or the rules of the user close stays closed, also when it is gone', async (t) => {
-  const place = historyIn(t, { 'src/a': '1', 'docs/b': '1', '.env': 'SECRET=1', 'keys/id_rsa': 'SECRET', 'notes/private.txt': 'SECRET', '.agents/hooks.json': 'SECRET', 'old/c': '1' });
-  for (const path of ['.env', 'keys/id_rsa', 'notes/private.txt', '.agents/hooks.json', 'old/c']) rmSync(join(place.root, path));
-  fill(place.root, { 'src/a': '2', 'docs/b': '2', '.env.local': 'SECRET=2' });
+  const place = historyIn(t, { 'src/a': '1', 'docs/b': '1', '.env': 'SECRET=1', 'keys/id_rsa': 'SECRET', 'notes/private.txt': 'SECRET', '.agents/hooks.json': 'SECRET', 'old/c': '1', 'local.json': 'SECRET', 'ruled.txt': 'kept by git' });
+  for (const path of ['.env', 'keys/id_rsa', 'notes', '.agents', 'old/c', 'local.json', 'ruled.txt']) rmSync(join(place.root, path), { recursive: true });
+  // Git ignores the first of them from now on. The other one it keeps, whatever the rule says.
+  git(place.root, ['rm', '-q', '--cached', 'local.json'], place.env);
+  fill(place.root, { 'src/a': '2', 'docs/b': '2', '.gitignore': 'local.json\nruled.txt\n' });
   const whole = await changesIn(place, UNCOMMITTED, { closed: ['notes'] });
-  assert.deepEqual(whole.named, ['deleted .agents/hooks.json extension', 'deleted .env secret', 'changed docs/b', 'deleted keys/id_rsa secret', 'deleted notes/private.txt closed', 'deleted old/c', 'changed src/a']);
-  assert.ok(!whole.patch.includes('SECRET'));
+  assert.deepEqual(whole.named, [
+    'deleted .agents/hooks.json extension', 'deleted .env secret', 'new .gitignore', 'changed docs/b', 'deleted keys/id_rsa secret', 'deleted local.json ignored', 'deleted notes/private.txt closed', 'deleted old/c', 'deleted ruled.txt', 'changed src/a',
+  ]);
+  assert.ok(!whole.patch.includes('SECRET') && whole.patch.includes('-kept by git'));
   assert.deepEqual((await changesIn(place, UNCOMMITTED, { rights: rightsTo('src/') })).named, ['changed src/a']);
   // A folder inside the repository sees its own files alone, by their names in it.
   const inner = { ...place, root: join(place.root, 'src') };
   assert.deepEqual((await changesIn(inner)).named, ['changed a']);
 });
 
+test('what stays out of the copy is named as not compared, and nothing says that it did not change', async (t) => {
+  const place = historyIn(t, { 'a.js': '1', '.npmrc': 'SECRET=1', '.agents/hooks.json': 'SECRET', 'mine/x.js': '1', 'run.js': '1', 'kept.json': 'SECRET', x: '1', gone: { link: 'a.js' }, way: { link: 'a.js' } });
+  const { root, env } = place;
+  const closed = { closed: ['mine'] };
+  for (const path of ['run.js', 'gone', 'way']) rmSync(join(root, path));
+  git(root, ['rm', '-q', '--cached', 'kept.json'], env);
+  // A rule that git does not know yet would be a change itself.
+  writeFileSync(join(root, '.git', 'info', 'exclude'), 'kept.json\ndist/\n.env\n');
+  fill(root, { '.npmrc': 'SECRET=2', '.agents/hooks.json': 'SECRET 2', 'mine/x.js': '2', 'new.pem': 'SECRET', 'run.js': { link: '/etc/hosts' }, way: { link: 'x' }, '.env': 'SECRET', 'dist/out.js': 'SECRET' });
+  const outside = ['unknown .agents/ extension', 'unknown .npmrc secret', 'unknown kept.json ignored', 'unknown mine/ closed', 'unknown new.pem secret', 'unknown run.js link', 'unknown way link'];
+  const alone = historyIn(t, { 'a.js': '1', '.npmrc': 'SECRET=1' });
+  checkRefusal(await changesIn(alone), alone.base, 'view_unavailable', /^Nothing in the copy changed since the last commit\. 1 file or folder that stays out of it was not compared\.$/);
+  const first = await changesIn(place, UNCOMMITTED, closed);
+  assert.deepEqual(first.named, [...outside, 'deleted gone'].sort((one, two) => (one.split(' ')[1] < two.split(' ')[1] ? -1 : 1)));
+  rmSync(join(root, 'x'));
+  fill(root, { 'x/y': '2' });
+  const second = await changesIn(place, UNCOMMITTED, closed);
+  assert.deepEqual(second.named.filter((line) => !outside.includes(line)), ['deleted gone', 'deleted x', 'new x/y']);
+  assert.ok(!second.patch.includes('SECRET'));
+  assert.match(second.list, /^unknown mine\/ \(not in the patch: closed\)$/m);
+});
+
+test('a file that is not checked out is not deleted, and is named when it differs', async (t) => {
+  const place = historyIn(t, { 'src/a.js': '1', 'other/big.js': '1', 'other/same.js': '1' });
+  const { root, env } = place;
+  fill(root, { 'other/big.js': '2', 'other/new.js': '1' });
+  commit(root, env, '.');
+  git(root, ['sparse-checkout', 'set', 'src'], env);
+  assert.equal(existsSync(join(root, 'other')), false);
+  checkRefusal(await changesIn(place), place.base, 'view_unavailable', /^Nothing changed since the last commit\.$/);
+  fill(root, { 'src/a.js': '2' });
+  assert.deepEqual((await changesIn(place)).named, ['changed src/a.js']);
+  assert.deepEqual((await changesIn(place, since('HEAD~1'))).named, ['unknown other/big.js sparse', 'unknown other/new.js sparse', 'changed src/a.js']);
+  // A file that somebody wrote there nevertheless is compared like any other.
+  fill(root, { 'other/same.js': '3' });
+  assert.deepEqual((await changesIn(place)).named, ['changed other/same.js', 'changed src/a.js']);
+});
+
+test('other line ends are a change, unless a rule or a setting lets git write them', async (t) => {
+  const endsIn = async (attributes, settings = []) => {
+    const place = historyIn(t, { 'run.sh': '#!/bin/sh\necho\n', '.gitattributes': attributes });
+    for (const setting of settings) git(place.root, ['config', ...setting], place.env);
+    fill(place.root, { 'run.sh': '#!/bin/sh\r\necho\r\n' });
+    const { named = [] } = await changesIn(place);
+    return named;
+  };
+  const converted = [['core.autocrlf', 'input']];
+  for (const [attributes, settings] of [['# none\n'], ['*.sh -text\n', converted], ['# none\n', [['core.autocrlf', 'false']]]]) assert.deepEqual(await endsIn(attributes, settings), ['changed run.sh'], attributes);
+  for (const [attributes, settings] of [['*.sh text\n'], ['* text=auto\n'], ['*.sh eol=crlf\n'], ['# none\n', converted], ['# none\n', [['core.autocrlf', 'TRUE']]]]) assert.deepEqual(await endsIn(attributes, settings), [], attributes);
+});
+
+test('only the history of the project itself is read, wherever its .git leads', async (t) => {
+  const other = historyIn(t, { 'private/keys.txt': 'FOREIGN' });
+  const theirs = join(realpathSync(other.root), '.git');
+  const strangers = {
+    'a file that leads there': (own) => { rmSync(own, { recursive: true }); writeFileSync(own, `gitdir: ${theirs}\n`); },
+    'a link that leads there': (own) => { rmSync(own, { recursive: true }); fill(join(own, '..'), { '.git': { link: theirs } }); },
+    'a repository that takes everything from there': (own) => writeFileSync(join(own, 'commondir'), `${theirs}\n`),
+    'a repository with its records there': (own) => { for (const name of ['objects', 'refs']) { rmSync(join(own, name), { recursive: true }); fill(own, { [name]: { link: join(theirs, name) } }); } },
+    'a repository that borrows its objects there': (own) => { rmSync(join(own, 'refs'), { recursive: true }); fill(own, { refs: { link: join(theirs, 'refs') }, 'objects/info/alternates': `${join(theirs, 'objects')}\n` }); },
+    'a repository with one folder of objects there': (own) => { for (const name of readdirSync(join(theirs, 'objects'))) { rmSync(join(own, 'objects', name), { recursive: true, force: true }); fill(own, { [`objects/${name}`]: { link: join(theirs, 'objects', name) } }); } },
+  };
+  for (const [name, plant] of Object.entries(strangers)) {
+    const place = historyIn(t, { 'readme.md': '1' });
+    plant(join(realpathSync(place.root), '.git'));
+    fill(place.root, { 'readme.md': '2' });
+    const answer = await changesIn(place);
+    assert.equal(answer.ok, false, name);
+    checkRefusal(answer, place.base, 'view_unavailable', /^The history that git finds for this project lies outside of it\.$/);
+  }
+  // A further worktree has its records elsewhere too, but there git itself wrote down that the folder belongs to them.
+  const tree = join(other.base, 'tree');
+  git(other.root, ['worktree', 'add', '-q', tree], other.env);
+  fill(tree, { 'private/keys.txt': 'mine' });
+  assert.deepEqual((await changesIn({ ...other, root: tree })).named, ['changed private/keys.txt']);
+});
+
+test('the earlier content is the one that the commit holds, not one that replaces it', async (t) => {
+  const place = historyIn(t, { 'a.js': 'old\n', 'z.js': 'UNRELATED\n' });
+  git(place.root, ['replace', 'HEAD:a.js', 'HEAD:z.js'], place.env);
+  fill(place.root, { 'a.js': 'new\n' });
+  assert.match((await changesIn(place)).patch, /^-old\n\+new\n/m);
+});
+
 test('a file that only git writes in another way is no change', async (t) => {
   const large = 'the content that lies elsewhere';
   const note = `version https://git-lfs.github.com/spec/v1\noid sha256:${createHash('sha256').update(large).digest('hex')}\nsize ${large.length}\n`;
-  const place = historyIn(t, { 'ends.txt': 'one\ntwo\n', 'large.bin': note, 'other.bin': note, 'mod/x': 'x', 'n\u00e9.txt': '1' });
-  fill(place.root, { 'ends.txt': 'one\r\ntwo\r\n', 'large.bin': large, 'other.bin': `${large}!` });
+  const place = historyIn(t, { 'large.bin': note, 'other.bin': note, 'mod/x': 'x', 'n\u00e9.txt': '1' });
+  fill(place.root, { 'large.bin': large, 'other.bin': `${large}!` });
   renameSync(join(place.root, 'n\u00e9.txt'), join(place.root, 'ne\u0301.txt'));
   git(place.root, ['rm', '-q', '-r', '--cached', 'mod'], place.env);
   addSubmodule(place.root, place.env, 'mod');
   commit(place.root, place.env, 'mod');
   writeFileSync(join(place.root, 'mod', 'x'), 'a change in another history');
-  assert.deepEqual((await changesIn(place)).named, ['changed other.bin']);
+  assert.deepEqual((await changesIn(place)).named, ['unknown mod/ repository', 'changed other.bin']);
+  // One that nobody has committed yet is a history of its own as well, also with a file that stays out of the copy.
+  fill(place.root, { 'more/y': 'y', 'more/.npmrc': 'SECRET' });
+  addSubmodule(place.root, place.env, 'more');
+  assert.deepEqual((await changesIn(place)).named, ['unknown mod/ repository', 'unknown more/ repository', 'changed other.bin']);
+});
+
+test('a committed folder with the inner data of a repository is not called deleted', async (t) => {
+  const place = historyIn(t, { a: '1', 'sample/HEAD': 'x', 'sample/refs/x': 'x', 'sample/objects/x': 'SECRET' });
+  fill(place.root, { a: '2' });
+  const { named, patch } = await changesIn(place);
+  assert.deepEqual([named, patch.includes('SECRET')], [['changed a', 'unknown sample/ git'], false]);
 });
 
 test('files that are too large are named and not shown, and the limit for all counts both sides', async (t) => {
@@ -155,9 +254,9 @@ test('no program that the project names is started, and nothing in the project c
 });
 
 test('git that is missing, fails, is cut off or takes too long gives a refusal and no half list', async (t) => {
-  const place = historyIn(t, { a: '1', b: '1' });
-  fill(place.root, { a: '2' });
-  const answers = [['*ls-tree*', 'exit 1'], ['*ls-tree*', 'printf "100644 blob 12"'], ['*cat-file*', 'exit 1'], ['*cat-file*', 'printf "x missing\\n"'], ['*rev-parse*HEAD*', 'exit 0'], ['*rev-parse*HEAD*', 'exit 128'], ['*no-index*', 'exit 2'], ['*ls-tree*', 'exec sleep 30']];
+  const place = historyIn(t, { a: '1', b: '1', c: '1\n' });
+  fill(place.root, { a: '2', c: '1\r\n', '.env': 'out of the copy' });
+  const answers = [['*worktree*', 'exit 1'], ['*--git-path*', 'exit 1'], ['*ls-files*', 'exit 1'], ['*check-ignore*', 'exit 128'], ['*check-ignore*', 'echo "warning: unable to access x" >&2; exit 1'], ['*check-attr*', 'exit 1'], ['*autocrlf*', 'exit 3'], ['*ls-tree*', 'exit 1'], ['*ls-tree*', 'printf "100644 blob 12"'], ['*cat-file*', 'exit 1'], ['*cat-file*', 'printf "x missing\\n"'], ['*rev-parse*HEAD*', 'exit 0'], ['*rev-parse*HEAD*', 'exit 128'], ['*no-index*', 'exit 2'], ['*ls-tree*', 'exec sleep 30']];
   for (const [index, [pattern, answer]] of answers.entries()) {
     const scripted = { ...place, base: join(place.base, String(index)) };
     mkdirSync(scripted.base);

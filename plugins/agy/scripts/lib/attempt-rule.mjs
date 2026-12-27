@@ -83,8 +83,8 @@ export const conversationFor = (look, { attempt, resume }, answerOf, isClosed) =
   const conversation = answers[members.indexOf(resume)]?.report.facts?.conversationId;
   const isReceived = records.some((record) => record.kind === 'received' && record.attempt === resume);
   if (answers.includes(null) || !isReceived || !isConversation(conversation)) return refuse('resume_unavailable', 'That attempt left no conversation that can go on.');
-  // A change also shows the earlier content of a file, and of one that is gone.
-  const offered = answers.flatMap(({ given }) => [...(given?.project?.files ?? []), ...(given?.changes?.list ?? [])]);
+  // A patch also shows the earlier content of a file, and of one that is gone. A change without a patch was only named.
+  const offered = answers.flatMap(({ given }) => [...(given?.project?.files ?? []), ...(given?.changes?.list ?? []).filter(({ withoutPatch }) => withoutPatch === null)]);
   if (offered.some(({ path }) => isClosed(path))) return refuse('resume_outdated', 'A rule of yours now closes a file that the conversation was offered.', 'Start a new conversation.');
   return { ok: true, conversation };
 };

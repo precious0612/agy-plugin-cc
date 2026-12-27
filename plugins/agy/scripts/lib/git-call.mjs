@@ -11,8 +11,8 @@ const MOST_BYTES = 64 * 1024 * 1024;
 const OPTIONS = ['-c', 'core.fsmonitor='];
 // SAFETY: git would fetch a missing object through a program that the project can name as well. The first variable forbids the fetch, and the second allows no way to any other machine, also in versions that do not know the first.
 const NO_FETCH = { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' };
-// `check-ignore` takes no literal paths, and the messages must come in one language to be recognized.
-const SETTINGS = { ...NO_FETCH, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '0', LC_ALL: 'C' };
+// `check-ignore` takes no literal paths, and the messages must come in one language to be recognized. A project can name another object for each of its own, and then git would show content that no commit holds.
+const SETTINGS = { ...NO_FETCH, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '0', LC_ALL: 'C' };
 // WHY: many variables lead git to another repository, index or rule file, and new ones can come. So only those are handed on that name the configuration of the user and the programs of git itself.
 const HANDED_ON = /^GIT_(?:CONFIG(?:_\w+)?|EXEC_PATH)$/;
 

@@ -11,8 +11,9 @@ Arguments: `$ARGUMENTS`
 
 1. When the task asks for changes of files, say that agy can only read here, and ask whether it shall look for the cause and propose the change instead. Do not go on without an answer.
 2. Decide whether the work goes on with an earlier conversation:
-   - `--fresh` means no, and `--resume` means yes.
-   - With neither of them, call `status`. When the newest entry of the kind `task` for this project is completed and the task reads like its continuation, ask once with AskUserQuestion whether to go on with it or to begin anew. Otherwise begin anew.
+   - `--fresh` means no.
+   - Otherwise call `status` and take the newest entry of the kind `task` for this project that is completed. With `--resume` go on with it; when there is none, say so and stop.
+   - Without `--resume`, when the task reads like its continuation, ask once with AskUserQuestion whether to go on with it or to begin anew. Otherwise begin anew.
 3. Call `start` once with this request, and add only what the arguments name:
 
    ```json

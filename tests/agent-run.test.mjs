@@ -2,7 +2,7 @@
 /** @file Checks one run of agy with a stand-in: that exactly the text arrives, and only after agy has shown its rules, that nothing starts twice or as another program, that each rule stops a run in time, and that nothing of it is left. */
 
 import assert from 'node:assert/strict';
-import { chmodSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -38,7 +38,8 @@ test('agy gets exactly the text, once, after one question for its version and on
 test('a program that was exchanged or taken away gets no text, whenever that happens', async (t) => {
   const exchanged = async (at) => {
     const place = placeOf(t);
-    const exchange = () => { const text = readFileSync(place.program, 'utf8'); rmSync(place.program); writeFileSync(place.program, `${text}# another one\n`); chmodSync(place.program, 0o755); };
+    // In one step, because a start that is under way must find one of the two programs.
+    const exchange = () => { const other = `${place.program}.other`; writeFileSync(other, `${readFileSync(place.program, 'utf8')}# another one\n`, { mode: 0o755 }); renameSync(other, place.program); };
     let asked = 0;
     const port = {
       ask: () => { asked += 1; if (asked === at) exchange(); return 'go'; },

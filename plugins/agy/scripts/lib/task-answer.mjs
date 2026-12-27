@@ -61,6 +61,8 @@ export const leftBy = (state, view, attempt) => {
 };
 
 const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+// WHY: agy also writes a place as an address, in which a space and many letters look different.
+const inBothSpellings = (path) => `(?:${[path, encodeURI(path)].map(literally).join('|')})`;
 
 /**
  * Builds what shows the places of the private copy as places of the project.
@@ -72,8 +74,8 @@ const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$
  * @returns {(text: string) => string} Changes a text that agy wrote.
  */
 export const placesShown = (state, key) => {
-  const copy = new RegExp(String.raw`(?:file://)?${literally(areaFolder(state, key, 'work'))}/run-\d+/files(?:/project)?(/|(?![\w.-]))`, 'g');
-  const data = new RegExp(String.raw`${literally(dirname(state.folder))}(?:/[\w./-]*)?`, 'g');
+  const copy = new RegExp(String.raw`(?:file://)?${inBothSpellings(areaFolder(state, key, 'work'))}/run-\d+/files(?:/project)?(/|(?![\w.-]))`, 'g');
+  const data = new RegExp(String.raw`${inBothSpellings(dirname(state.folder))}(?:/[\w./-]*)?`, 'g');
   return (text) => text.replaceAll(copy, (_, slash) => (slash === '/' ? '' : '.')).replaceAll(data, '<plugin data>');
 };
 

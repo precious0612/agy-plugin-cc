@@ -124,7 +124,8 @@ const openPointsOf = (checks, { form, left }, reached, isOver) => {
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
   const { given, report } = left.content ?? {};
   const out = given?.project?.leftOut.length ?? 0;
-  const unseen = given?.changes?.list.filter(({ withoutPatch }) => withoutPatch !== null).length ?? 0;
+  const uncompared = given?.changes?.list.filter(({ kind }) => kind === 'unknown').length ?? 0;
+  const unseen = (given?.changes?.list.filter(({ withoutPatch }) => withoutPatch !== null).length ?? 0) - uncompared;
   const { decodeFailures = 0 } = report?.facts ?? {};
   return [
     [failed('notice'), 'This attempt started without a notice. Its effects are listed here, and no notice is added afterwards.'],
@@ -135,6 +136,7 @@ const openPointsOf = (checks, { form, left }, reached, isOver) => {
     [form.omitted.length > 0, `The task ran without a part of these rights: ${form.omitted.join(', ')}.`],
     [out > 0, `${out} files or folders of the project stayed out of the copy.`],
     [unseen > 0, `${unseen} changed files are named to agy, but not shown in the patch.`],
+    [uncompared > 0, `Whether ${uncompared} files or folders changed is not known, because they stayed out of the copy.`],
     [decodeFailures > 0, `${decodeFailures} lines of agy could not be read.`],
   ].filter(([isOpen]) => isOpen).map(([, sentence]) => sentence);
 };

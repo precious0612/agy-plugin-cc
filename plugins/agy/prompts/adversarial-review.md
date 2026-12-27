@@ -35,6 +35,7 @@ Prioritize the kinds of failures that are expensive, dangerous, or hard to detec
 <review_method>
 Read the list and the whole patch first. The project holds the full code after the changes, so read further files there when a finding needs more context.
 Look at a file that the list calls "not in the patch: large" in the project itself.
+Name the lines of the list that begin with "unknown" in your summary, because you could not look at them.
 Actively try to disprove the change.
 Look for violated invariants, missing guards, unhandled failure paths, and assumptions that stop being true under stress.
 Trace how bad inputs, retries, concurrent actions, or partially completed operations move through the code.

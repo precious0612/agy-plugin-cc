@@ -9,6 +9,7 @@ import { joined, run } from '../../plugins/agy/examples/client.mjs';
 import { textDigest } from '../../plugins/agy/scripts/lib/canonical.mjs';
 import { giveBack, note } from '../../plugins/agy/scripts/lib/space.mjs';
 import { openState } from '../../plugins/agy/scripts/lib/state-root.mjs';
+import { placesShown } from '../../plugins/agy/scripts/lib/task-answer.mjs';
 import { waitFor } from '../helpers.mjs';
 import { asked, callerAt, replying, served } from '../operations-stage.mjs';
 import { NEEDS_LIST, answering, seenBy, signInAt } from '../run-stage.mjs';
@@ -508,6 +509,13 @@ test(nameOf('A8-22'), async (t) => {
   const [object] = /"object": ?"([0-9a-f]{16})"/.exec(objects).slice(1);
   for (const internal of [place.base, key, object, JSON.parse(readFileSync(join(place.data, 'state', 'tasks', key, 'journal', '000001.json'), 'utf8')).record.sealed.instance]) assert.ok(!said.includes(internal), internal);
   assert.doesNotMatch(said, /"pid"/);
+});
+
+test('a place that agy writes as an address is shown as a place of the project too', () => {
+  const shown = placesShown({ folder: '/home/me/My Dät/plugin/state' }, 'key');
+  for (const place of ['/home/me/My Dät/plugin', '/home/me/My%20D%C3%A4t/plugin']) {
+    assert.equal(shown(`See file://${place}/work/key/run-2/files/project/src/a.js:3 and ${place}/state/tasks/key.`), 'See src/a.js:3 and <plugin data>');
+  }
 });
 
 test(nameOf('A8-26'), async (t) => {

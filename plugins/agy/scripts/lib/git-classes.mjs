@@ -8,9 +8,12 @@ import { changed, isDenied } from './read-whole.mjs';
 
 const CLOSED_FOLDER =/^warning: could not open directory '(?<path>.+)': (?:Permission denied|Operation not permitted)$/;
 
-const ENTRY = /^(?<tag>\S) (?<mode>\d+) (?<id>[0-9a-f]+) \d\t(?<path>.+)$/s;
-const LINK_MODE = '160000';
-const NOT_CHECKED_OUT = 'S';
+/** An entry of `ls-files --stage -t`: the files that git keeps, with a tag for each. */
+export const ENTRY = /^(?<tag>\S) (?<mode>\d+) (?<id>[0-9a-f]+) \d\t(?<path>.+)$/s;
+/** The mode of a submodule. */
+export const LINK_MODE = '160000';
+/** The tag of a file that git keeps and has left out of the folder on purpose. */
+export const NOT_CHECKED_OUT = 'S';
 
 const isClosedFolder = (place) => {
   if (!lstatSync(place).isDirectory()) return false;
@@ -41,15 +44,27 @@ const areHarmless = (top, complaints) => Array.from(new Set(complaints)).every((
   return true;
 });
 
-const isSamePlace = (one, two) => {
+/**
+ * Tells whether two paths lead to the same entry of the disk, without following a link at their end.
+ *
+ * @param {string} one - The first path.
+ * @param {string} two - The second path.
+ * @returns {boolean} False also when one of them does not exist.
+ */
+export const isSamePlace = (one, two) => {
   const [first, second] = [one, two].map((place) => lstatSync(place, { bigint: true, throwIfNoEntry: false }));
   return first !== undefined && first.dev === second?.dev && first.ino === second.ino;
 };
 
 const composed = (path) => path.normalize('NFC');
 
-// Makes a path of the repository relative to a folder in it: an empty text for the folder itself and for one above it, and nothing for a path beside it.
-const relativeIn = (within) => {
+/**
+ * Prepares paths of a repository for a folder in it.
+ *
+ * @param {string} within - The folder, relative to the top, with a slash at its end; an empty text for the top itself.
+ * @returns {(path: string) => string[]} Makes one path relative to the folder: an empty text for the folder itself and for one above it, and nothing at all for a path beside it.
+ */
+export const relativeIn = (within) => {
   const depth = within.split('/').length - 1;
   return (path) => {
     if (composed(path).startsWith(composed(within)) && path !== './') return [path.split('/').slice(depth).join('/')];
@@ -131,8 +146,8 @@ export const askerOf = (env) => {
     const [entries, untracked, ignored] = lists;
     const kept = entries.map((entry) => ENTRY.exec(entry).groups);
     const relativeTo = relativeIn(within);
-    const pathsOf = (isWanted) => kept.filter(isWanted).flatMap(({ path }) => relativeTo(path));
-    return { tracked: pathsOf(({ mode }) => mode !== LINK_MODE), links: pathsOf(({ mode }) => mode === LINK_MODE), untracked: untracked.flatMap(relativeTo), ignored: ignored.flatMap(relativeTo) };
+    const pathsOf = (isLink) => kept.filter(({ mode }) => (mode === LINK_MODE) === isLink).flatMap(({ path }) => relativeTo(path));
+    return { tracked: pathsOf(false), links: pathsOf(true), untracked: untracked.flatMap(relativeTo), ignored: ignored.flatMap(relativeTo) };
   };
 
   const callFor = (timeoutMs) => ({ ...git, until: performance.now() + timeoutMs });

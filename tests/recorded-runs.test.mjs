@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Runs the recorded answers of a real agy to a review again and checks that each gets the one end that it deserves. */
+/** @file Replays recordings of agy, raw ones and ones that were derived from its runs, and checks that each gets the one end that it deserves. */
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -10,6 +10,21 @@ import { PLUGIN_ROOT } from './helpers.mjs';
 import { answering, placeOf, runHere, seenBy } from './run-stage.mjs';
 
 const { $comment, ...SCHEMA } = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'schemas', 'review-output.schema.json'), 'utf8'));
+
+// The raw recordings. No form was demanded of these answers. The last two ran in another mode than the ordered one.
+const RAW = {
+  '1.5.20/review-readonly-sp12': 'completed ok', '1.5.25/seed-sp11s': 'completed ok', '1.5.20/error-unknown-tools-sp08t': 'failed agent_error',
+  '1.5.25/task-write-sandbox-sp13': 'refused rights_unconfirmed', '1.5.25/task-write-sandbox-path-sp13b': 'refused rights_unconfirmed',
+};
+for (const [fixture, end] of Object.entries(RAW)) {
+  test(`a raw recording ends as ${end}: ${fixture}`, async (t) => {
+    const place = placeOf(t, { fixture });
+    const { report } = await runHere(place);
+    const { outcome, code } = endOf(report);
+    assert.equal(`${outcome} ${code}`, end);
+    assert.equal(seenBy(place).texts.length, outcome === 'refused' ? 0 : 1);
+  });
+}
 
 const RECORDED = {
   'completed ok': ['review-schema-sp07'],

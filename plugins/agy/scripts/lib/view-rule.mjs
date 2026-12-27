@@ -121,14 +121,25 @@ export const foldersAbove = (entry) => {
 };
 
 /**
- * Prepares the question whether a path lies in a place that nobody could read, so that nothing is known about it.
+ * Prepares the question which of some places holds a path.
  *
  * @param {readonly string[]} places - The places. A folder ends with a slash. One without a slash can be a folder too, when not even its kind could be found out.
+ * @returns {(path: string) => string | undefined} Gives the place that is the path itself or a folder above it, or nothing.
+ */
+export const holderAmong = (places) => {
+  const known = new Set(places);
+  return (path) => ['./', path, ...foldersAbove(path).flatMap((folder) => [folder, folder.slice(0, -1)])].find((place) => known.has(place));
+};
+
+/**
+ * Prepares the question whether a path lies in a place that nobody could read, so that nothing is known about it.
+ *
+ * @param {readonly string[]} places - The places, as `holderAmong` takes them.
  * @returns {(path: string) => boolean} Tells it for one path.
  */
 export const isHiddenBy = (places) => {
-  const hidden = new Set(places);
-  return (path) => hidden.has('./') || hidden.has(path) || foldersAbove(path).some((folder) => hidden.has(folder) || hidden.has(folder.slice(0, -1)));
+  const holderOf = holderAmong(places);
+  return (path) => holderOf(path) !== undefined;
 };
 
 /**
