@@ -49,12 +49,14 @@ const linesOf = async function* (input) {
   }
 };
 
-const writerTo = (output) => {
+// Sends one message after the other. `settled` tells when the client has taken all of them, or is gone.
+const writerTo = (output, whenGone) => {
   let [isGone, last] = [false, Promise.resolve()];
   const gone = new Promise((done) => {
     const end = () => {
       isGone = true;
       done();
+      whenGone();
     };
     output.on('error', end);
     output.on('close', end);
@@ -65,9 +67,8 @@ const writerTo = (output) => {
   };
   const send = (message) => {
     last = last.then(() => write(message));
-    return last;
   };
-  return { gone, isGone: () => isGone, send, settled: () => last };
+  return { isGone: () => isGone, send, settled: () => last };
 };
 
 const parsed = (text) => {
@@ -94,55 +95,59 @@ const parsed = (text) => {
  * @returns {Promise<void>} When all calls have ended.
  */
 export const serve = async ({ input, output, server, call, report }) => {
-  const writer = writerTo(output);
-  const [running, ends] = [new Map(), new Set()];
+  // A client that has closed its side of the output is not listened to any more.
+  const writer = writerTo(output, () => input.destroy());
+  const running = new Map();
   let isOpen = false;
 
-  const run = async (demand) => {
-    const stop = new AbortController();
-    running.set(demand.id, stop);
-    const outcome = await call(demand.name, demand.input, stop.signal).then(
-      (content) => answerTo(demand, content, server),
-      (error) => {
-        report(`The operation ${demand.name} failed (${error.code ?? error.name}).`);
-        return errorOf(demand.id, 'internal', 'The operation failed inside the server. Whether it had an effect is not known.');
-      },
-    );
+  const outcomeOf = async (demand, signal) => {
+    try {
+      return answerTo(demand, await call(demand.name, demand.input, signal), server);
+    } catch (error) {
+      report(`The operation ${demand.name} failed (${error.code ?? error.name}).`);
+      return errorOf(demand.id, 'internal', 'The operation failed inside the server. Whether it had an effect is not known.');
+    }
+  };
+
+  const run = async (demand, signal) => {
+    const outcome = await outcomeOf(demand, signal);
     // The client can use the id again as soon as it has the answer.
     running.delete(demand.id);
-    if (!stop.signal.aborted) await writer.send(outcome);
+    if (!signal.aborted) writer.send(outcome);
   };
 
   const start = (demand) => {
-    if (running.size >= MOST_CALLS) return writer.send(errorOf(demand.id, 'internal', `More than ${MOST_CALLS} calls at the same time are not served. Nothing was started.`));
-    const end = run(demand);
-    ends.add(end);
-    end.finally(() => ends.delete(end));
-    return undefined;
+    const stop = new AbortController();
+    running.set(demand.id, { stop, end: run(demand, stop.signal) });
   };
 
-  const take = (text) => {
-    const { message, fault } = parsed(text);
-    if (fault) return writer.send(fault);
+  const take = (message) => {
     const demand = demandIn(message, { isOpen, isRunning: (id) => running.has(id), server });
-    if (demand.kind === 'cancel') running.get(demand.id)?.abort();
-    if (demand.kind === 'call') return start(demand);
-    if (demand.kind !== 'answer') return undefined;
+    if (demand.kind === 'cancel') running.get(demand.id)?.stop.abort();
+    if (demand.kind === 'call' && running.size < MOST_CALLS) start(demand);
+    else if (demand.kind === 'call') writer.send(errorOf(demand.id, 'internal', `More than ${MOST_CALLS} calls at the same time are not served. Nothing was started.`));
+    if (demand.kind !== 'answer') return;
     isOpen ||= demand.opens === true;
-    return writer.send(demand.message);
+    writer.send(demand.message);
   };
 
-  // Ends the waiting for a client that has closed its side of the output.
-  writer.gone.then(() => input.destroy());
+  const takeLine = (text) => {
+    const { message, fault } = parsed(text);
+    if (fault) writer.send(fault);
+    else take(message);
+  };
+
   try {
     for await (const { text, fault } of linesOf(input)) {
       if (fault) writer.send(fault);
-      else if (text.trim() !== '') take(text);
+      else if (text.trim() !== '') takeLine(text);
       await writer.settled();
     }
   } catch (error) {
     if (!writer.isGone()) report(`The input broke off (${error.code ?? error.name}).`);
   }
-  for (const stop of running.values()) stop.abort();
-  await Promise.all(ends);
+  const left = Array.from(running.values());
+  for (const { stop } of left) stop.abort();
+  await Promise.all(left.map(({ end }) => end));
+  await writer.settled();
 };

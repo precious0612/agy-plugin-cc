@@ -67,19 +67,20 @@ test('calls run side by side, a refusal is an answer, and a failure inside the s
   const waiting = Promise.withResolvers();
   const client = connected(async (name, input) => {
     if (input.wait) await waiting.promise;
-    if (input.fail) throw Object.assign(new Error('/Users/somebody/secret'), { code: 'EIO' });
-    return { ok: !input.refuse, name };
+    if (input.fail) throw Object.assign(new Error('/home/somebody/secret'), { code: 'EIO' });
+    // An answer that cannot be written as JSON is a fault of the operation too.
+    return input.odd ? { ok: true, count: 1n } : { ok: !input.refuse, name };
   });
-  client.say(asking('slow', 'tools/call', { name: 'one', arguments: { wait: true } }), asking('no', 'tools/call', { name: 'two', arguments: { refuse: true } }), asking('bad', 'tools/call', { name: 'two', arguments: { fail: true } }), opening('o'), plain('old', 'tools/call', { name: 'one' }));
-  while (client.answers().length < 4) await turn();
+  client.say(asking('odd', 'tools/call', { name: 'one', arguments: { odd: true } }),asking('slow', 'tools/call', { name: 'one', arguments: { wait: true } }), asking('no', 'tools/call', { name: 'two', arguments: { refuse: true } }), asking('bad', 'tools/call', { name: 'two', arguments: { fail: true } }), opening('o'), plain('old', 'tools/call', { name: 'one' }));
+  while (client.answers().length < 5) await turn();
   waiting.resolve();
   const answers = Object.fromEntries((await client.finish()).map((answer) => [answer.id, answer]));
   assert.deepEqual(answers.no.result, { resultType: 'complete', content: [{ type: 'text', text: '{"ok":false,"name":"two"}' }], structuredContent: { ok: false, name: 'two' }, isError: true, _meta: INFO });
   assert.deepEqual(answers.old.result, { content: [{ type: 'text', text: '{"ok":true,"name":"one"}' }], structuredContent: { ok: true, name: 'one' }, isError: false });
   assert.equal(answers.slow.result.isError, false);
-  assert.equal(answers.bad.error.code, -32603);
+  assert.deepEqual([answers.bad.error.code, answers.odd.error.code], [-32603, -32603]);
   assert.ok(!JSON.stringify([answers.bad, client.reports]).includes('secret'));
-  assert.deepEqual(client.reports, ['The operation two failed (EIO).']);
+  assert.deepEqual(client.reports.toSorted(), ['The operation one failed (TypeError).', 'The operation two failed (EIO).']);
 });
 
 test('a cancelled call is told to stop and gets no answer, and its id is free only when it has ended', async () => {
