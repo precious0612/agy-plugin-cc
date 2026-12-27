@@ -30,12 +30,17 @@ test(nameOf('A5-01'), async (t) => {
 test(nameOf('A5-02'), async (t) => {
   const { root } = projectOf(t, FILES);
   const place = join(root, 'src/a.js');
-  const { atime, mtime } = statSync(place);
+  // Whole seconds, because a system can round a part of one.
+  const write = (text) => {
+    rmSync(place);
+    writeFileSync(place, text);
+    utimesSync(place, 1_700_000_000, 1_700_000_000);
+    const { size, mtimeMs } = statSync(place);
+    return { size, mtimeMs };
+  };
+  const first = write('a');
   const before = await takeInventory(root);
-  rmSync(place);
-  writeFileSync(place, 'A');
-  utimesSync(place, atime, mtime);
-  assert.deepEqual([statSync(place).size, statSync(place).mtimeMs], [1, mtime.getTime()]);
+  assert.deepEqual(write('A'), first, 'size and time are equal');
   const { ordinary } = compareInventories(before, await takeInventory(root));
   assert.deepEqual([ordinary.verdict, ordinary.changed, ordinary.added, ordinary.removed], ['changed', ['src/a.js'], [], []]);
 });
