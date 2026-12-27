@@ -33,9 +33,11 @@ const ends = [];
 for (const filter of [null, Buffer.from('filter')]) {
   for (let rest = 0; rest <= LARGEST_REST; rest += 1) {
     const held = occupyAll();
-    for (const descriptor of held.slice(0, rest)) closeSync(descriptor);
+    // WHY: a start needs numbers above the highest one that the host left open, so the free ones must be the highest.
+    const kept = held.length - rest;
+    for (const descriptor of held.slice(kept)) closeSync(descriptor);
     const end = endOfStart(filter);
-    for (const descriptor of held.slice(rest)) closeSync(descriptor);
+    for (const descriptor of held.slice(0, kept)) closeSync(descriptor);
     ends.push(await end);
   }
 }

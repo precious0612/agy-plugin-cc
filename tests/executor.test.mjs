@@ -7,26 +7,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, wr
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { createExecutor, endOf } from '../plugins/agy/scripts/lib/executor.mjs';
+import { endOf } from '../plugins/agy/scripts/lib/executor.mjs';
 import { toolchainProblem } from '../plugins/agy/scripts/lib/executor-toolchain.mjs';
+import { STAND_IN, prepare } from './executor-stage.mjs';
 import { makeTempDir } from './helpers.mjs';
-
-// WHY: these tests are about the executor itself; the real confinement is checked in the confinement tests.
-const STAND_IN = Object.freeze({
-  provider: (rules, program) => ({ ok: true, provider: 'stand-in', limits: ['none'], filter: null, ...program }),
-  check: async () => ({ ok: true }),
-});
-
-const prepare = (t, isolation = STAND_IN) => {
-  const root = makeTempDir(t);
-  const at = (...parts) => join(root, ...parts);
-  const config = { home: at('home'), dataRoot: at('data'), stateFolder: at('data', 'state'), workFolder: at('data', 'work'), toolchain: [at('tools')], searchPath: [at('tools', 'bin')] };
-  const [copy, scratch, checkFolder] = ['copy', 'scratch', 'check'].map((name) => at('data', 'work', 't1', name));
-  for (const path of [config.home, config.stateFolder, at('tools', 'bin'), copy, scratch, checkFolder, at('source')]) mkdirSync(path, { recursive: true });
-  const executor = createExecutor(config, isolation);
-  const shell = (line, more = {}) => ({ command: '/bin/sh', args: ['-c', line], copy, scratch, checkFolder, timeoutMs: 20_000, maxOutputBytes: 10_000, ...more });
-  return { at, config, copy, scratch, executor, shell, run: (line, more, options) => executor.run(executor.release(shell(line, more)), options) };
-};
 
 const alive = (pid) => {
   try {
@@ -184,17 +168,6 @@ test('Executor: a cancel ends the command and its children, and a second or late
   const report = await run('echo done', {}, { signal: late.signal });
   late.abort();
   assert.equal(report.ended, 'exit');
-});
-
-test('Executor: endless output stays within its bound while this process keeps working', async (t) => {
-  const { run } = prepare(t);
-  let ticks = 0;
-  const timer = setInterval(() => (ticks += 1), 20);
-  t.after(() => clearInterval(timer));
-  const report = await run('yes & yes >&2', { timeoutMs: 700, maxOutputBytes: 5000 });
-  assert.equal(report.ended, 'timeout');
-  for (const { text, cut } of [report.stdout, report.stderr]) assert.deepEqual([text.length, cut], [5000, true]);
-  assert.ok(ticks > 5, `${ticks} ticks`);
 });
 
 test('Executor: output up to the bound is complete, and one byte more is reported as cut', async (t) => {

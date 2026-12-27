@@ -45,7 +45,8 @@ test('Confined start: the description of the kernel tells which descriptor a pro
 });
 
 test('Confined start: a process without a free descriptor gets an error and stays alive', () => {
-  const run = spawnSync('/bin/sh', ['-c', 'ulimit -n 64 && exec "$@"', 'sh', process.execPath, join(REPO_ROOT, 'tests', 'confine', 'exhausted.mjs')], { encoding: 'utf8' });
+  // WHY: the limit must lie above every descriptor that the host of the tests left open.
+  const run = spawnSync('/bin/sh', ['-c', 'ulimit -n 512 && exec "$@"', 'sh', process.execPath, join(REPO_ROOT, 'tests', 'confine', 'exhausted.mjs')], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   const ends = JSON.parse(run.stdout);
   assert.deepEqual([...new Set(ends)].sort(), ['EMFILE', 'ran'], run.stdout);
