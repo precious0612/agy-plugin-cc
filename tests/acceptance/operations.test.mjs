@@ -535,6 +535,8 @@ test('a place that agy writes as an address is shown as a place of the project t
   const shown = placesShown({ folder: '/home/me/My Dät/plugin/state' }, 'key');
   for (const place of ['/home/me/My Dät/plugin', '/home/me/My%20D%C3%A4t/plugin']) {
     assert.equal(shown(`See file://${place}/work/key/run-2/files/project/src/a.js:3 and ${place}/state/tasks/key.`), 'See src/a.js:3 and <plugin data>');
+    // A command works in a copy of its own, and what it prints names files of the project as well.
+    assert.equal(shown(`at ${place}/work/key/commands-2/project/test/b.js:7 in ${place}/work/key/commands-2/project, ${place}/work/key/commands-2/home/x`), 'at test/b.js:7 in ., <plugin data>');
   }
 });
 

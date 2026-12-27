@@ -40,7 +40,8 @@ const BASE = /^[\p{L}\p{N}_@][^\s\p{Cc}]{0,199}$/u;
 export const isBase = (value) => typeof value === 'string' && BASE.test(value);
 
 const MOST_COMMANDS = 5;
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+// Everything that a screen shows as nothing or as a gap, but the plain space. The last one is the empty pattern of Braille, which counts as a sign.
+const UNSEEN = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
 const commandProblem = (line) => {
   if (line.trim() === '' || !line.isWellFormed() || UNSEEN.test(line)) return 'A command is empty or holds a character that nobody would see in its notice.';

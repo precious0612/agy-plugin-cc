@@ -33,7 +33,7 @@ import { pidAlive, signalGroup } from './process.mjs';
  * @property {string} scratch - An empty folder that stands in for the home folder and the temporary folder.
  * @property {string} checkFolder - An empty private folder for the decoys of the self-check.
  * @property {number} timeoutMs - The time limit from the start of the command, 1 to 2147483647.
- * @property {number} maxOutputBytes - The bytes of each output stream that the result keeps, 1 to 16 MiB.
+ * @property {number} maxOutputBytes - The bytes at the end of each output stream that the result keeps, 1 to 16 MiB.
  */
 
 /**
@@ -105,21 +105,26 @@ export const endOf = (cause, { exited, signal }) => (cause && (!exited || signal
 
 const FIRST_SPACE = 64 * 1024;
 
+// WHY: a program says at the end what came of its work, so of a long output the end is kept.
 const collect = (stream, most) => {
-  const kept = { space: Buffer.alloc(Math.min(most, FIRST_SPACE)), bytes: 0, cut: false, ended: false };
+  const kept = { space: Buffer.alloc(Math.min(most, FIRST_SPACE)), bytes: 0, total: 0, ended: false };
   stream.on('data', (chunk) => {
-    const part = chunk.subarray(0, most - kept.bytes);
-    if (part.length < chunk.length) kept.cut = true;
-    // PERF: one space that doubles up to the limit; a list of chunks would grow without bound when a program writes single bytes.
-    if (kept.bytes + part.length > kept.space.length) kept.space = Buffer.concat([kept.space], Math.min(most, Math.max(kept.space.length * 2, kept.bytes + part.length)));
+    const part = chunk.subarray(-most);
+    // PERF: one space that doubles up to twice the limit; a list of chunks would grow without bound when a program writes single bytes. Only a full space is shifted, so no byte moves for each chunk.
+    if (kept.bytes + part.length > 2 * most) {
+      kept.space.copyWithin(0, kept.bytes - most, kept.bytes);
+      kept.bytes = most;
+    }
+    if (kept.bytes + part.length > kept.space.length) kept.space = Buffer.concat([kept.space], Math.min(2 * most, Math.max(kept.space.length * 2, kept.bytes + part.length)));
     part.copy(kept.space, kept.bytes);
     kept.bytes += part.length;
+    kept.total += chunk.length;
   });
   stream.once('end', () => {
     kept.ended = true;
   });
   stream.on('error', () => {});
-  return () => ({ text: kept.space.toString('utf8', 0, kept.bytes), cut: kept.cut || !kept.ended });
+  return () => ({ text: kept.space.toString('utf8', Math.max(0, kept.bytes - most), kept.bytes), cut: kept.total > most || !kept.ended });
 };
 
 const startOrFail = (line) => {

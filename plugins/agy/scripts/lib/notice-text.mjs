@@ -11,13 +11,13 @@ export const COMMAND_COLUMNS = 70;
 
 // How many letters of a task id and of any other name a line shows. Shorter ones are tried when the line does not fit, and the id gives way first.
 const LENGTHS = Object.freeze([{ id: 24, name: 24 }, { id: 12, name: 24 }, { id: 12, name: 16 }, { id: 10, name: 10 }, { id: 6, name: 6 }]);
-const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}\p{Emoji_Presentation}]/u;
 
 /**
  * Counts the columns that a line takes on a screen.
  *
  * @param {string} line - The line.
- * @returns {number} The columns; a letter of Chinese, Japanese or Korean takes two.
+ * @returns {number} The columns; a letter of Chinese, Japanese or Korean takes two, and a picture as well.
  */
 export const columnsOf = (line) => Array.from(line).reduce((sum, letter) => sum + (WIDE.test(letter) ? 2 : 1), 0);
 

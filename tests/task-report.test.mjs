@@ -13,7 +13,7 @@ const FACTS = Object.freeze({ promptSent: true, resultStatus: 'success', respons
 
 // An attempt of which everything is known and right, except for what a test changes.
 const attemptWith = ({ facts = {}, report = {}, given = {}, form = {}, ...more } = {}) => ({
-  form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, omitted: [], ...form },
+  form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, commands: [], omitted: [], ...form },
   records: COMPLETED,
   isAlive: false,
   isVerified: true,
@@ -80,7 +80,24 @@ test('the words of agy about its tools are kept, with its places changed and lon
   } }));
   assert.deepEqual(native.toolErrors.map(({ tool, text }) => [tool, text.length, text.startsWith('[cut] x'), text.endsWith('xend')]), [['grep', 2048 + '[cut] '.length, true, true]]);
   assert.deepEqual(native.denials, [{ action: 'read_file', tool: 'read_file', target: 'a.txt' }, { action: 'read_file', tool: 'Read', target: null }]);
-  assert.deepEqual(detailsOf(attemptWith({ left: NOTHING_LEFT })), { delivered: null, native: null });
+  assert.deepEqual(detailsOf(attemptWith({ left: NOTHING_LEFT })), { delivered: null, native: null, output: null });
+});
+
+test('of the commands a report claims only what was kept about them', () => {
+  const ran = (ended, writers = 'stopped') => ({ command: 'x', started: true, ended, exitCode: 0, writers });
+  const missed = { command: 'x', started: false, code: 'timeout', reason: 'r' };
+  const pointsOf = (commands, more = {}) => {
+    const attempt = attemptWith({ form: { commands: commands === null ? ['x'] : commands.map(({ command }) => command) }, ...more });
+    const report = reportOf({ ...attempt, left: { ...attempt.left, commands } });
+    return [notPassed(report), report.openPoints];
+  };
+  assert.deepEqual(pointsOf([ran('exit'), ran('exit')]), [{}, []]);
+  assert.deepEqual(pointsOf([ran('exit', 'unproven')]), [{ programs: 'INCONCLUSIVE' }, ['Whether every program of the run has ended could not be proven.']]);
+  assert.deepEqual(pointsOf([ran('exit'), ran('timeout'), missed]), [{ commands: 'FAILED' }, ['1 of 3 announced commands were stopped before their own end.', '1 of 3 announced commands did not run: r.']]);
+  assert.deepEqual(pointsOf([missed]), [{ commands: 'NOT_RUN' }, ['1 of 1 announced commands did not run: r.']]);
+  assert.deepEqual(pointsOf(null), [{ commands: 'INCONCLUSIVE', programs: 'INCONCLUSIVE' }, ['What became of the announced commands is not known.', 'Whether every program of the run has ended could not be proven.']]);
+  // An attempt that nobody has started yet has no commands that anybody could miss.
+  assert.deepEqual(reportOf(attemptWith({ form: { commands: ['x'] }, records: [own('notice', { channel: 'c' })], left: NOTHING_LEFT })).openPoints, []);
 });
 
 test('an answer is JSON only when agy gave the form that was asked for, and its parts have no empty one', () => {

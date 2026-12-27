@@ -13,7 +13,6 @@ import { isStale, presentProblem } from './grant.mjs';
 import { openJournal } from './journal.mjs';
 import { conversationOf } from './attempt-rule.mjs';
 import { storedOrNull } from './path-trust.mjs';
-import { ofDisk } from './private-folder.mjs';
 import { writeChanges } from './project-changes.mjs';
 import { VIEW_LIMITS, takeView } from './project-view.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
@@ -21,7 +20,7 @@ import { CHANGES, CONTEXT, LIST, PATCH, PROJECT, TOOLS, agentOf } from './run-ru
 import { openState } from './state-root.mjs';
 import { bounds, capOf } from './supervision.mjs';
 import { answerFileOf, runFolderOf } from './task-answer.mjs';
-import { addObject, sealObject } from './task-objects.mjs';
+import { addObject, sealContent, sealObject } from './task-objects.mjs';
 import { RUN } from './task-records.mjs';
 import { closedToAgents } from './user-rules.mjs';
 
@@ -221,21 +220,16 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
     const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
     // WHY: a folder in which something may still write has no final content, so it stays open.
     if (folder.ok && (report.state !== 'ran' || report.writers === 'stopped')) sealObject(state, journal, folder.object, { now });
-    const shown = end.outcome === 'completed' && readsFiles(form) ? { from: join(ready.order.folders.files, PROJECT), manifest: ready.given.project } : null;
-    const commands = await runBatch(form, shown, { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch });
-    const kept = keepAnswer(state, journal, answer, { version: 1, end, given: ready.given ?? null, report, commands }, now);
-    return kept.ok ? ended(end.outcome, end.code) : ended('failed', 'answer_not_kept');
+    const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
+    if (!kept.ok) return ended('failed', 'answer_not_kept');
+    if (end.outcome === 'completed' && form.commands.length > 0) {
+      const shown = { from: join(ready.order.folders.files, PROJECT), manifest: ready.given.project };
+      // WHY: the answer is kept by now, and no fault of a command takes it back. Without results the report says that nobody knows what became of the commands.
+      await runBatch(form, shown, { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch }).catch(() => null);
+    }
+    return ended(end.outcome, end.code);
   } catch (error) {
     ended('failed', 'supervisor_error');
     throw error;
   }
-};
-
-const keepAnswer = (state, journal, { object, path }, content, now) => {
-  try {
-    writeFileSync(path, `${JSON.stringify(content)}\n`);
-  } catch (error) {
-    return ofDisk(error);
-  }
-  return sealObject(state, journal, object, { now });
 };

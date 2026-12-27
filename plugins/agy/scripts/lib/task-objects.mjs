@@ -2,7 +2,7 @@
 /** @file Creates and seals the files and folders of a task: each is registered before it exists, reserved before it can grow, and noted with its real size and digest at the end. */
 
 import { randomBytes } from 'node:crypto';
-import { lstatSync, rmdirSync, unlinkSync } from 'node:fs';
+import { lstatSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openJournal, taskKeysIn } from './journal.mjs';
 import { fingerprintOf, sizeOf } from './measure.mjs';
@@ -191,6 +191,24 @@ export const sealObject = (state, journal, object, { limits = LIMITS, now }) => 
   onDisk(() => note(state, { task, object, bytes: found.taken, entries: found.entries, stage: 'sealed' }));
   return answerFor({ ...entry, sealed });
 });
+
+/**
+ * Writes the content of a JSON file that was just created, and seals it.
+ *
+ * @param {import('./state-root.mjs').OpenState} state - The open state.
+ * @param {import('./journal.mjs').Journal} journal - The journal of the task.
+ * @param {{object: string, path: string}} file - The file, as `addObject` gave it.
+ * @param {unknown} content - The content.
+ * @param {Parameters<typeof sealObject>[3]} call - The circumstances of the call.
+ * @returns {ReturnType<typeof sealObject>} The noted facts, or the refusal.
+ */
+export const sealContent = (state, journal, { object, path }, content, call) => {
+  const written = onDisk(() => {
+    writeFileSync(path, `${JSON.stringify(content)}\n`);
+    return { ok: true };
+  });
+  return written.ok ? sealObject(state, journal, object, call) : written;
+};
 
 /**
  * Finds out which reservation an object needs.

@@ -20,6 +20,14 @@ export const PART_BYTES = 32 * 1024;
 export const answerFileOf = (attempt) => `answer-${attempt}.json`;
 
 /**
+ * Names the file in which an attempt leaves what became of its commands, inside the records of its task.
+ *
+ * @param {number} attempt - The attempt.
+ * @returns {string} The name.
+ */
+export const commandsFileOf = (attempt) => `commands-${attempt}.json`;
+
+/**
  * Names the folder in which an attempt runs, inside the material of its task.
  *
  * @param {number} attempt - The attempt.
@@ -44,37 +52,42 @@ const isUnchanged = (path, { sealed }) => {
   }
 };
 
+const sealedIn = (state, view, name, validate) => {
+  const entry = view.objects.find(({ area, path }) => area === 'state' && path === name);
+  if (entry?.state !== 'sealed') return { status: 'missing', content: null };
+  const path = join(areaFolder(state, view.key, 'state'), entry.path);
+  const read = isUnchanged(path, entry) ? readChecked(path, { maxBytes: LIMITS.task.bytes, validate }) : null;
+  return read?.status === 'valid' ? { status: 'valid', content: read.value } : { status: 'changed', content: null };
+};
+
 /**
  * Reads what an attempt left.
  *
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./task-records.mjs').TaskView} view - What the records of the task say.
  * @param {number} attempt - The attempt.
- * @returns {{status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}} The content; or that there is none yet, or that it is not what was sealed.
+ * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands, or null when nothing says it.
  */
-export const leftBy = (state, view, attempt) => {
-  const entry = view.objects.find(({ area, path }) => area === 'state' && path === answerFileOf(attempt));
-  if (entry?.state !== 'sealed') return { status: 'missing', content: null };
-  const path = join(areaFolder(state, view.key, 'state'), entry.path);
-  const read = isUnchanged(path, entry) ? readChecked(path, { maxBytes: LIMITS.task.bytes, validate: isLeft }) : null;
-  return read?.status === 'valid' ? { status: 'valid', content: read.value } : { status: 'changed', content: null };
-};
+export const leftBy = (state, view, attempt) => ({
+  ...sealedIn(state, view, answerFileOf(attempt), isLeft),
+  commands: sealedIn(state, view, commandsFileOf(attempt), Array.isArray).content,
+});
 
 const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 // WHY: agy also writes a place as an address, in which a space and many letters look different.
 const inBothSpellings = (path) => `(?:${[path, encodeURI(path)].map(literally).join('|')})`;
 
 /**
- * Builds what shows the places of the private copy as places of the project.
+ * Builds what shows the places of the private copies as places of the project.
  *
- * WHY: agy knows its files by where the plugin put them. Those names lead nowhere for the reader, and they show how the plugin keeps its data.
+ * WHY: agy and the commands know their files by where the plugin put them. Those names lead nowhere for the reader, and they show how the plugin keeps its data.
  *
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {string} key - The key of the task.
  * @returns {(text: string) => string} Changes a text that agy wrote.
  */
 export const placesShown = (state, key) => {
-  const copy = new RegExp(String.raw`(?:file://)?${inBothSpellings(areaFolder(state, key, 'work'))}/run-\d+/files(?:/project)?(/|(?![\w.-]))`, 'g');
+  const copy = new RegExp(String.raw`(?:file://)?${inBothSpellings(areaFolder(state, key, 'work'))}/(?:run-\d+/files(?:/project)?|commands-\d+/project)(/|(?![\w.-]))`, 'g');
   const data = new RegExp(String.raw`${inBothSpellings(dirname(state.folder))}(?:/[\w./-]*)?`, 'g');
   return (text) => text.replaceAll(copy, (_, slash) => (slash === '/' ? '' : '.')).replaceAll(data, '<plugin data>');
 };

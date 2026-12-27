@@ -48,9 +48,8 @@ test('no command starts when the copy is not what agy was given any more', async
   }
 });
 
-test('no command starts without an answer of agy, without the proof of its confinement, or without room, and the reason is kept', async (t) => {
-  const { batch, noted, folder, state } = await finished(t, ['sh note.sh one']);
-  assert.deepEqual([codesOf(await batch({}, null)), folder()], [['no_answer'], undefined]);
+test('no command starts without the proof of its confinement or without room, and the reason is kept', async (t) => {
+  const { batch, noted, state } = await finished(t, ['sh note.sh one']);
   note(state, { task: 'f'.repeat(64), object: 'f'.repeat(16), bytes: 1020 * 1024 * 1024, entries: 1, stage: 'sealed' });
   assert.deepEqual(codesOf(await batch()), ['quota_exceeded']);
   const open = await finished(t, ['sh note.sh one']);
@@ -62,6 +61,10 @@ test('a cancel stops the running command and keeps the later ones from starting'
   const running = await finished(t, ['sh note.sh one; sleep 30', 'sh note.sh two']);
   const results = await running.batch({ ask: () => (running.noted().length > 0 ? 'cancel' : 'go') });
   assert.deepEqual([codesOf(results), running.noted(), running.folder()], [['cancel', 'cancelled'], ['one'], 'created'], 'nobody can prove here that every program has ended');
+  // The question comes before each start, also when the earlier command took no time.
+  const quick = await finished(t, ['sh note.sh one', 'sh note.sh two', 'sh note.sh three']);
+  const answers = ['go', 'cancel'];
+  assert.deepEqual([codesOf(await quick.batch({ ask: () => (answers.length > 1 ? answers.shift() : answers[0]) })), quick.noted()], [['exit', 'cancelled', 'cancelled'], ['one']]);
   for (const answer of ['cancel', 'lost']) {
     const early = await finished(t, ['sh note.sh one']);
     assert.deepEqual([codesOf(await early.batch({ ask: () => answer })), early.noted()], [['cancelled'], []], answer);
@@ -77,11 +80,11 @@ test('all commands share one time, and what is left over does not start', async 
 
 test('of each output the masked end is kept, and the result says when something is missing', async (t) => {
   const token = `ghp_${'a1B2'.repeat(9)}`;
-  const { batch, base } = await finished(t, ["yes 0123456 | head -c 40000; printf 'END'", 'cat secret.txt; echo done >&2']);
+  const { batch, base } = await finished(t, ["yes 0123456 | head -c 3000000; printf 'END'", 'cat secret.txt; echo done >&2']);
   // The value stands in no command and in no request, only in what a program prints.
   writeFileSync(join(base, 'data', 'secret.txt'), `token ${token}\n`);
   const [long, masked] = await batch({ confinement: { ...STAND_IN, provider: (rules, program) => STAND_IN.provider(rules, { ...program, args: program.args.map((line) => line.replace('secret.txt', `'${join(base, 'data', 'secret.txt')}'`)) }) } });
-  assert.deepEqual([long.stdout.text.length, long.stdout.text.endsWith('0123456\nEND'), long.stdout.cut, long.stderr], [16 * 1024, true, true, { text: '', cut: false }]);
+  assert.deepEqual([long.stdout.text.length, long.stdout.text.endsWith('0123456\nEND'), long.stdout.cut, long.stderr], [4 * 1024, true, true, { text: '', cut: false }]);
   assert.ok(!JSON.stringify(masked).includes(token) && masked.stdout.text.startsWith('token '), masked.stdout.text);
   assert.deepEqual([masked.stderr, masked.exitCode], [{ text: 'done\n', cut: false }, 0]);
 });

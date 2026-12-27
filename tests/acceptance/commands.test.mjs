@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { digestOf } from '../../plugins/agy/scripts/lib/canonical.mjs';
-import { PLUGIN_ROOT } from '../helpers.mjs';
+import { PLUGIN_ROOT, waitFor } from '../helpers.mjs';
 import { asked, served } from '../operations-stage.mjs';
 import { answering, seenBy } from '../run-stage.mjs';
 import { situationOf } from '../start-stage.mjs';
@@ -41,6 +41,26 @@ test(nameOf('J2-01'), async (t) => {
   const work = join(place.data, 'work');
   assert.equal(readFileSync(join(work, readdirSync(work)[0], 'run-1', 'files', 'project', 'a.txt'), 'utf8'), 'approved\n');
   assert.deepEqual([seenBy(place).texts, delivered.tools], [['Say hello.'], ['read_file']]);
+});
+
+test('the answer is kept before the first command starts, and nothing about a command can take it away', async (t) => {
+  const place = noting(t);
+  const { task } = await place.submit({ rights: RIGHTS, commands: ['sh note.sh one; sleep 30', 'sh note.sh two'] });
+  await waitFor(() => place.noted().length > 0);
+  const during = await place.call('result', { task });
+  assert.deepEqual([during.state, during.answer.isWhole, during.run.commands[0].started, checkOf(during, 'commands')], ['running', false, null, 'NOT_RUN']);
+  assert.match(during.answer.part.text, /The loop condition/);
+  await place.call('cancel', { task });
+  const report = await place.call('wait', { task, seconds: 60 });
+  // The answer was finished before the cancel. Only the commands were not, and the report says so.
+  assert.deepEqual([report.state, report.run.commands.map(({ started, ended }) => [started, ended]), place.noted()], ['completed', [[true, 'cancel'], [false, null]], ['one']]);
+  assert.deepEqual([checkOf(report, 'commands'), report.openPoints.filter((point) => /command/.test(point))], ['FAILED', ['1 of 2 announced commands were stopped before their own end.', '1 of 2 announced commands did not run: the command was cancelled before its start.']]);
+  // Without what the commands left, the answer still counts, and nobody claims to know about them.
+  const tasks = join(place.data, 'state', 'tasks');
+  writeFileSync(join(tasks, readdirSync(tasks)[0], 'commands-1.json'), '{}');
+  const without = await place.call('result', { task });
+  assert.deepEqual([without.state, without.answer.isWhole, without.run.commands.map(({ started }) => started), without.output], ['completed', true, [null, null], null]);
+  assert.deepEqual([checkOf(without, 'commands'), without.openPoints.includes('What became of the announced commands is not known.')], ['INCONCLUSIVE', true]);
 });
 
 test(nameOf('S3-06'), async (t) => {
@@ -88,8 +108,8 @@ test(nameOf('S3-07'), async (t) => {
   // agy itself has no command at all. Its attempt ends the run, and then the announced ones do not start either.
   const strayed = noting(t, { script: answering("first(); process.stdin.resume(); emit({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command' } }); setInterval(() => {}, 1000);") });
   const report = await strayed.through(request);
-  assert.deepEqual([report.code, report.run.commands, strayed.noted()], ['foreign_step', [{ command: 'sh note.sh one', started: false, ended: null, exitCode: null, reason: 'agy gave no finished answer' }], []]);
-  assert.deepEqual([checkOf(report, 'commands'), report.openPoints.includes('1 of 1 announced commands did not run: agy gave no finished answer.')], ['NOT_RUN', true]);
+  assert.deepEqual([report.code, report.run.commands, strayed.noted()], ['foreign_step', [{ command: 'sh note.sh one', started: false, ended: null, exitCode: null, reason: 'no finished answer of agy was kept' }], []]);
+  assert.deepEqual([checkOf(report, 'commands'), report.openPoints.includes('1 of 1 announced commands did not run: no finished answer of agy was kept.')], ['NOT_RUN', true]);
 });
 
 test(nameOf('S2-15'), async (t) => {

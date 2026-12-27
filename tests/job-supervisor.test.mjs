@@ -29,6 +29,16 @@ const use = (place, grant, port = {}) => supervise(grant, {
 const countsOf = (place) => { const { probes, lists, runs, texts } = seenBy(place); return [probes, lists, runs, texts]; };
 const objectsOf = (place) => Object.fromEntries(place.journal.look().view.objects.map(({ path, state }) => [path, state]));
 
+test('a fault that nobody expects while the commands run leaves the answer and the end of agy as they are', async (t) => {
+  const place = installed(t, { files: { 'a.txt': 'approved\n' }, instance: { limits: { read: ['./'], commands: true } }, fields: { rights: { read: ['./'], commands: true }, commands: ['cat a.txt'] } });
+  assert.equal(place.journal.append(() => ({ record: { kind: 'approval', form: place.form.digest, source: 'native_prompt', at: Date.now() } })).ok, true);
+  const grant = await claimed(place);
+  const confinement = { check: async () => ({ ok: true }), provider: () => { throw new Error('unexpected'); } };
+  assert.deepEqual(await use(place, grant, { batch: { confinement } }), { isUsed: true, outcome: 'completed', code: 'ok' });
+  assert.match(place.answer().report.facts.responseText, /The loop condition/);
+  assert.equal(objectsOf(place)['answer-1.json'], 'sealed');
+});
+
 test('what this version cannot do, and what does not fit any more, is refused before the right to start is given', async (t) => {
   const place = installed(t);
   const { form } = place;

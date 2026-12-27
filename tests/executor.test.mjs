@@ -166,11 +166,16 @@ test('Executor: output up to the bound is complete, and one byte more is reporte
   }
 });
 
-test('Executor: long output arrives unchanged, also in small pieces', async (t) => {
+test('Executor: long output arrives unchanged, also in small pieces, and of a longer one than the bound the end is kept', async (t) => {
   const { run } = prepare(t);
-  const line = 'const text = Array.from({ length: 30000 }, (_, index) => String(index)).join(" "); for (let at = 0; at < text.length; at += 997) require("node:fs").writeSync(1, text.slice(at, at + 997));';
-  const { stdout } = await run('', { command: process.execPath, args: ['-e', line], maxOutputBytes: 1_000_000 });
-  assert.deepEqual([stdout.cut, stdout.text === Array.from({ length: 30_000 }, (_, index) => String(index)).join(' ')], [false, true]);
+  const text = Array.from({ length: 30_000 }, (_, index) => String(index)).join(' ');
+  const written = async (pieceBytes, maxOutputBytes) => {
+    const line = `const text = Array.from({ length: 30000 }, (_, index) => String(index)).join(" "); for (let at = 0; at < text.length; at += ${pieceBytes}) require("node:fs").writeSync(1, text.slice(at, at + ${pieceBytes}));`;
+    return (await run('', { command: process.execPath, args: ['-e', line], maxOutputBytes })).stdout;
+  };
+  assert.deepEqual(await written(997, 1_000_000), { text, cut: false });
+  // Pieces that are smaller and larger than what is kept.
+  for (const [pieceBytes, most] of [[997, 5000], [997, 100_000], [60_000, 1000]]) assert.deepEqual(await written(pieceBytes, most), { text: text.slice(-most), cut: true }, `${pieceBytes} ${most}`);
 });
 
 test('Executor: a child that is left behind ends with the command', async (t) => {
