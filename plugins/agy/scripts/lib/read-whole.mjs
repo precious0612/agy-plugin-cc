@@ -16,6 +16,14 @@ export const READ_ONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O
 export const changed = () => Object.assign(new Error('It changed while it was read.'), { code: 'ECHANGED' });
 
 /**
+ * Sums up what the system says about a file, so that two looks can be compared.
+ *
+ * @param {import('node:fs').BigIntStats} stats - What the system said, without following a link.
+ * @returns {string} A text that changes with every change of the file that shows in its times, its size or its identity.
+ */
+export const stampOf = ({ dev, ino, size, mtimeNs, ctimeNs }) => [dev, ino, size, mtimeNs, ctimeNs].join(':');
+
+/**
  * Tells whether an error means that a place is no longer what it was when it was examined.
  *
  * @param {{code?: string}} error - The error.

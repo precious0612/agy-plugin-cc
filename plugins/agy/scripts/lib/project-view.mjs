@@ -5,10 +5,11 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
-import { setImmediate as pause, setTimeout as sleep } from 'node:timers/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { digestOf } from './canonical.mjs';
+import { pacer } from './pacer.mjs';
 import { isInside, storedOrNull } from './path-trust.mjs';
-import { changed, chunksOf, isChange, isDenied } from './read-whole.mjs';
+import { changed, chunksOf, isChange, isDenied, stampOf } from './read-whole.mjs';
 import { Refused, refuse, stop } from './refusal.mjs';
 import { CopyError, NO_COPY, copyInto } from './view-copy.mjs';
 import { GAPS } from './view-rule.mjs';
@@ -23,7 +24,6 @@ export const VIEW_LIMITS = Object.freeze({ files: 8000, bytes: 192 * 1024 * 1024
 
 // WHY: a file that is saved once while it is copied needs three looks: before the change, after it, and one that finds everything at rest. This leaves room for a few more.
 const LOOKS = 10;
-const LONGEST_PIECE_MS = 20;
 const OWNER_CAN_RUN = 0o100n;
 
 const REST_MS = 50;
@@ -32,18 +32,6 @@ const COARSE_REST_MS = 2100;
 const SECOND_NS = 1_000_000_000n;
 
 const byPath = (one, two) => (one.path < two.path ? -1 : 1);
-
-// Lets other work of the component go first, whenever it has waited for a while.
-const pacer = () => {
-  let since = performance.now();
-  return async () => {
-    if (performance.now() - since < LONGEST_PIECE_MS) return;
-    await pause();
-    since = performance.now();
-  };
-};
-
-const stampOf = ({ dev, ino, size, mtimeNs, ctimeNs }) => [dev, ino, size, mtimeNs, ctimeNs].join(':');
 
 /**
  * Waits until files have rested.
