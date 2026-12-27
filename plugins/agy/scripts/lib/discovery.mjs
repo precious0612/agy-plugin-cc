@@ -2,6 +2,7 @@
 /** @file Tells any caller what this installation is and can do. The answer rests on facts that were there before the question, and it grants nothing. */
 
 import { GUARANTEES, UNSUPPORTED, abilitiesFor, optionsFor } from './abilities.mjs';
+import { NOT_STARTED, PARTS, partsAfter } from './diagnosis.mjs';
 import { PROTOCOL, TEXT_LIMIT } from './request.mjs';
 import { HANDSHAKE_VERSIONS, REQUEST_VERSION } from './mcp-rule.mjs';
 import { KEYWORDS } from './schema-check.mjs';
@@ -70,7 +71,12 @@ export const describe = (situation, operations) => {
     installation: installationOf(situation),
     host: { ...host, isGuarded: situation.isGuarded, notice: noticeOf(situation) },
     system: { ...system, confinement: confinementOf(confinement) },
-    backend: { name: 'agy', status: 'NOT_RUN', note: 'Nothing was started to answer this. What agy declares comes from version 1.6.4.' },
+    backend: {
+      name: 'agy',
+      status: 'NOT_RUN',
+      note: 'Nothing was started to answer this. What agy declares comes from version 1.6.4. A small task shows how each part stands here; its report names them.',
+      parts: partsAfter(NOT_STARTED).map((one, index) => ({ ...one, about: PARTS[index].about })),
+    },
     operations: operations.map(({ name, effect }) => ({ name, effect })),
     abilities: abilitiesFor({ instance: binding.ok ? binding.instance : null, system, isConfinable: confinement.ok }),
     options: optionsFor(),

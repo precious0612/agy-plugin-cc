@@ -43,13 +43,13 @@ test('what this version cannot do, and what does not fit any more, is refused be
   assert.equal(await without({ form: { ...form, effective: { ...form.effective, read: ['./'] } } }), 'view_unavailable', 'a task with files needs a project');
   assert.equal(await without({}, { env: { ...place.env, AGYCC_DELEGATED: '1' } }), 'right_not_granted');
   const proxied = await place.start({}, { env: { ...place.env, HTTPS_PROXY: 'http://u:synthetic@proxy.example' } });
-  assert.deepEqual([proxied.code, proxied.reason.includes('HTTPS_PROXY'), JSON.stringify(proxied).includes('synthetic')], ['capability_unavailable', true, false]);
+  assert.deepEqual([proxied.code, proxied.reason.includes('HTTPS_PROXY'), JSON.stringify(proxied).includes('synthetic')], ['proxy_unusable', true, false]);
   assert.equal(await without({ situation: { ...place.situation, binding: refuse('instance_unbound', 'r') } }), 'instance_unbound');
   assert.equal(await without({ form: place.formOf({ text: 'Another one.' }), text: 'Another one.' }), 'request_changed');
   place.declare({ caller: 'somebody-else' });
   assert.equal(await without({ situation: situationOf(place) }), 'instance_mismatch');
   place.declare({ agyPath: join(place.base, 'nothing', 'agy') });
-  assert.equal(await without({ situation: situationOf(place) }), 'capability_unavailable');
+  assert.equal(await without({ situation: situationOf(place) }), 'agy_missing');
   // Without a sign-in of its own, or with a link in its place, nothing starts.
   const outside = join(place.base, 'elsewhere');
   renameSync(place.token, outside);

@@ -15,8 +15,8 @@ import { compareVersions, isVersion } from './agy-versions.mjs';
  * One startup signature that matched a line.
  *
  * @typedef {object} SignatureMatch
- * @property {'sandbox_blocked' | 'auth_required' | 'network_error'} failureClass - The class that the signature points to.
- * @property {string} detail - The fixed label of the match, such as `bind_denied`, `keyring_locked`, `sign_in_prompt`, `expired`, `proxy` or `sign_in_check_unanswered`.
+ * @property {'sandbox_blocked' | 'session_denied' | 'auth_required' | 'network_error'} failureClass - The class that the signature points to.
+ * @property {string} detail - The fixed label of the match, such as `bind_denied`, `session_folder`, `keyring_locked`, `sign_in_prompt`, `expired`, `proxy` or `sign_in_check_unanswered`.
  * @property {'stderr' | 'log'} source - The stream of the matched line.
  * @property {string} line - The matched line, which renders inside the delegate block only.
  */
@@ -51,6 +51,8 @@ import { compareVersions, isVersion } from './agy-versions.mjs';
 const STARTUP_TABLE = Object.freeze({
   '1.5.20': Object.freeze([
     { failureClass: 'sandbox_blocked', detail: 'bind_denied', pattern: /listen tcp 127\.0\.0\.1:\d+: bind: (operation not permitted|permission denied)/i },
+    // WHY: no recording shows this one. The plugin itself chose the folders, and the end of the line is how Go writes an error of the system.
+    { failureClass: 'session_denied', detail: 'session_folder', pattern: /antigravity-cli\/(?:brain|cache|conversations|crashes|implicit|media_cas)\b.*: (?:operation not permitted|permission denied|read-only file system|no space left on device)/i },
     { failureClass: 'auth_required', detail: 'keyring_locked', pattern: /secret keyring is locked/i },
     { failureClass: 'auth_required', detail: 'expired', pattern: /authentication expired/i },
     { failureClass: 'auth_required', detail: 'sign_in_prompt', pattern: /enter (the )?authori[sz]ation code|paste (the )?authori[sz]ation code|open (this|the following) (url|link) to sign in/i, stopNow: true },
@@ -78,7 +80,7 @@ const BILLING_TABLE = Object.freeze({
 });
 
 const CLASS_ORDER = Object.freeze(['credit_exhausted', 'quota_exhausted', 'rate_limited', 'auth_required', 'network_error']);
-const STARTUP_CLASS_ORDER = Object.freeze(['sandbox_blocked', 'auth_required', 'network_error']);
+const STARTUP_CLASS_ORDER = Object.freeze(['sandbox_blocked', 'session_denied', 'auth_required', 'network_error']);
 
 const entryOf = (table, version) => {
   const versions = Object.keys(table).sort(compareVersions);
@@ -111,7 +113,7 @@ const byClassOrder = (order) => (left, right) => order.indexOf(left.failureClass
 /**
  * Maps the stderr and agy-log lines of one agy process to startup facts.
  *
- * Within each stream the matches follow the class order sandbox, sign-in, network. A sign-in check
+ * Within each stream the matches follow the class order sandbox, session folder, sign-in, network. A sign-in check
  * that starts in the log and never ends counts as a network match of the log.
  *
  * @param {string} version - The agy version of the run.

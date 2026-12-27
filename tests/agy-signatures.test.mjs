@@ -24,6 +24,8 @@ const endWith = (stderr, facts = {}) => {
 test('each known text of agy names its cause, at the start and in the end of the run', () => {
   const texts = [
     ['Error: listen tcp 127.0.0.1:0: bind: operation not permitted', 'sandbox_blocked/bind_denied', 'sandbox_blocked'],
+    ['open /d/agy/tasks/k/antigravity-cli/brain/x: read-only file system', 'session_denied/session_folder', 'session_denied'],
+    ['open /d/agy/tasks/k/antigravity-cli/settings.json: permission denied', undefined, 'agent_error'],
     ['authentication required', 'auth_required/signed_out', 'auth_required'],
     ['failed to retrieve token: secret keyring is locked', 'auth_required/keyring_locked', 'auth_required'],
     ['Authentication expired. Please log back in.', 'auth_required/expired', 'auth_required'],

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Says in one form how an attempt stands: its state with reason and remedy, what it really did, what was checked, and what stays open. */
 
+import { partsAfter, placeOf } from './diagnosis.mjs';
 import { REMEDIES } from './refusal.mjs';
 import { settledState } from './settlement.mjs';
 
 const AGAIN = 'Submit a new attempt.';
 const AS_NEW = 'Submit the work as a new task.';
 
-// For each way to end that agy or the run itself decides: what happened, and the smallest thing that helps.
-const ENDS = Object.freeze({
+/** For each way to end that agy or the run itself decides: what happened, and the smallest thing that helps. */
+export const ENDS = Object.freeze({
   version_unknown: ['agy did not tell its version in the expected form.', 'Install the Antigravity CLI again, then submit a new attempt.'],
   version_too_old: ['This agy is older than version 1.6.1.', 'Update the Antigravity CLI, then submit a new attempt.'],
   binary_changed: ['The program of agy was replaced while the task began, so it did not get the text.', AGAIN],
@@ -19,6 +20,7 @@ const ENDS = Object.freeze({
   auth_required: ['agy is not signed in for this plugin, or its sign-in does not hold any more.', 'Sign in again to the folder that the plugin keeps for agy.'],
   network_error: ['agy could not reach its service.', 'Look at the network or the proxy, then submit a new attempt.'],
   sandbox_blocked: ['agy could not open the local connection that it needs.', 'Start the component where local connections are allowed.'],
+  session_denied: ['agy could not write in its own session folder.', 'Look for what closes or fills the data folder of the plugin, then submit a new attempt.'],
   quota_exhausted: ['The quota of the account is used up.', 'Wait until it is renewed, or choose another model.'],
   credit_exhausted: ['The credits of the account are used up.', 'Add credits, or choose another model.'],
   rate_limited: ['The service takes no more requests for the moment.', 'Wait a little, then submit a new attempt.'],
@@ -155,6 +157,13 @@ const runOf = ({ form, left }) => {
   };
 };
 
+// How far the attempt got with agy itself.
+const backendOf = ({ spawned, received }, { left }, place, isOver) => {
+  const { facts } = left.content?.report ?? {};
+  const isAnswered = facts?.resultStatus === 'success' || Boolean(facts?.responseText);
+  return { version: spawned?.version ?? null, parts: partsAfter({ place, isOver, isStarted: spawned !== undefined, isReceived: received !== undefined, isAnswered }) };
+};
+
 /** The states after which nothing more happens by itself. */
 export const OVER = Object.freeze(['waiting', 'completed', 'failed', 'cancelled', 'stopped', 'refused', 'unknown']);
 
@@ -174,13 +183,16 @@ export const reportOf = (facts) => {
   const end = early === null ? endWith(own, checks, facts) : { state: early, code, reason, remedy };
   const reached = textReached(own, facts, end.state);
   const isOver = OVER.includes(end.state);
+  const place = placeOf(end.code);
   return {
     ok: true,
     task: { id: form.task.id, attempt: form.task.attempt },
     version: form.digest,
     ...end,
+    place,
     isOver,
-    effects: { taskRan: taskRan(own, end.state), textReached: reached, project: 'The run had no way to write in it.' },
+    effects: { recorded: true, taskRan: taskRan(own, end.state), textReached: reached, project: 'The run had no way to write in it.' },
+    backend: backendOf(own, facts, place, isOver),
     at: { released: timeOf(own.release), ended: timeOf(own.ended) },
     notice: own.notice === undefined ? null : { channel: own.notice.channel, at: timeOf(own.notice), note: 'It was sent where the user can see it. Nobody can tell whether it was read.' },
     run: runOf(facts),

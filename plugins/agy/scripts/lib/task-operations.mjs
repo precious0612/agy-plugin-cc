@@ -140,29 +140,32 @@ export const openTasks = (situation, port = {}) => {
     return shown === null ? notShown('The notice did not go out as a whole, so nothing started.', 'Submit the same request again.') : { ok: true, name, ...shown };
   };
 
+  // Every refusal of a start says what it left behind. In each case nothing of agy ran.
+  const notStarted = (refusal, recorded = false) => ({ ...refusal, effects: { recorded, taskRan: false, textReached: 'no' } });
+
   const start = async ({ request: raw, verdict = null }, call) => {
     const planned = plan({ request: raw, verdict });
-    if (planned.refusal) return planned.refusal;
+    if (planned.refusal) return notStarted(planned.refusal);
     const { request, form } = planned;
     if (planned.isStarted) return { ...reported(found(form.task)), isNew: false };
 
     const { lines, facts } = noticeFor(form, { language: situation.language, labels: request.labels, seconds: secondsOf(form) });
     const shown = await shownThrough(lines, call);
-    if (!shown.ok) return shown;
+    if (!shown.ok) return notStarted(shown);
 
     // WHY: the records of a task are written only now, because writing them is an effect of its own that the notice comes before.
     const open = opened(true);
-    if (!open.ok) return open;
+    if (!open.ok) return notStarted(open);
     const { state } = open;
     const journal = journalOf(state, form.task.key);
     const kept = keepForm(journal, form, { now });
-    if (!kept.ok) return kept;
+    if (!kept.ok) return notStarted(kept);
     const noted = journal.append(() => ({ record: { kind: 'notice', form: form.digest, action: RUN, channel: shown.name, at: shown.at, evidence: shown.evidence } }));
-    if (!noted.ok) return noted;
+    if (!noted.ok) return notStarted(noted, true);
     const { text, context, outputSchema } = request;
     const started = await startJob({ situation, state, journal, form, texts: { text, context, outputSchema }, verdict }, { env, now, spawn, channels });
     // A second call for the same attempt can have been faster. Then this one started nothing, and the task stands as the other one left it.
-    if (!started.ok && started.code !== 'already_released') return started;
+    if (!started.ok && started.code !== 'already_released') return notStarted(started, true);
     return { ...reported({ state, journal, form }), isNew: started.ok, announced: { lines, facts } };
   };
 

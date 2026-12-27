@@ -87,9 +87,9 @@ const unbuilt = ({ effective, workspace, changes }) => {
 const obstacleFor = (form, state, env) => {
   const { effective, workspace, task } = form;
   const [proxy] = proxiesWithPassword(env);
-  if (proxy !== undefined) return refuse('capability_unavailable', `The variable ${proxy} holds a password or a user name, and agy would get it.`, 'Use a proxy address without them, for example a proxy on this machine.');
+  if (proxy !== undefined) return refuse('proxy_unusable', `The variable ${proxy} holds a password or a user name, and agy would get it.`, 'Use a proxy address without them, for example a proxy on this machine.');
   const [far] = process.platform === 'darwin' ? proxiesOutOfReach(env) : [];
-  if (far !== undefined) return refuse('capability_unavailable', `The variable ${far} names a proxy that agy cannot reach in its isolation on macOS.`, 'Use a proxy on this machine or one on port 443.');
+  if (far !== undefined) return refuse('proxy_unusable', `The variable ${far} names a proxy that agy cannot reach in its isolation on macOS.`, 'Use a proxy on this machine or one on port 443.');
   if (!isSignedIn(state)) return notSignedIn();
   const rules = effective.read.length > 0 ? closedToAgents(env.HOME ?? homedir(), workspace) : { ok: true };
   if (!rules.ok) return rules;
@@ -114,7 +114,7 @@ export const readyFor = (form, { situation, state, verdict, env, moment }) => {
   if (unfit) return unfit;
   const { agyPath, verdictKeys } = situation.binding.instance;
   const program = programIn(env, agyPath);
-  if (program === null) return refuse('capability_unavailable', 'No program of agy was found.', 'Install the Antigravity CLI, or name its file in the installation.');
+  if (program === null) return refuse('agy_missing', 'No program of agy was found.');
   return obstacleFor(form, state, env) ?? verdictProblem(form, verdict, verdictKeys, moment) ?? { ok: true, program };
 };
 

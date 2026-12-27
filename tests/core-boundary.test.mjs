@@ -46,6 +46,7 @@ const PURE_MODULES = [
   'judgments',
   'mcp-rule',
   'abilities',
+  'diagnosis',
   'discovery',
   'notice-channels',
   'notice-text',

@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Tells before a submission what a request would get here and what is missing, from the same plan that a start follows. It repeats no text of the task. */
 
+import { NOT_STARTED, partsAfter, placeOf } from './diagnosis.mjs';
 import { confinementOf, noticeOf } from './discovery.mjs';
 import { grantOf } from './notice-text.mjs';
 import { spaceOf } from './space.mjs';
 
 const NOT_WRITTEN = 'The folder passes every check. Nothing was written, so whether it takes a new file is not known.';
 
-const refusedAs = ({ code, reason, remedy }) => ({ code, reason, remedy });
+const refusedAs = ({ code, reason, remedy }) => ({ code, reason, remedy, place: placeOf(code) });
+
+const backendOf = (refusal) => {
+  const parts = partsAfter({ ...NOT_STARTED, place: placeOf(refusal?.code) });
+  const isMissing = parts.some(({ state }) => state === 'FAILED');
+  return { status: isMissing ? 'BLOCKED' : 'NOT_RUN', note: 'This check starts no program. It only looks whether agy and its sign-in are there.', parts };
+};
 
 const blocked = (refusal) => ({ report: { status: 'BLOCKED', ...refusedAs(refusal) }, space: null });
 
@@ -52,7 +59,7 @@ export const checkSubmission = (situation, plan) => {
     wouldStart: refusal === null && !plan.isStarted,
     wasStarted: plan.isStarted,
     state,
-    backend: { status: 'NOT_RUN', note: 'This check starts no program. It only looks whether agy and its sign-in are there.' },
+    backend: backendOf(refusal),
     execution: { status: refusal === null ? 'NOT_RUN' : 'BLOCKED', confinement: confinementOf(situation.confinement) },
     refusal: refusal === null ? null : refusedAs(refusal),
     grant: form === null ? null : grantOf(form),

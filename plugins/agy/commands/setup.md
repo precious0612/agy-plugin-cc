@@ -11,6 +11,7 @@ Show whether this plugin can hand a task to agy here. Nothing is started, and no
 3. Show in a few lines:
    - whether a task would start, and otherwise the reason and the remedy of the refusal, unchanged
    - the system, the isolation with its known limits, and how a notice reaches the user here
+   - how each part of agy stands (`backend.parts`). `NOT_RUN` means that nobody has tried it, not that it fails; a small task such as `/agy:rescue Say hello.` shows it
    - which abilities can be used, and for each one what was never shown on this kind of system
    - who receives what when a task runs
    - how much room the finished tasks take

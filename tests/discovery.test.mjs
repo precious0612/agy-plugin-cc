@@ -177,7 +177,7 @@ test('a check of a request that would be refused says why, and one without the f
   const resumed = await refused({ task: { id: 'task-1', attempt: 2 }, resume: 1 });
   assert.deepEqual([resumed.refusal.code, resumed.conversation], ['resume_unavailable', 'The one of attempt 1 cannot go on.']);
   // What a start needs from the machine is judged alike: the program, the sign-in, the way to show a notice, the start of this server.
-  assert.equal(await codeOf({}, { env: { PATH: '', HOME: join(base, 'user') } }), 'capability_unavailable');
+  assert.equal(await codeOf({}, { env: { PATH: '', HOME: join(base, 'user') } }), 'agy_missing');
   assert.equal(await codeOf({}, { channels: {} }), 'notice_missing');
   assert.equal((await checked(start({ execArgv: [] }))).refusal.code, 'instance_unbound');
   // Where nothing confines a program, nothing is granted, exactly as at a start.

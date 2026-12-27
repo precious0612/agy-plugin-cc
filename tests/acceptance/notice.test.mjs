@@ -117,7 +117,7 @@ test(nameOf('S3-13'), async (t) => {
   const report = await call('status', { task: { id: form.task.id } });
   assert.deepEqual([report.checks.find(({ id }) => id === 'notice').state, report.notice], ['FAILED', null]);
   assert.match(report.openPoints[0], /^This attempt started without a notice\./);
-  assert.deepEqual(report.effects, { taskRan: true,textReached: 'unknown', project: 'The run had no way to write in it.' });
+  assert.deepEqual(report.effects, { recorded: true, taskRan: true,textReached: 'unknown', project: 'The run had no way to write in it.' });
   // Asking again tells the same and adds no notice afterwards.
   const again = await call('start', { request: { protocol: 1, text: place.text, task: { id: form.task.id } } });
   assert.deepEqual([again.isNew, again.notice, recordsOf(place).length], [false, null, before]);
@@ -130,7 +130,7 @@ test(nameOf('S3-15'), async (t) => {
   assert.equal(first.answer.whole.parts, 4);
   for (const part of [2, 3, 4, 1]) assert.equal((await place.call('result', { task, part })).ok, true);
   for (const name of ['status', 'wait', 'cancel']) assert.equal((await place.call(name, { task })).ok, true);
-  assert.deepEqual([place.said.length, startsOf(place)], [1, 0], 'the one notice was the one of the start');
+  assert.deepEqual([place.said.length, startsOf(place)], [1, 3], 'the one notice was the one of the start, and only that start asked agy its two questions and gave it the text');
 });
 const longAnswer = (length) => answering(`first(); process.stdin.resume(); emit({ event: 'result', result: { status: 'SUCCESS', response: 'x'.repeat(${length}) } }); process.stdout.write('', () => process.exit(0));`);
 

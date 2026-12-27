@@ -80,4 +80,4 @@ export const openHome = (state, key, agent) => onDisk(() => {
   // WHY: a copy of the sign-in would live on after the user signs out, so there is only ever a link to it.
   symlinkSync(signIn, cleared(`${OWN}/${TOKEN}`));
   return { ok: true, home: { folder, signIn, work, setup } };
-});
+}, 'agy_folder_unavailable', 'The folder that the plugin keeps for agy');

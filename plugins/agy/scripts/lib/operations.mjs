@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Lists the operations that a caller has, with their closed forms, and carries them out. */
 
+import { placeOf } from './diagnosis.mjs';
 import { describe } from './discovery.mjs';
 import { refuse } from './refusal.mjs';
 import { REQUEST_SCHEMA, TASK_SCHEMA } from './request.mjs';
@@ -109,12 +110,13 @@ const outerFormOf = ({ inputSchema }) => ({ ...inputSchema, properties: { ...inp
  */
 export const openOperations = (situation, port) => {
   const tasks = openTasks(situation, port);
+  const carriedOut = (operation, input, call) => {
+    if (validate(outerFormOf(operation), input).length === 0) return operation.carryOut({ situation, tasks }, input, call);
+    const fields = Object.keys(operation.inputSchema.properties);
+    return refuse('invalid_request', fields.length > 0 ? `This operation takes only: ${fields.join(', ')}, each in the form that its description names.` : 'This operation takes no input.');
+  };
   return async (name, input, call) => {
-    const operation = OPERATIONS.find((one) => one.name === name);
-    if (validate(outerFormOf(operation), input).length > 0) {
-      const fields = Object.keys(operation.inputSchema.properties);
-      return refuse('invalid_request', fields.length > 0 ? `This operation takes only: ${fields.join(', ')}, each in the form that its description names.` : 'This operation takes no input.');
-    }
-    return operation.carryOut({ situation, tasks }, input, call);
+    const answer = await carriedOut(OPERATIONS.find((one) => one.name === name), input, call);
+    return answer.ok ? answer : { ...answer, place: placeOf(answer.code) };
   };
 };

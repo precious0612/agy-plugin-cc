@@ -161,5 +161,5 @@ test('without a sign-in no folder is made, and one that others can enter is refu
   signInAt(base);
   mkdirSync(join(base, 'agy', 'tasks'), { mode: 0o755 });
   chmodSync(join(base, 'agy', 'tasks'), 0o755);
-  assert.equal(openHome(stateAt(base), 'one', AGENT).code, 'state_unavailable');
+  assert.equal(openHome(stateAt(base), 'one', AGENT).code, 'agy_folder_unavailable');
 });

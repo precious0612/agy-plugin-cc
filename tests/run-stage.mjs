@@ -33,14 +33,16 @@ export const NEEDS_LIST = Object.freeze({ skip: process.env.CI === undefined && 
 export const OPEN = Object.freeze({ ok: true, provider: 'none', limits: [], setup: spawnDetached, run: spawnDetached });
 
 /**
- * Writes a stand-in that answers both questions like agy and then does what a test says.
+ * Writes a stand-in that answers both questions like agy and then does what a test says. It notes each of its starts, so `seenBy` counts them.
  *
  * @param {string} rest - The code of the run. `first()` prints the first message as agy does, `emit(event)` any other one.
  * @param {string} [always] - Code that runs at every start.
  * @returns {string} The script.
  */
-export const answering = (rest, always = '') => `import { readFileSync, writeFileSync } from 'node:fs';
+export const answering = (rest, always = '') => `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const argv = process.argv.slice(2);
+mkdirSync(process.env.FAKE_AGY_RECORD, { recursive: true });
+appendFileSync(process.env.FAKE_AGY_RECORD + '/starts.ndjson', JSON.stringify({ argv, pid: process.pid }) + '\\n');
 const after = (flag) => argv[argv.indexOf(flag) + 1];
 const emit = (event) => console.log(JSON.stringify(event));
 const first = () => emit({ event: 'init', conversation_id: 'c', init: { cwd: process.cwd(), agent: after('--agent'), permission_mode: 'request-review' } });
