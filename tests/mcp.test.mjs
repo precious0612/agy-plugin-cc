@@ -137,6 +137,18 @@ test('a message to a client that is gone did not go out', async () => {
   await client.end;
 });
 
+test('a message that the client never took before it left did not go out either', { timeout: 10_000 }, async () => {
+  const [input, sent, reached] = [new PassThrough(), Promise.withResolvers(), Promise.withResolvers()];
+  // This client is there, but takes nothing.
+  const output = new Writable({ write: () => reached.resolve() });
+  const end = serve({ input, output, server: SERVER, call: async (name, given, { say }) => { sent.resolve(await say('notice')); return { ok: true }; }, report: () => {} });
+  input.write(`${JSON.stringify(asking(1, 'tools/call', { name: 'one' })).replace('"_meta":{', '"_meta":{"progressToken":1,')}\n`);
+  await reached.promise;
+  output.destroy();
+  assert.equal(await sent.promise, false);
+  await end;
+});
+
 test('the end of the input stops all calls, and a message that was not finished is not carried out', async () => {
   const seen = [];
   const client = connected((name, input, { signal }) => new Promise((done) => {

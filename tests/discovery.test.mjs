@@ -222,7 +222,7 @@ test('of several projects the request names one, by a name and never by a path',
     return wouldStart ? null : refusal.code;
   };
   const reading = { rights: { read: ['./'] } };
-  assert.deepEqual([await codeOf(1, reading), await codeOf(2, {}), await codeOf(2, reading)], [null, null, 'invalid_request'], 'only a task with files has to name one');
+  assert.deepEqual([await codeOf(1, reading), await codeOf(2, {}), await codeOf(2, { rights: { read: [] } }), await codeOf(2, reading)], [null, null, null, 'invalid_request'], 'only a task with files has to name one');
   assert.deepEqual([await codeOf(2, { ...reading, workspace: 'two' }), await codeOf(1, { ...reading, workspace: 'two' }), await codeOf(3, { ...reading, workspace: 'two' })], [null, 'right_not_granted', 'invalid_request']);
 });
 
