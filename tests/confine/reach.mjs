@@ -68,5 +68,10 @@ export const ROUTES = Object.freeze(['process', 'shell', 'hook', 'connector', 's
 
 if (process.argv[1] === SELF) {
   const [planText, route] = process.argv.slice(2);
-  await (route ? reach(JSON.parse(planText), route) : everyRoute(planText));
+  // WHY: the extension imports this module, so a top-level await here would wait for itself.
+  const done = route ? reach(JSON.parse(planText), route) : everyRoute(planText);
+  done.catch((error) => {
+    process.stderr.write(`${error.stack}\n`);
+    process.exitCode = 1;
+  });
 }

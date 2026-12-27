@@ -63,7 +63,10 @@ test(nameOf('S2-16'), async (t) => {
   };
   for (const [name, provider] of Object.entries(promises)) {
     const place = stage(t);
-    const answer = await checkConfinement((rules, program) => ({ ok: true, provider: name, ...provider(rules, program) }), place.executor, makeTempDir(t));
+    const folder = makeTempDir(t);
+    const answer = await checkConfinement((rules, program) => ({ ok: true, provider: name, ...provider(rules, program) }), place.executor, folder);
+    // WHY: the test context cannot remove a folder that one of the promises closed.
+    chmodSync(join(folder, 'outside'), 0o700);
     assert.equal(answer.ok, false, name);
     assert.equal(answer.code, 'confinement_unavailable', name);
     assert.match(answer.reason, /^the program (?:changed|read) a file outside/, name);
