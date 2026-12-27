@@ -21,6 +21,10 @@ export const REMEDIES = Object.freeze({
   request_conflict: 'Use a new request id for another request.',
   record_conflict: 'Look at the task again; something else happened to it first.',
   object_unproven: 'Keep the material and look at it; it cannot be counted or sealed as it is.',
+  view_unavailable: 'Correct what the reason names, or approve other files.',
+  view_incomplete: 'Take the view without this demand to see what is missing, then make it readable or known to git, or approve other files.',
+  view_too_large: 'Approve fewer files or folders, or have the owner of the installation raise the limit.',
+  source_unsettled: 'Wait until nothing writes in the approved files any more, then try again.',
   request_changed: 'Prepare the request again.',
   approval_required: 'Approve exactly this prepared request.',
   notice_missing: 'Announce exactly this action, then start it.',
@@ -53,3 +57,28 @@ export const REMEDIES = Object.freeze({
  * @returns {Refusal} The refusal.
  */
 export const refuse = (code, reason, remedy = REMEDIES[code]) => ({ ok: false, code, reason, remedy });
+
+/** An error that ends a longer piece of work with a refusal. */
+export class Refused extends Error {
+  /**
+   * Creates the error.
+   *
+   * @param {Refusal} refusal - The refusal.
+   */
+  constructor(refusal) {
+    super(refusal.reason);
+    /** The refusal that the caller of the work gets. */
+    this.refusal = refusal;
+  }
+}
+
+/**
+ * Ends a longer piece of work with a refusal, from wherever it is.
+ *
+ * @param {Parameters<typeof refuse>} refusal - The parts of the refusal.
+ * @returns {never} It always throws.
+ * @throws {Refused} With the refusal.
+ */
+export const stop = (...refusal) => {
+  throw new Refused(refuse(...refusal));
+};

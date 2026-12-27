@@ -2,8 +2,9 @@
 /** @file Measures a file or a folder with everything below it, and computes one digest over its content. It follows no link and changes nothing. */
 
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, opendirSync, readSync, readdirSync, readlinkSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, openSync, opendirSync, readdirSync, readlinkSync } from 'node:fs';
 import { canonicalJson } from './canonical.mjs';
+import { READ_ONLY, chunksOf } from './read-whole.mjs';
 
 /** The most files, folders and links that are measured. */
 export const MOST_ENTRIES = 100_000;
@@ -11,15 +12,11 @@ export const MOST_ENTRIES = 100_000;
 /** How many folders may lie inside each other. The way to an entry is followed from the start each time, so depth multiplies the time. */
 export const MOST_DEPTH = 100;
 
-const CHUNK_BYTES = 1024 * 1024;
 const BLOCK_BYTES = 512n;
 const USUAL_UNIT = 4096n;
 const FILE_TYPE = 0o170000n;
 const SLASH = Buffer.from('/');
-// WHY: O_NONBLOCK keeps the open of a pipe that took the place of a file from waiting for a writer.
-const READ_ONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
-const changed = () => Object.assign(new Error('It changed while it was measured.'), { code: 'ECHANGED' });
 const tooMany = () => Object.assign(new Error('It holds too many entries.'), { code: 'ETOOMANY' });
 const tooDeep = () => Object.assign(new Error('Too many folders lie inside each other.'), { code: 'ETOODEEP' });
 
@@ -29,8 +26,16 @@ const typeOf = (stats) => {
   return stats.isSymbolicLink() ? 'link' : 'other';
 };
 
-// PERF: the names come one by one, so a folder with millions of entries is left at the limit and never held in memory.
-const inAnyOrder = function* (path) {
+/**
+ * Hands out the names in a folder one by one, in the order of the disk.
+ *
+ * PERF: a reader with a limit leaves a folder with millions of entries at that limit, and it is never held in memory.
+ *
+ * @param {string | Buffer} path - The folder.
+ * @returns {Generator<Buffer>} The names as bytes, because on Linux a name can be no text.
+ * @throws {Error} When the folder cannot be read.
+ */
+export const inAnyOrder = function* (path) {
   const folder = opendirSync(path, { encoding: 'buffer' });
   try {
     for (let entry = folder.readSync(); entry !== null; entry = folder.readSync()) yield entry.name;
@@ -106,23 +111,9 @@ const measured = (path, namesIn, most, visit) => {
 export const sizeOf = (path, most = MOST_ENTRIES) => measured(path, inAnyOrder, most, () => {});
 
 const digestOfFile = ({ path, stats }, flush) => {
-  const fd = openSync(path, READ_ONLY);
-  try {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.ino !== stats.ino || opened.dev !== stats.dev) throw changed();
-    const hash = createHash('sha256');
-    const chunk = Buffer.allocUnsafe(CHUNK_BYTES);
-    let total = 0n;
-    for (let read = readSync(fd, chunk); read > 0 && total <= stats.size; read = readSync(fd, chunk)) {
-      hash.update(chunk.subarray(0, read));
-      total += BigInt(read);
-    }
-    if (total !== stats.size) throw changed();
-    if (flush) fsyncSync(fd);
-    return hash.digest('hex');
-  } finally {
-    closeSync(fd);
-  }
+  const hash = createHash('sha256');
+  for (const chunk of chunksOf(path, stats, { flush })) hash.update(chunk);
+  return hash.digest('hex');
 };
 
 const flushFolderAt = ({ path }) => {
