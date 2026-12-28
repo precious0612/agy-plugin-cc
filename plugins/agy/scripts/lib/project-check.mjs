@@ -73,6 +73,7 @@ const UNKNOWN = Object.freeze({ verdict: 'unknown', isWhole: false, added: named
  * @typedef {object} ProjectCheck
  * @property {1} version - The form of this record.
  * @property {boolean} isFinal - Whether every program of the attempt had provably ended before the second look.
+ * @property {{count: number, first: string[]} | null} written - What became different in the copy that agy could only read; null when nobody can tell.
  * @property {{sha256: string, coverage: ReturnType<typeof reportOn>} | null} before - The digest of the baseline, and what it has seen; null when the attempt ended before anybody had looked.
  * @property {{coverage: ReturnType<typeof reportOn>} | null} after - What the second look has seen; null when the project could not be read any more.
  * @property {PartOfCheck} ordinary - The ordinary files, folders and links.
@@ -83,11 +84,12 @@ const UNKNOWN = Object.freeze({ verdict: 'unknown', isWhole: false, added: named
  * Lists the project again and compares it with the baseline.
  *
  * @param {Baseline | import('./refusal.mjs').Refusal | null} baseline - The baseline, if there is one.
- * @param {{isFinal: boolean}} facts - Whether every program of the attempt has provably ended.
- * @returns {Promise<ProjectCheck>} What changed. It names no cause, because the user works in the project too.
+ * @param {{isFinal: boolean, written: string[] | null}} facts - Whether every program of the attempt has provably ended, and what became different in the copy of agy.
+ * @returns {Promise<ProjectCheck>} What changed. For the project it names no cause, because the user works there too.
  */
-export const checkProject = async (baseline, { isFinal }) => {
-  if (!baseline?.ok) return { version: 1, isFinal, before: null, after: null, ordinary: UNKNOWN, protected: UNKNOWN };
+export const checkProject = async (baseline, { isFinal, written }) => {
+  const facts = { version: 1, isFinal, written: written && named(written) };
+  if (!baseline?.ok) return { ...facts, before: null, after: null, ordinary: UNKNOWN, protected: UNKNOWN };
   const { root, listing: before, sha256 } = baseline;
   const after = await listedAgain(root, before);
   const found = after && compareInventories(before, after);
@@ -95,8 +97,7 @@ export const checkProject = async (baseline, { isFinal }) => {
   const withDigests = (paths) => paths.map((path) => ({ path, before: digestIn(before, path), after: digestIn(after, path) }));
   const partOf = ({ verdict, isWhole, added, removed, changed }, entriesOf) => ({ verdict, isWhole, added: named(entriesOf(added)), removed: named(entriesOf(removed)), changed: named(entriesOf(changed)) });
   return {
-    version: 1,
-    isFinal,
+    ...facts,
     before: { sha256, coverage: reportOn(before.coverage) },
     after: after && { coverage: reportOn(after.coverage) },
     ordinary: found ? partOf(found.ordinary, (paths) => paths.map((path) => ({ path }))) : UNKNOWN,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks that the removal of a copy takes exactly the files that were copied, and never reaches anything outside of the copy. */
+/** @file Checks that everything different in a copy is named, and that its removal takes exactly the files that were copied and never reaches anything outside of the copy. */
 
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { textDigest } from '../plugins/agy/scripts/lib/canonical.mjs';
-import { emptyCopy as removeFrom } from '../plugins/agy/scripts/lib/view-copy.mjs';
+import { differencesIn, emptyCopy as removeFrom } from '../plugins/agy/scripts/lib/view-copy.mjs';
 import { forAll } from './generators.mjs';
 import { makeTempDir } from './helpers.mjs';
 import { everythingIn, filesBelow, foldersBelow } from './view-stage.mjs';
@@ -31,6 +31,28 @@ const copied = (t, files) => {
   }
   return { base, project, copy };
 };
+
+test('each file that is not as it was copied is named once and in order, and an untouched copy has none', (t) => {
+  const paths = ['a.txt', 'src/b.txt', 'src/deep/c.txt', 'z.sh'];
+  const manifest = paths.map((path) => ({ path, sha256: textDigest(contentOf(path)), executable: path === 'z.sh' }));
+  const changes = {
+    'nothing': [() => {}, []],
+    'other content of the same length': [({ copy }) => writeFileSync(join(copy, 'src/b.txt'), contentOf('src/B.txt')), ['src/b.txt']],
+    'a right to be executed': [({ copy }) => { chmodSync(join(copy, 'a.txt'), 0o755); chmodSync(join(copy, 'z.sh'), 0o644); }, ['a.txt', 'z.sh']],
+    'a missing folder': [({ copy }) => rmSync(join(copy, 'src'), { recursive: true }), ['src/b.txt', 'src/deep/c.txt']],
+    'more files': [({ copy }) => fill(copy, ['new/x', 'src/.hidden']), ['new/x', 'src/.hidden']],
+    'a link to the same content': [({ copy, project }) => { unlinkSync(join(copy, 'a.txt')); symlinkSync(join(project, 'a.txt'), join(copy, 'a.txt')); }, ['a.txt']],
+    'a link to a folder': [({ copy, project }) => { rmSync(join(copy, 'src'), { recursive: true }); symlinkSync(join(project, 'src'), join(copy, 'src')); }, ['src', 'src/b.txt', 'src/deep/c.txt']],
+    'a folder for a file': [({ copy }) => { unlinkSync(join(copy, 'a.txt')); fill(copy, ['a.txt/inner']); }, ['a.txt', 'a.txt/inner']],
+    'no copy at all': [({ copy }) => rmSync(copy, { recursive: true }), null],
+  };
+  for (const [name, [change, expected]] of Object.entries(changes)) {
+    const place = copied(t, paths);
+    chmodSync(join(place.copy, 'z.sh'), 0o755);
+    change(place);
+    assert.deepEqual(differencesIn(place.copy, manifest), expected, name);
+  }
+});
 
 test('the copied files go with the folders that are empty then, and what somebody added stays', (t) => {
   const files = ['a.txt', 'src/deep/b.txt', 'src/c d\n.txt', 'other/ä中.txt'];

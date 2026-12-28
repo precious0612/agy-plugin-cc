@@ -2,6 +2,7 @@
 /** @file Says in one form how an attempt stands: its state with reason and remedy, what it really did, what was checked, and what stays open. */
 
 import { hasAgentEnded, partsAfter, placeOf } from './diagnosis.mjs';
+import { judge } from './judgments.mjs';
 import { stageOf } from './progress.mjs';
 import { REMEDIES } from './refusal.mjs';
 import { settledState } from './settlement.mjs';
@@ -62,6 +63,7 @@ const BEFORE_END = Object.freeze({
  * @property {ReturnType<typeof import('./task-answer.mjs').leftBy>} left - What the attempt left.
  * @property {import('./progress.mjs').Steps | null} steps - How far agy has come; it matters only for a run that goes on.
  * @property {boolean} isVerified - Whether nobody but the component could have changed the records.
+ * @property {import('./project-view.mjs').ViewManifest | null} [now] - What the task would get to see of the project now; null when that cannot be told, and nothing when nobody looked.
  * @property {(text: string) => string} shown - Changes the places in a text of agy.
  * @property {(ms: number) => string} timeOf - Writes a time in milliseconds for the reader.
  */
@@ -155,11 +157,43 @@ const isStarted = ({ spawned }, { left }) => spawned !== undefined || left.conte
 // Whether agy was started for the task itself. Before that the component may have asked it for its version and its rules, which carries nothing of the task.
 const taskRan = (own, facts, state) => (own.ended === undefined && state === 'unknown' && !isStarted(own, facts) ? 'unknown' : isStarted(own, facts));
 
-const countOf = ({ added, removed, changed }) => added.count + removed.count + changed.count;
+const MOST_LISTED = 50;
 
-const openPointsOf = (checks, { form, left }, { commands, reached, isOver }) => {
+const listed = (entries) => ({ count: entries.length, first: entries.slice(0, MOST_LISTED) });
+const shortened = ({ count, first }) => ({ count, first: first.slice(0, MOST_LISTED) });
+
+const EXECUTIONS = Object.freeze({ completed: 'succeeded', cancelled: 'cancelled', unknown: 'unknown' });
+const NOTHING_CHANGED = Object.freeze({ verdict: 'unchanged', isWhole: true });
+const NOT_LOOKED = Object.freeze({ verdict: 'unknown', isWhole: false });
+
+/**
+ * Judges an attempt that was started and is over.
+ *
+ * WHY: the project is no part of what decides whether a run succeeded, and a file that changed there
+ * proves nothing about the run. So each question has an answer of its own, and none changes the state.
+ *
+ * @returns {object | null} The judgments of `judge` with shortened lists, or null while there is nothing to judge.
+ */
+const judgmentsOf = ({ release, ended }, { form, left, now }, { state, isOver }) => {
+  if (release === undefined || !isOver) return null;
+  const { given = null, report = null } = left.content ?? {};
+  const { written = null, protected: guarded = NOT_LOOKED } = left.check ?? {};
+  // An attempt that was refused or cancelled before agy was even asked can have changed nothing.
+  const neverRan = ['refused', 'cancelled'].includes(ended?.outcome) && (report?.reached ?? 'nothing') === 'nothing';
+  const hasNoProject = form.effective.read.length === 0 || neverRan;
+  const { violations, applicability, ...others } = judge({
+    execution: EXECUTIONS[state] ?? 'failed',
+    writes: { isObserved: neverRan || (Boolean(given?.isolation) && (hasNoProject || written !== null)), paths: written?.first ?? [] },
+    saw: hasNoProject ? null : given?.project,
+    now,
+    guarded: hasNoProject ? NOTHING_CHANGED : guarded,
+  });
+  return { ...others, violations: { ...violations, paths: shortened(written ?? listed([])) }, applicability: applicability && { ...applicability, stale: listed(applicability.stale) } };
+};
+
+const openPointsOf = (checks, { form, left }, { commands, reached, isOver, judgments }) => {
+  const { applicability = null, acceptance = null } = judgments ?? {};
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
-  const moved = left.check ? countOf(left.check.protected) : 0;
   const { given, report } = left.content ?? {};
   const missed = commands.filter(({ started }) => started === false);
   const stopped = commands.filter(({ started, ended }) => started && ended !== 'exit');
@@ -169,15 +203,15 @@ const openPointsOf = (checks, { form, left }, { commands, reached, isOver }) => 
   const { decodeFailures = 0 } = report?.facts ?? {};
   return [
     [failed('notice'), 'This attempt started without a notice. Its effects are listed here, and no notice is added afterwards.'],
+    ...(acceptance?.reasons ?? []).map((reason) => [true, reason]),
+    [applicability?.state === 'recheck', `${applicability?.stale.count} files that the task may read are not what agy was given any more. What the answer says about them needs a new look.`],
+    [applicability?.state === 'unknown', 'Whether the files that agy was given are still the same is not known.'],
     [reached === 'unknown' && isOver, 'Whether agy took the text is not known.'],
     [commands.some(({ started }) => started === null) && isOver && reached !== 'no', 'What became of the announced commands is not known.'],
     [stopped.length > 0, `${stopped.length} of ${commands.length} announced commands were stopped before their own end.`],
     [missed.length > 0, `${missed.length} of ${commands.length} announced commands did not run: ${missed[0]?.reason}.`],
     [failed('programs'), 'Whether every program of the run has ended could not be proven.'],
     [left.hasCopy && isOver, 'The copy of the project is still there. It goes only once every program of the run has provably ended.'],
-    [moved > 0, `${moved} protected files of the project changed during the attempt. Nobody knows who changed them, and nothing was rolled back.`],
-    // Where the listings agree, only the end of a program is open, and that point stands above.
-    [failed('project') && !['changed', 'unchanged'].includes(left.check?.protected.verdict), 'Whether a protected file of the project changed during the attempt is not known.'],
     [failed('answer'), 'The stored answer is missing or was changed.'],
     [failed('records'), 'Another program of the same user could have changed the records of this task.'],
     [form.omitted.length > 0, `The task ran without a part of these rights: ${form.omitted.join(', ')}.`],
@@ -232,7 +266,7 @@ export const OVER = Object.freeze(['waiting', 'completed', 'failed', 'cancelled'
  * Reports how an attempt stands.
  *
  * @param {AttemptFacts} facts - What is known about it.
- * @returns {{ok: true} & Record<string, unknown>} The report. It says nothing about whether the answer is right.
+ * @returns {{ok: true} & Record<string, unknown>} The report. Its judgments say whether something stands against the result; whether the answer is right is for the caller to say.
  */
 export const reportOf = (facts) => {
   const { form, isAlive } = facts;
@@ -246,6 +280,7 @@ export const reportOf = (facts) => {
   const reached = textReached(own, facts, end.state);
   const isOver = OVER.includes(end.state);
   const place = placeOf(end.code);
+  const judgments = judgmentsOf(own, facts, { state: end.state, isOver });
   return {
     ok: true,
     task: { id: form.task.id, attempt: form.task.attempt },
@@ -260,17 +295,14 @@ export const reportOf = (facts) => {
     notice: own.notice === undefined ? null : { channel: own.notice.channel, at: timeOf(own.notice), note: 'It was sent where the user can see it. Nobody can tell whether it was read.' },
     run: runOf(facts, commands),
     checks,
-    openPoints: openPointsOf(checks, facts, { commands, reached, isOver }),
-    acceptance: 'open',
+    judgments,
+    openPoints: openPointsOf(checks, facts, { commands, reached, isOver, judgments }),
   };
 };
 
 const MOST_ERROR = 2 * 1024;
-const MOST_LISTED = 50;
 
 const lastOf = (text, most) => (text.length > most ? `[cut] ${text.slice(-most)}` : text);
-
-const shortened = ({ count, first }) => ({ count, first: first.slice(0, MOST_LISTED) });
 
 const changesIn = ({ isFinal, before, after, ...parts }) => ({
   note: 'What changed in the project from before the attempt until after it. The user works there too, so it names no cause.',
@@ -292,7 +324,6 @@ export const detailsOf = ({ left, shown }) => {
   const { given = null, report = null } = left.content ?? {};
   const ran = (left.commands ?? []).filter(({ started }) => started);
   const { facts = null, stop = null, foreign = null } = report ?? {};
-  const listed = (entries) => ({ count: entries.length, first: entries.slice(0, MOST_LISTED) });
   const project = given?.project && { version: given.project.digest, files: listed(given.project.files.map(({ path, sha256 }) => ({ path, sha256 }))), leftOut: listed(given.project.leftOut) };
   const changes = given?.changes && { since: given.changes.since, files: listed(given.changes.list) };
   return {

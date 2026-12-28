@@ -11,7 +11,7 @@ import { failing } from './records-stage.mjs';
 import { checkRefusal, everythingIn, fill, projectOf, whileDisk } from './view-stage.mjs';
 
 const BARE = { isRepository: false };
-const FINAL = { isFinal: true };
+const FINAL = { isFinal: true, written: [] };
 const FILES = Object.freeze({ 'src/a.txt': 'a', 'app.db': 'rows', 'data/old.csv': '1' });
 
 const looked = async (t, files = FILES) => {
@@ -27,7 +27,13 @@ test('a project that nobody touched reads as unchanged, and the look itself chan
   assert.equal(textDigest(readFileSync(path)), baseline.sha256, 'the file holds the baseline');
   const check = await checkProject(baseline, FINAL);
   assert.deepEqual([check.version, check.isFinal, check.before.sha256, countsOf(check.ordinary), countsOf(check.protected)], [1, true, baseline.sha256, ['unchanged', true, 0, 0, 0], ['unchanged', true, 0, 0, 0]]);
-  assert.deepEqual([check.before.coverage.isWhole, check.after.coverage.isWhole, (await checkProject(baseline, { isFinal: false })).isFinal], [true, true, false]);
+  assert.deepEqual([check.before.coverage.isWhole, check.after.coverage.isWhole, check.written], [true, true, { count: 0, first: [] }]);
+  // What is known about the end of the programs and about the copy of agy stays as it was told, also without a baseline.
+  for (const one of [baseline, null]) {
+    const { isFinal, written } = await checkProject(one, { isFinal: false, written: null });
+    assert.deepEqual([isFinal, written], [false, null]);
+    assert.deepEqual((await checkProject(one, { ...FINAL, written: ['b', 'c'] })).written, { count: 2, first: ['b', 'c'] });
+  }
   assert.deepEqual(everythingIn(root), before);
 });
 

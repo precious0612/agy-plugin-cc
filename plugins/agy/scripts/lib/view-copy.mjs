@@ -2,8 +2,9 @@
 /** @file Holds the private copy of a view, so that its folder contains exactly the files that were taken into it. */
 
 import { createHash } from 'node:crypto';
-import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { inOrder } from './canonical.mjs';
 import { onDisk, removeEmpty } from './private-folder.mjs';
 import { chunksOf } from './read-whole.mjs';
 
@@ -45,6 +46,30 @@ const holds = (path, stats, sha256) => {
   const hash = createHash('sha256');
   for (const part of chunksOf(path, stats)) hash.update(part);
   return hash.digest('hex') === sha256;
+};
+
+/**
+ * Names what is not as it was copied into a folder any more: a file with another content or another right to be executed, one that is missing, and whatever was added. No link is followed.
+ *
+ * @param {string} target - The folder of the copy.
+ * @param {readonly {path: string, sha256: string, executable: boolean}[]} files - The files that were copied into it.
+ * @returns {string[] | null} The paths in order; null when the disk does not let anybody tell.
+ */
+export const differencesIn = (target, files) => {
+  const due = new Map(files.map((file) => [file.path, file]));
+  const isAsCopied = (path, file) => {
+    const stats = statsAt(join(target, path));
+    return file !== undefined && stats?.isFile() === true && Boolean(stats.mode & 0o100n) === file.executable && holds(join(target, path), stats, file.sha256);
+  };
+  const visit = (folder) => readdirSync(join(target, folder), { withFileTypes: true }).flatMap((entry) => {
+    const path = folder === '' ? entry.name : `${folder}/${entry.name}`;
+    if (entry.isDirectory()) return visit(path);
+    const file = due.get(path);
+    due.delete(path);
+    return isAsCopied(path, file) ? [] : [path];
+  });
+  const found = onDisk(() => visit(''));
+  return Array.isArray(found) ? inOrder([...found, ...due.keys()]) : null;
 };
 
 /**

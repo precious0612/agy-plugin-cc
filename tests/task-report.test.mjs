@@ -47,9 +47,9 @@ test('each thing that is not proven stands in the report as one open point, and 
     assert.equal(report.openPoints.length, points.length, `${name}: ${report.openPoints.join(' ')}`);
     points.forEach((point, index) => assert.match(report.openPoints[index], point));
   }
-  // Without the sealed answer a recorded success is none.
+  // Without the sealed answer a recorded success is none, and with it went the proof that the isolation held.
   const changed = reportOf(attemptWith({ left: { status: 'changed', content: null } }));
-  assert.deepEqual([changed.state, changed.code, changed.openPoints], ['failed', 'proof_failed', ['The stored answer is missing or was changed.']]);
+  assert.deepEqual([changed.state, changed.code, changed.openPoints], ['failed', 'proof_failed', ['Nobody can tell whether the run wrote outside of its right.', 'The stored answer is missing or was changed.']]);
   const missing = reportOf(attemptWith({ left: NOTHING_LEFT }));
   assert.deepEqual([missing.state, missing.code, missing.checks.find(({ id }) => id === 'answer').state], ['unknown', 'proof_missing', 'INCONCLUSIVE']);
 });
@@ -57,20 +57,20 @@ test('each thing that is not proven stands in the report as one open point, and 
 test('what became of the project is claimed only from a finished check, and a change names no cause', () => {
   const nothing = { count: 0, first: [] };
   const part = (verdict, changed = nothing) => ({ verdict, isWhole: verdict !== 'unknown', added: nothing, removed: nothing, changed });
-  const check = (more = {}) => ({ version: 1, isFinal: true, before: { sha256: 'a', coverage: { isWhole: true } }, after: { coverage: { isWhole: true } }, ordinary: part('unchanged'), protected: part('unchanged'), ...more });
+  const check = (more = {}) => ({ version: 1, isFinal: true, written: nothing, before: { sha256: 'a', coverage: { isWhole: true } }, after: { coverage: { isWhole: true } }, ordinary: part('unchanged'), protected: part('unchanged'), ...more });
   const about = (kept, more = {}) => {
     const attempt = attemptWith({ form: { effective: { read: ['./'] } }, ...more });
     const facts = { ...attempt, left: { ...attempt.left, check: kept } };
     const report = reportOf(facts);
     return [report.checks.find(({ id }) => id === 'project').state, report.state, report.openPoints.filter((point) => /protected/.test(point)), detailsOf(facts).project];
   };
-  const refused = { records: [...without('spawned', 'received', 'ended'), own('ended', { outcome: 'refused', code: 'quota_exceeded' })] };
-  const unknown = ['Whether a protected file of the project changed during the attempt is not known.'];
+  const refused = { records: [...without('spawned', 'received', 'ended'), own('ended', { outcome: 'refused', code: 'quota_exceeded' })], left: NOTHING_LEFT };
+  const unknown = ['The check of the protected files is incomplete.'];
   const three = Array.from({ length: 60 }, (_, index) => ({ path: `${index}.db`, before: 'x', after: 'y' }));
   const rows = [
     [about(check()), 'PASSED', 'completed', []],
     [about(check({ ordinary: part('changed', { count: 1, first: [{ path: 'a.txt' }] }) })), 'PASSED', 'completed', []],
-    [about(check({ protected: part('changed', { count: 1200, first: three }) })), 'FAILED', 'completed', ['1200 protected files of the project changed during the attempt. Nobody knows who changed them, and nothing was rolled back.']],
+    [about(check({ protected: part('changed', { count: 1200, first: three }) })), 'FAILED', 'completed', ['A protected file changed, and nobody knows why. Nothing was rolled back.']],
     [about(check({ protected: part('unknown'), after: null })), 'INCONCLUSIVE', 'completed', unknown],
     [about(check({ isFinal: false })), 'INCONCLUSIVE', 'completed', []],
     [about(null), 'INCONCLUSIVE', 'completed', unknown],
@@ -87,6 +87,48 @@ test('what became of the project is claimed only from a finished check, and a ch
   assert.deepEqual([shown.isFinal, shown.coverage, shown.protected.verdict, many.protected.changed.count, many.protected.changed.first.length], [true, { before: { isWhole: true }, after: { isWhole: true } }, 'unchanged', 1200, 50]);
   // A task without files of a project has no such check at all.
   assert.ok(!reportOf(attemptWith()).checks.some(({ id }) => id === 'project'));
+});
+
+test('a run is judged only when it was started and is over, and never better than what was kept about it', () => {
+  const nothing = { count: 0, first: [] };
+  const quiet = { verdict: 'unchanged', isWhole: true, added: nothing, removed: nothing, changed: nothing };
+  const check = (more = {}) => ({ isFinal: true, before: {}, written: nothing, protected: quiet, ...more });
+  const files = ['a', 'b'].map((path) => ({ path, bytes: 1, sha256: path, executable: false, git: null }));
+  const project = { digest: 'v', files, leftOut: [] };
+  const about = (kept, { read = ['./'], given = { project }, now, ...more } = {}) => {
+    const attempt = attemptWith({ form: { effective: { read } }, given, ...more });
+    const { state, judgments } = reportOf({ ...attempt, left: { ...attempt.left, check: kept }, now });
+    return judgments && [state, judgments.execution, judgments.violations.state, judgments.applicability?.state ?? null, judgments.acceptance.state];
+  };
+  const ending = (outcome, code = outcome) => [...without('ended'), own('ended', { outcome, code })];
+  const never = { state: 'refused', facts: undefined, reached: 'nothing' };
+  const rows = [
+    [about(check(), { now: project }), ['completed', 'succeeded', 'none', 'current', 'open']],
+    [about(check()), ['completed', 'succeeded', 'none', null, 'open']],
+    [about(check({ written: { count: 1, first: ['a'] } })), ['completed', 'succeeded', 'proven', null, 'rejected']],
+    [about(check({ written: null })), ['completed', 'succeeded', 'unknown', null, 'blocked']],
+    [about(null), ['completed', 'succeeded', 'unknown', null, 'blocked']],
+    // Without the proof of the isolation nobody knows, whether there is a project or not.
+    [about(check(), { given: { project, isolation: null } }), ['unknown', 'unknown', 'unknown', null, 'blocked']],
+    [about(null, { read: [], given: { project: null, isolation: null } }), ['unknown', 'unknown', 'unknown', null, 'blocked']],
+    [about(null, { read: [], given: { project: null }, now: null }), ['completed', 'succeeded', 'none', 'current', 'open']],
+    // What agy did before the end counts, however it ended.
+    ...['failed', 'stopped', 'cancelled'].map((outcome) => [about(check({ written: { count: 1, first: ['a'] } }), { records: ending(outcome) }), [outcome, outcome === 'cancelled' ? outcome : 'failed', 'proven', null, 'rejected']]),
+    // Refused or cancelled before agy was asked anything; and refused after that.
+    ...['refused', 'cancelled'].map((outcome) => [about(null, { records: ending(outcome), report: never, now: null }), [outcome, outcome === 'cancelled' ? outcome : 'failed', 'none', 'current', 'open']]),
+    [about(null, { records: ending('refused'), report: { ...never, reached: 'version' } }), ['refused', 'failed', 'unknown', null, 'blocked']],
+    [about(null, { records: without('ended'), left: NOTHING_LEFT, now: null }), ['unknown', 'unknown', 'unknown', 'unknown', 'blocked']],
+    // Nothing to judge: it goes on, waits, or was cancelled while it waited.
+    [about(null, { records: without('ended'), isAlive: true }), null],
+    [about(null, { records: COMPLETED.slice(0, 1), left: NOTHING_LEFT }), null],
+    [about(null, { records: [COMPLETED[0], own('cancel')], left: NOTHING_LEFT }), null],
+  ];
+  rows.forEach(([judged, expected], index) => assert.deepEqual(judged, expected, `row ${index}`));
+  // Long lists are cut, and counted before that.
+  const many = Array.from({ length: 60 }, (_, index) => ({ ...files[0], path: `f${index}` }));
+  const attempt = attemptWith({ form: { effective: { read: ['./'] } }, given: { project: { ...project, files: many } } });
+  const { judgments } = reportOf({ ...attempt, left: { ...attempt.left, check: check({ written: { count: 1200, first: many.map(({ path }) => path) } }) }, now: { ...project, files: [] } });
+  assert.deepEqual([judgments.violations.paths, judgments.applicability.stale].map(({ count, first }) => [count, first.length]), [[1200, 50], [60, 50]]);
 });
 
 test('only what agy said counts as observed, and before the end nothing of it is claimed', () => {
