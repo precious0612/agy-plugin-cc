@@ -344,12 +344,13 @@ const MOST_ERROR = 2 * 1024;
 
 const lastOf = (text, most) => (text.length > most ? `[cut] ${text.slice(-most)}` : text);
 
-const workIn = ({ refusal, object, digest, files, problems }) => ({
+const workIn = ({ refusal, object, digest, files, problems, patch }) => ({
   note: 'What differs in the copy of agy between the start and the end. It proves nothing about what agy read or sent, about a file that was changed and changed back, or about the meaning of a change.',
   refusal,
   set: object === null ? null : { object, digest },
   files: shortened(files),
   problems: shortened(problems),
+  patch: patch && { isThere: patch.object !== null, reason: patch.reason, missing: shortened(patch.missing) },
 });
 
 const changesIn = ({ isFinal, before, after, record, ...parts }) => ({

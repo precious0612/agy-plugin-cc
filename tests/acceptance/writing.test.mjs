@@ -2,8 +2,10 @@
 /** @file Checks tasks that may write: they change only their copy, their changes are sealed as one set, and whatever does not belong to the project keeps the whole set out of it. */
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
 import { textDigest } from '../../plugins/agy/scripts/lib/canonical.mjs';
 import { withChangeset } from '../../plugins/agy/scripts/lib/changeset-file.mjs';
@@ -41,6 +43,15 @@ test(nameOf('A1-05'), async (t) => {
   assert.deepEqual([changes.refusal, changes.problems.count, changes.set.object], [null, 0, setOf(place).object]);
   assert.deepEqual(await contentsOf(place, changes.set, ['src/a.txt', 'src/more/c.txt']), ['new\n', 'c\n']);
   assert.deepEqual(everythingIn(place.project), before, 'the project is the same byte for byte');
+  // The patch shows exactly the sealed changes, and git takes it over into another copy of the project.
+  const { patch, state } = await place.call('result', { task: report.task, of: 'patch' });
+  assert.deepEqual([state, patch.whole.parts, patch.part.sha256 === textDigest(patch.part.text), changes.patch], ['completed', 1, true, { isThere: true, reason: null, missing: { count: 0, first: [] } }]);
+  const other = join(place.base, 'other');
+  cpSync(place.project, other, { recursive: true });
+  const { status, stderr } = spawnSync('git', ['apply', '-p1', '--whitespace=nowarn', '-'], { cwd: other, input: patch.part.text, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: other, GIT_CEILING_DIRECTORIES: place.base } });
+  assert.equal(status, 0, `${stderr}\n${patch.part.text}`);
+  assert.deepEqual(['src/a.txt', 'src/b.txt', 'src/more/c.txt'].map((path) => readFileSync(join(other, path), 'utf8')), ['new\n', 'b\n', 'c\n']);
+  assert.equal((await place.call('result', { task: report.task, of: 'patch', part: 2 })).code, 'invalid_request');
   // agy got exactly the tools and the one rule that this takes, and confirmed them before the text.
   assert.deepEqual(delivered.tools, ['read_file', 'edit_file', 'write_file']);
   const { folders: [, work] } = tasksAt(place)[0];
@@ -110,6 +121,10 @@ test(nameOf('A6-05'), async (t) => {
   assert.deepEqual([pathsOf(project.ordinary.changed), /names no cause/.test(project.note)], [['src/a.txt', 'src/b.txt'], true]);
   assert.deepEqual([judgments.applicability.state, judgments.applicability.stale.first], ['recheck', ['src/a.txt', 'src/b.txt']]);
   assert.deepEqual(['a', 'b'].map((name) => readFileSync(join(place.project, `src/${name}.txt`), 'utf8')), ['mine too\n', 'mine\n']);
+  // Of a file that the user changed meanwhile nobody has the earlier content any more, and one that may not go into the project is not shown.
+  assert.deepEqual(changes.patch.missing.first, [{ path: 'other.txt', reason: 'problem' }, { path: 'src/a.txt', reason: 'moved' }]);
+  const { patch } = await place.call('result', { task, of: 'patch' });
+  assert.ok(patch.part.text.includes('+++ b/src/more/c.txt') && !patch.part.text.includes('src/a.txt') && !patch.part.text.includes('other.txt'));
 });
 
 test(nameOf('A6-07'), async (t) => {

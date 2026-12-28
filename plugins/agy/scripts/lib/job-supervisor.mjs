@@ -20,7 +20,7 @@ import { writeChanges } from './project-changes.mjs';
 import { CHECK_ROOM, checkProject, takeBaseline } from './project-check.mjs';
 import { VIEW_LIMITS } from './project-view.mjs';
 import { withoutTexts } from './redact-logs.mjs';
-import { refuse } from './refusal.mjs';
+import { Refused, refuse } from './refusal.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
 import { CHANGES, CONTEXT, LIST, PATCH, PROJECT, agentOf, placesFor, toolsFor } from './run-rules.mjs';
 import { openState } from './state-root.mjs';
@@ -28,10 +28,11 @@ import { stepKeeper } from './steps-file.mjs';
 import { bounds, capOf } from './supervision.mjs';
 import { takeChanges } from './take-changes.mjs';
 import { addObject, measureObject, sealContent, sealObject } from './task-objects.mjs';
-import { answerOf, changesOf, checkOf, copyAt, logOf, objectAt, objectPlace, runOf } from './task-places.mjs';
+import { answerOf, changesOf, checkOf, copyAt, logOf, objectAt, objectPlace, patchPlace, runOf } from './task-places.mjs';
 import { RUN } from './task-records.mjs';
 import { viewFor } from './task-view.mjs';
 import { differencesIn, emptyCopy } from './view-copy.mjs';
+import { showWork } from './work-patch.mjs';
 
 const MIB = 1024 * 1024;
 const SECOND = 1000;
@@ -182,6 +183,27 @@ const runCommands = async (form, shown, port) => {
   }
 };
 
+// An error of the disk or a refusal as an answer. Any other error is a fault of the component.
+const asRefusal = (about) => (error) => {
+  if (error instanceof Refused) return error.refusal;
+  if (typeof error.code !== 'string' || error.code.startsWith('ERR_')) throw error;
+  return refuse('state_unavailable', `${about} could not be written to the disk (${error.code}).`);
+};
+
+/**
+ * Keeps the patch that shows the sealed changes of a task. Without it the set still counts.
+ *
+ * @returns {Promise<{object: string, missing: object[]} | import('./refusal.mjs').Refusal>} The object of the patch with the changes that it does not show, or why there is none.
+ */
+const sealPatch = async (work, places, { workspace, task }, { state, journal, env, now }) => {
+  const shown = await showWork(work, { ...places, project: workspace }, env).catch(asRefusal('The patch'));
+  if (shown.ok === false) return shown;
+  const file = addObject(state, journal, { ...patchPlace(task.attempt), bytes: Buffer.byteLength(shown.text), entries: 1 }, { now });
+  if (!file.ok) return file;
+  const sealed = sealContent(state, journal, file, shown.text, { now });
+  return sealed.ok ? { object: file.object, missing: shown.missing } : sealed;
+};
+
 /**
  * Seals what a task with the right to write changed in its copy of the project.
  *
@@ -190,7 +212,8 @@ const runCommands = async (form, shown, port) => {
  *
  * @returns {Promise<import('./project-check.mjs').SealedWork | import('./refusal.mjs').Refusal>} The sealed set, or why there is none.
  */
-const sealWork = async (place, manifest, { form, agentHasEnded }, { state, journal, now }) => {
+const sealWork = async ({ copy, scratch }, manifest, { form, agentHasEnded }, port) => {
+  const { state, journal, now } = port;
   if (!agentHasEnded) return refuse('source_unsettled', 'Nobody can prove that every program of the run has ended.');
   const file = { object: null };
   const open = (bytes) => {
@@ -198,13 +221,11 @@ const sealWork = async (place, manifest, { form, agentHasEnded }, { state, journ
     if (added.ok) file.object = added.object;
     return added;
   };
-  const taken = await takeChanges(place, manifest, { write: form.effective.write, open }).catch((error) => {
-    if (typeof error.code !== 'string' || error.code.startsWith('ERR_')) throw error;
-    return refuse('state_unavailable', `The changes could not be written to the disk (${error.code}).`);
-  });
+  const taken = await takeChanges(copy, manifest, { write: form.effective.write, open }).catch(asRefusal('The changes'));
   // A set that broke off is closed as well, or its room would stay taken. No digest names it, so nobody takes it for one.
   const sealed = file.object === null ? taken : sealObject(state, journal, file.object, { now });
-  return taken.ok && sealed.ok ? { ...taken, object: file.object } : [taken, sealed].find(({ ok }) => !ok);
+  const refused = [taken, sealed].find(({ ok }) => !ok);
+  return refused ?? { ...taken, object: file.object, patch: await sealPatch(taken, { copy, scratch }, form, port) };
 };
 
 // What agy changed in its copy without the right to do so; null when nobody can tell.
@@ -232,7 +253,7 @@ const closeFolder = async (folder, { form, report, end, isKept, answer, manifest
   const mayRun = isKept && end.outcome === 'completed' && form.commands.length > 0;
   // WHY: the folder was reserved with its upper size, and beside that the changes and the copy for the commands would have no room.
   if ((mayRun || hasWorked) && agentHasEnded) measureObject(state, journal, folder.object);
-  const work = hasWorked ? await sealWork(place, manifest, { form, agentHasEnded }, port) : null;
+  const work = hasWorked ? await sealWork({ copy: place, scratch: join(folder.path, 'shown') }, manifest, { form, agentHasEnded }, port) : null;
   const files = filesAfter(manifest?.files ?? [], work?.changes ?? []);
   const haveCommandsEnded = !mayRun || await runCommands(form, { from: place, files, refusal: work?.ok === false ? work : null, answer }, { ...port, agentHasEnded });
   const written = writtenIn(place, manifest, work);
@@ -293,7 +314,7 @@ const carryOut = async ({ form, texts, program }, { state, journal, note, ask, n
   const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
   const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
   if (files.log) sealContent(state, journal, files.log, withoutTexts(log ?? '', textsIn(texts, report), env.HOME ?? null), { now });
-  const port = { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch };
+  const port = { state, journal, env, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch };
   const closed = files.folder ? await closeFolder(files.folder, { form, report, end, isKept: kept.ok, answer: answer.object, manifest: ready.manifest }, port) : { isFinal: true, written: [], work: null };
   if (files.check) sealContent(state, journal, files.check, await checkProject(baseline, closed), { now });
   return kept.ok ? end : { outcome: 'failed', code: 'answer_not_kept' };

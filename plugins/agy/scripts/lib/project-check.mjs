@@ -64,7 +64,7 @@ const UNKNOWN = Object.freeze({ verdict: 'unknown', isWhole: false, added: named
 /**
  * The changes of a task that may write, once they are sealed.
  *
- * @typedef {{ok: true, object: string, digest: string, changes: import('./changeset.mjs').Change[], problems: import('./changeset.mjs').Problem[]}} SealedWork
+ * @typedef {{ok: true, object: string, digest: string, changes: import('./changeset.mjs').Change[], problems: import('./changeset.mjs').Problem[], patch: {object: string, missing: object[]} | import('./refusal.mjs').Refusal}} SealedWork
  */
 
 /**
@@ -80,7 +80,7 @@ const UNKNOWN = Object.freeze({ verdict: 'unknown', isWhole: false, added: named
  * @property {1} version - The form of this record.
  * @property {boolean} isFinal - Whether every program of the attempt had provably ended before the second look.
  * @property {{count: number, first: string[]} | null} written - What agy changed in its copy without the right to do so; null when nobody can tell.
- * @property {{refusal: {code: string, reason: string} | null, object: string | null, digest: string | null, files: {count: number, first: object[]}, problems: {count: number, first: object[]}} | null} changes - The sealed set of what a task with the right to write changed in its copy, by the object and the digest that name it, or why there is none; null for a task that only reads, and for one in which agy never worked.
+ * @property {{refusal: {code: string, reason: string} | null, object: string | null, digest: string | null, files: {count: number, first: object[]}, problems: {count: number, first: object[]}, patch: {object: string | null, reason: string | null, missing: {count: number, first: object[]}} | null} | null} changes - The sealed set of what a task with the right to write changed in its copy, by the object and the digest that name it, or why there is none; and the patch that shows it, with what it does not show, or why there is none; null for a task that only reads, and for one in which agy never worked.
  * @property {{sha256: string, coverage: ReturnType<typeof reportOn>} | null} before - The digest of the baseline, and what it has seen; null when the attempt ended before anybody had looked.
  * @property {{coverage: ReturnType<typeof reportOn>} | null} after - What the second look has seen; null when the project could not be read any more.
  * @property {PartOfCheck} ordinary - The ordinary files, folders and links.
@@ -93,9 +93,10 @@ const kindOf = ({ before, after }) => {
 };
 
 const accountOf = (work) => {
-  if (!work.ok) return { refusal: { code: work.code, reason: work.reason }, object: null, digest: null, files: named([]), problems: named([]) };
+  if (!work.ok) return { refusal: { code: work.code, reason: work.reason }, object: null, digest: null, files: named([]), problems: named([]), patch: null };
   const files = work.changes.map((change) => ({ path: change.path, kind: kindOf(change), before: change.before?.sha256 ?? null, after: change.after?.sha256 ?? null }));
-  return { refusal: null, object: work.object, digest: work.digest, files: named(files), problems: named(work.problems) };
+  const { object = null, reason = null, missing = [] } = work.patch;
+  return { refusal: null, object: work.object, digest: work.digest, files: named(files), problems: named(work.problems), patch: { object, reason, missing: named(missing) } };
 };
 
 /**

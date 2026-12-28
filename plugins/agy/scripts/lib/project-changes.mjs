@@ -174,8 +174,15 @@ const patchBetween = async (scratch, env, until) => {
   return code === 0 || code === 1 ? bytes : stop('view_unavailable', 'Git could not write the patch of what changed.', 'Try again, or ask for fewer changes.');
 };
 
-// Takes out of the patch what is too large for it. The first files get the room that is there.
-const withoutLarge = (found, limits) => {
+/**
+ * Takes out of a patch what is too large for it. The first files get the room that is there.
+ *
+ * @template {{withoutPatch: string | null, file?: {bytes: number}, entry?: {size: number}}} T
+ * @param {T[]} found - The changes, each with the size of the file now and before, as far as there is one.
+ * @param {typeof CHANGE_LIMITS} [limits] - The limits.
+ * @returns {T[]} The same changes; one that is too large says so.
+ */
+export const withoutLarge = (found, limits = CHANGE_LIMITS) => {
   let left = limits.allBytes;
   return found.map((change) => {
     if (change.withoutPatch !== null) return change;
@@ -184,6 +191,28 @@ const withoutLarge = (found, limits) => {
     left -= sizes[0] + sizes[1];
     return change;
   });
+};
+
+/**
+ * Writes a patch between two states of some files.
+ *
+ * @param {{path: string, before: {content: Buffer, executable: boolean} | null, after: {content: Buffer, executable: boolean} | null}[]} files - Each file with its two states; null where there is none.
+ * @param {string} scratch - A folder that does not exist yet and is gone afterwards.
+ * @param {{env: Record<string, string | undefined>, until?: number}} circumstances - The environment for git, and the moment on the clock of `performance` at which it must be done.
+ * @returns {Promise<Buffer>} The patch.
+ * @throws {Refused} When git cannot write it.
+ */
+export const patchOf = async (files, scratch, { env, until = performance.now() + CHANGE_LIMITS.gitMs }) => {
+  try {
+    for (const side of ['a', 'b']) mkdirSync(join(scratch, side), { recursive: true, mode: 0o700 });
+    for (const { path, before, after } of files) {
+      if (before) write(join(scratch, 'a'), path, before.content, before.executable);
+      if (after) write(join(scratch, 'b'), path, after.content, after.executable);
+    }
+    return await patchBetween(scratch, env, until);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 };
 
 /**
@@ -212,12 +241,12 @@ export const writeChanges = async ({ root, read, closed, manifest }, wanted, { c
     const patched = changes.filter(({ withoutPatch }) => withoutPatch === null);
     const contents = await history.contentsOf(idsOf(patched.filter(({ entry }) => entry !== undefined)));
 
-    for (const side of ['a', 'b']) mkdirSync(join(scratch, side), { recursive: true, mode: 0o700 });
-    for (const { path, file, entry } of patched) {
-      if (entry) write(join(scratch, 'a'), path, contents.get(entry.id), entry.mode === EXECUTABLE);
-      if (file) write(join(scratch, 'b'), path, readFileSync(join(copy, path)), file.executable);
-    }
-    writeFileSync(patch, await patchBetween(scratch, env, until), { mode: 0o600, flag: 'wx' });
+    const files = patched.map(({ path, file, entry }) => ({
+      path,
+      before: entry ? { content: contents.get(entry.id), executable: entry.mode === EXECUTABLE } : null,
+      after: file ? { content: readFileSync(join(copy, path)), executable: file.executable } : null,
+    }));
+    writeFileSync(patch, await patchOf(files, scratch, { env, until }), { mode: 0o600, flag: 'wx' });
     const named = changes.map(({ kind, path, withoutPatch }) => ({ kind, path: withoutPatch === 'name' ? 'a name that cannot be shown' : path, withoutPatch }));
     writeFileSync(list, named.map(lineOf).join(''), { mode: 0o600, flag: 'wx' });
     return { ok: true, since: { commit, about }, changes: named };
@@ -225,7 +254,5 @@ export const writeChanges = async ({ root, read, closed, manifest }, wanted, { c
     if (error instanceof Refused) return error.refusal;
     if (error.code === 'EEXIST') return refuse('view_unavailable', 'Two changed files have names that the disk of the component takes for one.');
     throw error;
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
   }
 };

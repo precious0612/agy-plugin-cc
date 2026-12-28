@@ -87,6 +87,13 @@ const decisionOn = (request, { binding, confinement }, remembered, from) => {
   });
 };
 
+// WHY: the records tell what the earlier attempt was allowed to change. Whoever could have changed them could give the next one more.
+const unprovenWrite = ({ resume }, { effective }, { look, state, now }) => {
+  if (resume === null || effective.write.length === 0) return null;
+  const use = mayUse('resume_write', basisOf({ look, held: null, protectedSince: state.protectedSince, user: process.getuid(), now: now() }));
+  return use.ok ? null : use;
+};
+
 // What nobody could give at this place. Without this look, the user would see the notice of a start that is refused right after it.
 const withoutAnswer = ({ needsApproval }, channels) => {
   if (Object.keys(channels).length === 0) return refuse('notice_missing', 'No verified channel can show a notice on this host.', 'Start it from a host on which such a channel was observed to work.');
@@ -127,11 +134,8 @@ export const planTask = (situation, { request: raw, verdict = null }, { env, now
   if (!origin.ok) return against(origin);
   const { workspace, from, conversation } = origin;
   const decision = decisionOn(request, situation, remembered.limits, from);
-  if (!decision.ok) return against(decision);
-  // WHY: the records tell what the earlier attempt was allowed to change. Whoever could have changed them could give the next one more.
-  const isGoingOn = request.resume !== null && decision.effective.write.length > 0;
-  const use = isGoingOn ? mayUse('resume_write', basisOf({ look, held: null, protectedSince: state.protectedSince, user: process.getuid(), now: now() })) : { ok: true };
-  if (!use.ok) return against(use);
+  const obstacle = decision.ok ? unprovenWrite(request, decision, { look, state, now }) : decision;
+  if (obstacle) return against(obstacle);
 
   const form = seal({ instance: state.instance, caller: instance.caller, workspace }, { ...request, task: { ...request.task, id } }, decision, conversation);
   const { attempt } = form.task;

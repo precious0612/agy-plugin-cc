@@ -7,7 +7,7 @@ import { textDigest } from './canonical.mjs';
 import { fingerprintOf } from './measure.mjs';
 import { LIMITS } from './space-rule.mjs';
 import { readChecked } from './state.mjs';
-import { answerOf, areaFolder, checkOf, copyAt, logOf, objectAt, objectPlace, resultsOf } from './task-places.mjs';
+import { answerOf, areaFolder, checkOf, copyAt, logOf, objectAt, objectPlace, patchPlace, resultsOf } from './task-places.mjs';
 
 /** The most bytes of one part of an answer. */
 export const PART_BYTES = 32 * 1024;
@@ -31,11 +31,11 @@ const isUnchanged = (path, { sealed }) => {
   }
 };
 
-const readSealed = (state, view, place, validate) => {
+const readSealed = (state, view, place, validate, parse = JSON.parse) => {
   const entry = objectAt(view, place);
   if (entry?.state !== 'sealed') return { status: 'missing', content: null };
   const path = objectPlace(state, view.key, entry);
-  const read = isUnchanged(path, entry) ? readChecked(path, { maxBytes: LIMITS.task.bytes, validate }) : null;
+  const read = isUnchanged(path, entry) ? readChecked(path, { maxBytes: LIMITS.task.bytes, validate, parse }) : null;
   return read?.status === 'valid' ? { status: 'valid', content: read.value } : { status: 'changed', content: null };
 };
 
@@ -67,6 +67,16 @@ export const leftBy = (state, view, attempt) => {
     hasCopy: isFilled(copyAt(state, view.key, attempt)),
   };
 };
+
+/**
+ * Reads the patch that shows the sealed changes of an attempt.
+ *
+ * @param {import('./state-root.mjs').OpenState} state - The open state.
+ * @param {import('./task-records.mjs').TaskView} view - What the records of the task say.
+ * @param {number} attempt - The attempt.
+ * @returns {string | null} The patch, or null when there is none or it is not what was sealed.
+ */
+export const patchBy = (state, view, attempt) => readSealed(state, view, patchPlace(attempt), undefined, (text) => text).content;
 
 const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 // WHY: agy also writes a place as an address, in which a space and many letters look different.
