@@ -10,13 +10,16 @@ import { text as readAll } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { LIMITS, confine } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
+import { textDigest } from '../../plugins/agy/scripts/lib/canonical.mjs';
+import { spawnSupervisor } from '../../plugins/agy/scripts/lib/job-start.mjs';
 import { TOOLS, isForeign, settingsFor } from '../../plugins/agy/scripts/lib/run-rules.mjs';
+import { checkOf, objectAt, objectPlace } from '../../plugins/agy/scripts/lib/task-places.mjs';
 import { confine as confineOutside } from '../confine/executor.mjs';
 import { ROUTES } from '../confine/reach.mjs';
 import { SECRET, commandsOf, describeTree, finish, listenOutside, nodeToolchain, runConfined, stage, textBelow } from '../confine/stage.mjs';
-import { PLUGIN_ROOT, makeTempDir } from '../helpers.mjs';
+import { PLUGIN_ROOT, makeTempDir, waitFor } from '../helpers.mjs';
 import { signInAt } from '../run-stage.mjs';
-import { installationAt } from '../start-stage.mjs';
+import { installationAt, installed } from '../start-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
 const REACH = join(nodeToolchain()[1], 'reach.mjs');
@@ -68,7 +71,30 @@ test(nameOf('A11-01'), async (t) => {
   assert.equal(isolation, process.platform === 'darwin' ? 'sandbox-exec' : 'bubblewrap');
   const tasks = join(place.data, 'state', 'tasks');
   const { report } = JSON.parse(readFileSync(join(tasks, readdirSync(tasks)[0], 'exchange', 'answer-1.json'), 'utf8'));
-  for (const id of ['notice', 'isolation', 'rights', 'text', 'tools', 'programs', 'answer']) assert.equal(checks.find((check) => check.id === id).state, 'PASSED', `${id} ${JSON.stringify([report.processes, report.facts.drain])}`);
+  for (const id of ['notice', 'isolation', 'rights', 'text', 'tools', 'programs', 'project', 'answer']) assert.equal(checks.find((check) => check.id === id).state, 'PASSED', `${id} ${JSON.stringify([report.processes, report.facts.drain])}`);
+});
+
+test(nameOf('A5-05'), async (t) => {
+  const place = installed(t, { source: STAND_IN, files: { 'src/a.txt': 'approved\n', 'app.db': 'rows' }, fields: { rights: { read: ['./'] } } });
+  // The commands name the place of the baseline, so they are written for the installation that runs them, as its second attempt.
+  const baseline = objectPlace(place.state, place.form.task.key, checkOf(2));
+  const folder = dirname(baseline);
+  const text = JSON.stringify([
+    `cat '${baseline}'; ls '${folder}' '${dirname(folder)}'; ln '${baseline}' "$TMPDIR/b"; cat "$TMPDIR/b"`,
+    `echo '{}' > '${baseline}'; rm -f '${baseline}'; mv '${folder}' "$TMPDIR/s"; echo x > '${place.project}/app.db'; echo tried`,
+  ]);
+  const form = place.formOf({ text, task: { id: 'task-1', attempt: 2 } });
+  place.prepare(form);
+  const started = await place.start({ form, text }, { spawn: spawnSupervisor });
+  assert.equal(started.ok, true, started.reason);
+  assert.equal((await waitFor(() => place.endedOf(2), 60_000)).code, 'ok');
+  const [read, written] = JSON.parse(place.answer(2).report.facts.response);
+  assert.ok(!read.includes(textDigest('rows')) && !read.includes('protected') && !read.includes('check-2.json'), read);
+  assert.match(written, /tried\n$/);
+  // The baseline was there, and what the comparison with it says was sealed.
+  const { isFinal, before, ordinary, protected: guarded } = JSON.parse(readFileSync(baseline, 'utf8'));
+  assert.deepEqual([isFinal, before.coverage.isWhole, ordinary.verdict, guarded.verdict, readFileSync(join(place.project, 'app.db'), 'utf8')], [true, true, 'unchanged', 'unchanged', 'rows']);
+  assert.equal(objectAt(place.journal.look().view, checkOf(2)).state, 'sealed');
 });
 
 test(nameOf('A3-05'), async (t) => {

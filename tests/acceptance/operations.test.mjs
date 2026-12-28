@@ -414,7 +414,7 @@ test(nameOf('S5-11'), async (t) => {
   const { task } = await place.through({ ...READ, optional: [] });
   const report = await place.call('result', { task });
   assert.match(report.version, /^[0-9a-f]{64}$/);
-  assert.deepEqual(report.checks.map(({ id }) => id), ['notice', 'isolation', 'rights', 'text', 'tools', 'programs', 'answer', 'records']);
+  assert.deepEqual(report.checks.map(({ id }) => id), ['notice', 'isolation', 'rights', 'text', 'tools', 'programs', 'project', 'answer', 'records']);
   assert.ok(report.checks.every(({ state, about }) => ['PASSED', 'FAILED', 'BLOCKED', 'INCONCLUSIVE', 'NOT_RUN'].includes(state) && about.length > 0));
   assert.deepEqual([report.delivered.project.files.first.map(({ path }) => path), report.delivered.project.leftOut.first], [['notes.txt', 'src/a.txt'], [{ path: '.env', reason: 'secret' }]]);
   assert.ok(report.openPoints.includes('1 files or folders of the project stayed out of the copy.'));

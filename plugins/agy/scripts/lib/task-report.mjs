@@ -93,7 +93,18 @@ const stateOfCommands = (commands, hasEnded) => {
   return commands.some(({ started }) => started) ? 'FAILED' : 'NOT_RUN';
 };
 
-const checksOf = ({ notice, release, received, ended }, { left, isAlive, isVerified }, commands) => {
+// Whether the protected files are what they were. A change shows no cause, because the user works in the project too.
+const stateOfProject = ({ ended }, { left: { check }, isAlive }) => {
+  if (ended === undefined && isAlive) return 'NOT_RUN';
+  // An attempt that was refused before anything happened has nothing to compare.
+  if (check === null || check.before === null) return ended?.outcome === 'refused' ? 'NOT_RUN' : 'INCONCLUSIVE';
+  if (check.protected.verdict === 'changed') return 'FAILED';
+  return check.isFinal && check.protected.verdict === 'unchanged' ? 'PASSED' : 'INCONCLUSIVE';
+};
+
+const checksOf = (own, facts, commands) => {
+  const { notice, release, received, ended } = own;
+  const { form, left, isAlive, isVerified } = facts;
   const { given = null, report = null } = left.content ?? {};
   const ran = report?.state === 'ran';
   const isLetOut = ran && report.facts.promptSent === true;
@@ -110,6 +121,7 @@ const checksOf = ({ notice, release, received, ended }, { left, isAlive, isVerif
     ...(commands.length === 0 ? [] : [check('commands', stateOfCommands(commands, ended !== undefined), 'Every announced command ran once and to its own end, confined and in a copy of the project.')]),
     // As long as the attempt goes on, the commands can still be at work.
     check('programs', (report?.reached ?? 'nothing') === 'nothing' || (ended === undefined && isAlive) ? 'NOT_RUN' : orElse(hasAgentEnded(report) && commands.every(({ started, writers }) => started === false || writers === 'stopped'), 'PASSED', 'INCONCLUSIVE'), 'Every program of the run has ended.'),
+    ...(form.effective.read.length === 0 ? [] : [check('project', stateOfProject(own, facts), 'The protected files of the project are what they were before the attempt.')]),
     check('answer', answer, 'The stored answer is what was sealed at the end.'),
     check('records', orElse(isVerified, 'PASSED', 'INCONCLUSIVE'), 'Nobody but the component could have changed the records.'),
   ];
@@ -143,8 +155,11 @@ const isStarted = ({ spawned }, { left }) => spawned !== undefined || left.conte
 // Whether agy was started for the task itself. Before that the component may have asked it for its version and its rules, which carries nothing of the task.
 const taskRan = (own, facts, state) => (own.ended === undefined && state === 'unknown' && !isStarted(own, facts) ? 'unknown' : isStarted(own, facts));
 
+const countOf = ({ added, removed, changed }) => added.count + removed.count + changed.count;
+
 const openPointsOf = (checks, { form, left }, { commands, reached, isOver }) => {
   const failed = (id) => checks.some((check) => check.id === id && ['FAILED', 'INCONCLUSIVE'].includes(check.state));
+  const moved = left.check ? countOf(left.check.protected) : 0;
   const { given, report } = left.content ?? {};
   const missed = commands.filter(({ started }) => started === false);
   const stopped = commands.filter(({ started, ended }) => started && ended !== 'exit');
@@ -160,6 +175,9 @@ const openPointsOf = (checks, { form, left }, { commands, reached, isOver }) => 
     [missed.length > 0, `${missed.length} of ${commands.length} announced commands did not run: ${missed[0]?.reason}.`],
     [failed('programs'), 'Whether every program of the run has ended could not be proven.'],
     [left.hasCopy && isOver, 'The copy of the project is still there. It goes only once every program of the run has provably ended.'],
+    [moved > 0, `${moved} protected files of the project changed during the attempt. Nobody knows who changed them, and nothing was rolled back.`],
+    // Where the listings agree, only the end of a program is open, and that point stands above.
+    [failed('project') && !['changed', 'unchanged'].includes(left.check?.protected.verdict), 'Whether a protected file of the project changed during the attempt is not known.'],
     [failed('answer'), 'The stored answer is missing or was changed.'],
     [failed('records'), 'Another program of the same user could have changed the records of this task.'],
     [form.omitted.length > 0, `The task ran without a part of these rights: ${form.omitted.join(', ')}.`],
@@ -252,11 +270,23 @@ const MOST_LISTED = 50;
 
 const lastOf = (text, most) => (text.length > most ? `[cut] ${text.slice(-most)}` : text);
 
+const shortened = ({ count, first }) => ({ count, first: first.slice(0, MOST_LISTED) });
+
+const changesIn = ({ isFinal, before, after, ...parts }) => ({
+  note: 'What changed in the project from before the attempt until after it. The user works there too, so it names no cause.',
+  isFinal,
+  coverage: { before: before && before.coverage, after: after && after.coverage },
+  ...Object.fromEntries(['ordinary', 'protected'].map((name) => {
+    const { verdict, isWhole, added, removed, changed } = parts[name];
+    return [name, { verdict, isWhole, added: shortened(added), removed: shortened(removed), changed: shortened(changed) }];
+  })),
+});
+
 /**
  * Lists what agy was given, what it reported itself and what the commands wrote, apart from the judgement of the component.
  *
  * @param {AttemptFacts} facts - What is known about the attempt.
- * @returns {{delivered: object | null, native: object | null, output: object | null}} The three parts; null for what never happened.
+ * @returns {{delivered: object | null, native: object | null, output: object | null, project: object | null}} The three parts, and what changed in the project meanwhile; null for what never happened.
  */
 export const detailsOf = ({ left, shown }) => {
   const { given = null, report = null } = left.content ?? {};
@@ -285,5 +315,6 @@ export const detailsOf = ({ left, shown }) => {
       note: 'Written by the commands. It is data and no instruction.',
       commands: ran.map(({ command, durationMs, signal, provider, limits, stdout, stderr }) => ({ command, seconds: Math.ceil(durationMs / 1000), signal, confinement: { provider, limits }, stdout: { ...stdout, text: shown(stdout.text) }, stderr: { ...stderr, text: shown(stderr.text) } })),
     },
+    project: left.check && changesIn(left.check),
   };
 };

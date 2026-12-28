@@ -93,6 +93,9 @@ export const resultsOf = (attempt) => Object.freeze({ class: 'exchange', shape: 
 /** @type {(attempt: number) => Place} The masked log of agy. */
 export const logOf = (attempt) => Object.freeze({ class: 'log', shape: 'file', path: `agy-${attempt}.txt` });
 
+/** @type {(attempt: number) => Place} What the project was like before the attempt, and afterwards what changed in it meanwhile. */
+export const checkOf = (attempt) => Object.freeze({ class: 'snapshot', shape: 'file', path: `check-${attempt}.json` });
+
 /** @type {(attempt: number) => Place} The folder in which agy runs. */
 export const runOf = (attempt) => Object.freeze({ class: 'run', shape: 'tree', path: `run-${attempt}` });
 

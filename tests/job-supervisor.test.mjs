@@ -102,12 +102,12 @@ test('a copy of the project that no program works in goes, unless the answer wit
   const list = 'b.txt\nsrc/a.txt\n';
   const refused = installed(t, options);
   assert.equal((await use(refused, await claimed(refused), { isolate: async () => refusal })).code, refusal.code);
-  assert.deepEqual([copyOf(refused), objectsOf(refused)], [[[], list], { 'run-1': 'sealed', 'answer-1.json': 'sealed', 'agy-1.txt': 'sealed' }]);
+  assert.deepEqual([copyOf(refused), objectsOf(refused)], [[[], list], { 'run-1': 'sealed', 'answer-1.json': 'sealed', 'agy-1.txt': 'sealed', 'check-1.json': 'sealed' }]);
   const unkept = installed(t, options);
   const isolate = async () => { chmodSync(objectPlace(unkept.state, unkept.form.task.key, answerOf(1)), 0o400); return refusal; };
   if (process.getuid() !== 0) {
     assert.equal((await use(unkept, await claimed(unkept), { isolate })).code, 'answer_not_kept');
-    assert.deepEqual([copyOf(unkept), objectsOf(unkept)], [[['b.txt', 'src/a.txt'], list], { 'run-1': 'sealed', 'answer-1.json': 'created', 'agy-1.txt': 'sealed' }]);
+    assert.deepEqual([copyOf(unkept), objectsOf(unkept)], [[['b.txt', 'src/a.txt'], list], { 'run-1': 'sealed', 'answer-1.json': 'created', 'agy-1.txt': 'sealed', 'check-1.json': 'sealed' }]);
   }
 });
 

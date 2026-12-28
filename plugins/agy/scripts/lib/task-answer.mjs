@@ -7,7 +7,7 @@ import { textDigest } from './canonical.mjs';
 import { fingerprintOf } from './measure.mjs';
 import { LIMITS } from './space-rule.mjs';
 import { readChecked } from './state.mjs';
-import { answerOf, areaFolder, copyAt, logOf, objectAt, objectPlace, resultsOf } from './task-places.mjs';
+import { answerOf, areaFolder, checkOf, copyAt, logOf, objectAt, objectPlace, resultsOf } from './task-places.mjs';
 
 /** The most bytes of one part of an answer. */
 export const PART_BYTES = 32 * 1024;
@@ -20,6 +20,8 @@ export const PART_BYTES = 32 * 1024;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isLeft = (value) => isObject(value) && value.version === 1 && isObject(value.end) && isObject(value.report) && typeof value.report.state === 'string' && (value.report.state !== 'ran' || isObject(value.report.facts));
+
+const isCheck = (value) => isObject(value) && value.version === 1 && isObject(value.ordinary) && isObject(value.protected);
 
 const isUnchanged = (path, { sealed }) => {
   try {
@@ -51,11 +53,12 @@ const isFilled = (folder) => {
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./task-records.mjs').TaskView} view - What the records of the task say.
  * @param {number} attempt - The attempt.
- * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null, hasLog: boolean, hasCopy: boolean}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands, or null when nothing says it, whether a log of agy is kept, and whether the copy of the project is still there.
+ * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null, check: import('./project-check.mjs').ProjectCheck | null, hasLog: boolean, hasCopy: boolean}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands and of the project, or null when nothing says it, whether a log of agy is kept, and whether the copy of the project is still there.
  */
 export const leftBy = (state, view, attempt) => ({
   ...readSealed(state, view, answerOf(attempt), isLeft),
   commands: readSealed(state, view, resultsOf(attempt), Array.isArray).content,
+  check: readSealed(state, view, checkOf(attempt), isCheck).content,
   // A run without a log leaves an empty one.
   hasLog: (objectAt(view, logOf(attempt))?.sealed?.bytes ?? 0) > 0,
   hasCopy: isFilled(copyAt(state, view.key, attempt)),

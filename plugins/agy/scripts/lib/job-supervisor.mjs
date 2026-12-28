@@ -15,6 +15,7 @@ import { openJournal } from './journal.mjs';
 import { conversationOf } from './attempt-rule.mjs';
 import { storedOrNull } from './path-trust.mjs';
 import { writeChanges } from './project-changes.mjs';
+import { CHECK_ROOM, checkProject, takeBaseline } from './project-check.mjs';
 import { VIEW_LIMITS, takeView } from './project-view.mjs';
 import { withoutTexts } from './redact-logs.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
@@ -23,7 +24,7 @@ import { openState } from './state-root.mjs';
 import { stepKeeper } from './steps-file.mjs';
 import { bounds, capOf } from './supervision.mjs';
 import { addObject, measureObject, sealContent, sealObject } from './task-objects.mjs';
-import { answerOf, copyAt, logOf, objectAt, objectPlace, runOf } from './task-places.mjs';
+import { answerOf, checkOf, copyAt, logOf, objectAt, objectPlace, runOf } from './task-places.mjs';
 import { RUN } from './task-records.mjs';
 import { closedToAgents } from './user-rules.mjs';
 import { emptyCopy } from './view-copy.mjs';
@@ -42,13 +43,14 @@ const readsFiles = ({ effective }) => effective.read.length > 0;
  * Lists what a run keeps on the disk, with the upper sizes.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
- * @returns {{answer: object, log: object, folder: object}} The files for the answer and for the log, and the folder in which agy works.
+ * @returns {{answer: object, log: object, check?: object, folder: object}} The files for the answer, for the log and, with a project, for its check; and the folder in which agy works.
  */
 export const objectsOf = (form) => {
   const copy = readsFiles(form) ? VIEW_LIMITS : { bytes: 0, files: 0 };
   return {
     answer: { ...answerOf(form.task.attempt), ...ANSWER_ROOM },
     log: { ...logOf(form.task.attempt), ...LOG_ROOM },
+    ...(readsFiles(form) ? { check: { ...checkOf(form.task.attempt), ...CHECK_ROOM } } : {}),
     folder: { ...runOf(form.task.attempt), bytes: RUN_ROOM.bytes + copy.bytes, entries: RUN_ROOM.entries + copy.files },
   };
 };
@@ -182,6 +184,8 @@ const runCommands = async (form, shown, port) => {
  * WHY: nothing of a task goes without a release, except this copy. It goes only once every program
  * of the attempt has provably ended and the answer is kept, which holds the list of its files with
  * their digests.
+ *
+ * @returns {Promise<boolean>} Whether every program of the attempt has provably ended.
  */
 const closeFolder = async (folder, { form, report, end, isKept, answer, manifest }, port) => {
   const { state, journal, now } = port;
@@ -194,12 +198,62 @@ const closeFolder = async (folder, { form, report, end, isKept, answer, manifest
   if (isKept && agentHasEnded && haveCommandsEnded) emptyCopy(place, manifest?.files ?? []);
   // WHY: a folder in which a run may still write has no final content, so it stays open. After a mere question it is sealed all the same, or the room that was reserved for a whole run would stay taken.
   if (agentHasEnded || report.state !== 'ran') sealObject(state, journal, folder.object, { now });
+  return agentHasEnded && haveCommandsEnded;
 };
 
 // The texts of an attempt that its log must not repeat.
 const textsIn = ({ text, context }, { facts }) => {
   const { response = null, responseText = null, structuredOutput = null } = facts ?? {};
   return [text, context, response, responseText, structuredOutput && JSON.stringify(structuredOutput)];
+};
+
+// Takes the room of several objects, one after the other, up to the first that is refused.
+const takeRoom = (state, journal, plans, now) => {
+  const files = {};
+  for (const [name, plan] of Object.entries(plans)) {
+    const added = addObject(state, journal, plan, { now });
+    if (!added.ok) return { files, refusal: added };
+    files[name] = added;
+  }
+  return { files, refusal: null };
+};
+
+/**
+ * Carries out an attempt whose right to start was taken, and keeps its answer, its log and what became of the project.
+ *
+ * WHY: all room is taken first. A shortage then refuses the start, instead of losing what the model
+ * has already said. Once there is a place for the answer, every refusal goes into it, which also
+ * closes it; an open one would keep its room for good.
+ *
+ * @returns {Promise<{outcome: string, code: string}>} The end to note. Everything that the attempt keeps is closed by then, as far as its programs have ended.
+ */
+const carryOut = async ({ form, texts, program }, { state, journal, note, ask, now, env }, { instance, isolate, boundsFor, batch }) => {
+  const { answer: planOfAnswer, ...plans } = objectsOf(form);
+  const before = journal.look();
+  const conversation = conversationOf(before, form.task.attempt);
+  // WHY: each answer names only the one before it in its conversation, and that one names the next, so all of them hold together.
+  const needs = conversation.ran.slice(-1).flatMap((one) => objectAt(before.view, answerOf(one))?.object ?? []);
+  const answer = addObject(state, journal, { ...planOfAnswer, needs }, { now });
+  if (!answer.ok) return { outcome: 'refused', code: answer.code };
+  const { files, refusal } = takeRoom(state, journal, plans, now);
+  const baseline = refusal === null && files.check ? await takeBaseline(form.workspace, files.check.path) : null;
+  const obstacle = refusal ?? (baseline?.ok === false ? baseline : null);
+  const ready = obstacle ?? await prepareRun({ form, texts, program, conversation }, files.folder.path, { state, isolate, env });
+  const { log = null, ...report } = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {
+    isolation: ready.isolation,
+    env,
+    ask,
+    whenSpawned: ({ pid, version }) => note('spawned', { pid, version }).ok,
+    whenReceived: () => note('received', { bytes: form.input.text.bytes, digest: form.input.text.sha256 }),
+    whenStep: stepKeeper(files.folder.path, { files: ready.order.folders.files, given: new Set(ready.given.project?.files.map(({ path }) => path)) }),
+  }) : { state: 'refused', code: ready.code, reason: ready.reason, remedy: ready.remedy };
+  const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
+  const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
+  if (files.log) sealContent(state, journal, files.log, withoutTexts(log ?? '', textsIn(texts, report), env.HOME ?? null), { now });
+  const port = { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch };
+  const isFinal = !files.folder || await closeFolder(files.folder, { form, report, end, isKept: kept.ok, answer: answer.object, manifest: ready.manifest }, port);
+  if (files.check) sealContent(state, journal, files.check, await checkProject(baseline, { isFinal }), { now });
+  return kept.ok ? end : { outcome: 'failed', code: 'answer_not_kept' };
 };
 
 /**
@@ -250,34 +304,8 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
     const changed = presentProblem(form, { instance, binding: state.instance, workspaces, remembered: remembered.limits });
     if (changed) return ended('refused', changed.code);
 
-    // WHY: room for the answer and the log is taken first. A shortage then refuses the start, instead of losing what the model has already said.
-    const objects = objectsOf(form);
-    const before = journal.look();
-    const conversation = conversationOf(before, attempt);
-    // WHY: each answer names only the one before it in its conversation, and that one names the next, so all of them hold together.
-    const needs = conversation.ran.slice(-1).flatMap((one) => objectAt(before.view, answerOf(one))?.object ?? []);
-    const answer = addObject(state, journal, { ...objects.answer, needs }, { now });
-    if (!answer.ok) return ended('refused', answer.code);
-    const logFile = addObject(state, journal, objects.log, { now });
-    // WHY: from here on a refusal goes into the answer, which also closes it. An open one would keep its room for good.
-    const folder = logFile.ok ? addObject(state, journal, objects.folder, { now }) : logFile;
-    const ready = folder.ok ? await prepareRun({ form, texts, program, conversation }, folder.path, { state, isolate, env }) : folder;
-    const { log = null, ...report } = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {
-      isolation: ready.isolation,
-      env,
-      ask,
-      whenSpawned: ({ pid, version }) => note('spawned', { pid, version }).ok,
-      whenReceived: () => note('received', { bytes: form.input.text.bytes, digest: form.input.text.sha256 }),
-      whenStep: stepKeeper(folder.path, { files: ready.order.folders.files, given: new Set(ready.given.project?.files.map(({ path }) => path)) }),
-    }) : { state: 'refused', code: ready.code, reason: ready.reason, remedy: ready.remedy };
-    const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
-    const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
-    if (logFile.ok) sealContent(state, journal, logFile, withoutTexts(log ?? '', textsIn(texts, report), env.HOME ?? null), { now });
-    if (folder.ok) {
-      const port = { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch };
-      await closeFolder(folder, { form, report, end, isKept: kept.ok, answer: answer.object, manifest: ready.manifest }, port);
-    }
-    return kept.ok ? ended(end.outcome, end.code) : ended('failed', 'answer_not_kept');
+    const { outcome, code } = await carryOut({ form, texts, program }, { state, journal, note, ask, now, env }, { instance, isolate, boundsFor, batch });
+    return ended(outcome, code);
   } catch (error) {
     ended('failed', 'supervisor_error');
     throw error;

@@ -133,7 +133,7 @@ test('a refused call speaks for itself alone and never for an attempt that alrea
 test('a start of agy that could not be recorded is still reported as one', () => {
   const own = (kind, more = {}) => ({ kind, form: 'd', at: 0, attempt: 1, ...more });
   const report = reportOf({
-    form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, commands: [], omitted: [] },
+    form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, commands: [], omitted: [], effective: { read: [] } },
     records: [own('notice', { channel: 'c' }), own('release'), own('begun'), own('ended', { outcome: 'refused', code: 'not_recorded' })],
     isAlive: false,
     isVerified: true,

@@ -6,35 +6,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, 
 import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { openJournal, taskKeysIn } from '../../plugins/agy/scripts/lib/journal.mjs';
 import { fingerprintOf } from '../../plugins/agy/scripts/lib/measure.mjs';
 import { note } from '../../plugins/agy/scripts/lib/space.mjs';
-import { openState } from '../../plugins/agy/scripts/lib/state-root.mjs';
-import { areaFolder, objectPlace } from '../../plugins/agy/scripts/lib/task-places.mjs';
-import { alive, waitFor } from '../helpers.mjs';
+import { ENDINGS, FILES, LOGGING, READ, WITH_COMMANDS, ended, openedAt, tasksAt } from '../endings-stage.mjs';
 import { asked, callerAt, replying, served } from '../operations-stage.mjs';
-import { answering, seenBy } from '../run-stage.mjs';
-import { situationOf } from '../start-stage.mjs';
+import { seenBy } from '../run-stage.mjs';
 import { everythingIn, filesBelow, foldersBelow } from '../view-stage.mjs';
 import { nameOf } from './requirements.mjs';
-
-const FILES = Object.freeze({ 'src/a.txt': 'approved\n', 'run.sh': 'echo ran\n' });
-const READ = Object.freeze({ rights: { read: ['./'] } });
-const WITH_COMMANDS = Object.freeze({ files: FILES, instance: { limits: { read: ['./'], commands: true } }, standing: { commands: true } });
-const LOGGING = "writeFileSync(after('--log-file'), 'I1 started\\n');";
-// It confirms the text and then waits until somebody stops it, or until the program that started it is gone.
-const WAITING = answering("first(); process.stdin.once('data', () => emit({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } })); const starter = process.ppid; setInterval(() => { if (process.ppid !== starter) process.exit(0); }, 50);");
-
-const openedAt = (place) => openState(situationOf(place).binding.instance, { workspaces: place.workspaces, create: false }).state;
-
-// Every task of an installation with its records and its objects.
-const tasksAt = (place) => {
-  const state = openedAt(place);
-  return taskKeysIn(state).map((key) => {
-    const { records, view } = openJournal(state, key).look();
-    return { key, records, objects: view.objects.map((entry) => ({ ...entry, place: objectPlace(state, key, entry) })), folders: ['state', 'work'].map((area) => areaFolder(state, key, area)) };
-  });
-};
 
 // What the installation itself keeps, apart from the material of its tasks. The folder `agy` holds the data of agy, which is none of the plugin.
 const OF_INSTALLATION = /^(?:agy\/|state\/instance\.json$|state\/space\/|state\/limits\/|state\/tasks\/[0-9a-f]{64}\/journal\/\d{6}\.json$)/;
@@ -46,42 +24,6 @@ const strangersIn = (place) => {
 };
 
 const ownFilesOf = (task) => task.folders.flatMap((folder) => (existsSync(folder) ? everythingIn(folder).map((line) => `${folder} ${line}`) : []));
-
-const startedAndHeard = async (place, fields) => {
-  const { task } = await place.submit(fields);
-  await waitFor(() => tasksAt(place).some(({ records }) => records.some(({ kind }) => kind === 'received')));
-  return task;
-};
-
-// Each way in which an attempt can end, and what its report says then.
-const ENDINGS = Object.freeze({
-  completed: [{ ...WITH_COMMANDS, script: replying("'done'", LOGGING) }, async (place) => place.through({ rights: { read: ['./'], commands: true }, commands: ['sh run.sh; echo more > made'], context: 'c' })],
-  failed: [{ files: FILES, script: answering("first(); console.error('Error: dial tcp: no such host'); process.stdin.resume(); setTimeout(() => process.exit(1), 50);") }, async (place) => place.through(READ)],
-  stopped: [{ files: FILES, script: answering("first(); process.stdin.resume(); emit({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command' } }); setInterval(() => {}, 1000);") }, async (place) => place.through(READ)],
-  refused: [{ files: FILES, extra: { FAKE_AGY_VERSION: 'none' } }, async (place) => place.through(READ)],
-  cancelled: [{ files: FILES, script: WAITING }, async (place) => {
-    const task = await startedAndHeard(place, READ);
-    await place.call('cancel', { task });
-    return place.call('wait', { task, seconds: 60 });
-  }],
-  // The program that watches the run is killed, as when the computer runs out of memory.
-  unknown: [{ files: FILES, script: WAITING }, async (place) => {
-    const task = await startedAndHeard(place, READ);
-    const [{ records }] = tasksAt(place);
-    const pids = ['begun', 'spawned'].map((kind) => records.find((record) => record.kind === kind).pid);
-    process.kill(pids[0], 'SIGKILL');
-    await waitFor(() => pids.every((pid) => !alive(pid)));
-    return place.call('status', { task });
-  }],
-});
-
-const ended = async (t, name) => {
-  const [options, act] = ENDINGS[name];
-  const place = served(t, options);
-  const report = await act(place);
-  assert.equal(report.state, name, `${report.code}: ${report.reason}`);
-  return { place, report };
-};
 
 test(nameOf('A8-06'), async (t) => {
   const place = served(t, { files: FILES });
@@ -112,8 +54,9 @@ test(nameOf('A8-07'), async (t) => {
     ['exchange', 'file', 'state/tasks/KEY/exchange/commands-1.json'],
     ['log', 'file', 'state/tasks/KEY/logs/agy-1.txt'],
     ['run', 'tree', 'work/KEY/run-1'],
+    ['snapshot', 'file', 'state/tasks/KEY/snapshots/check-1.json'],
   ]);
-  assert.deepEqual([readdirSync(join(place.data, 'state')).sort(), readdirSync(task.folders[0]).sort(), strangersIn(place)], [['instance.json', 'space', 'tasks'], ['exchange', 'journal', 'logs'], []]);
+  assert.deepEqual([readdirSync(join(place.data, 'state')).sort(), readdirSync(task.folders[0]).sort(), strangersIn(place)], [['instance.json', 'space', 'tasks'], ['exchange', 'journal', 'logs', 'snapshots'], []]);
 });
 
 test('however an attempt ends, no file is left that nobody registered, and every object is where its record says', async (t) => {
@@ -170,7 +113,7 @@ test(nameOf('A8-11'), async (t) => {
   for (const [attempt, resume] of [[2, 1], [3, 1]]) await place.through({ task: { id: 'mine', attempt }, resume, text: `More ${attempt}.` });
   await place.through({ rights: { read: ['./'], commands: true }, commands: ['cat src/a.txt'], task: { id: 'other' } });
   const tasks = tasksAt(place);
-  assert.deepEqual(tasks.map(({ objects }) => objects.length).sort(), [5, 9]);
+  assert.deepEqual(tasks.map(({ objects }) => objects.length).sort(), [6, 9]);
   for (const { records, entry } of tasks.flatMap(({ records, objects }) => objects.map((one) => ({ records, entry: one })))) {
     const own = records.filter(({ object }) => object === entry.object);
     assert.deepEqual(own.map(({ kind }) => kind), ['object_registered', 'object_created', ...(entry.state === 'sealed' ? ['object_sealed'] : [])], entry.path);

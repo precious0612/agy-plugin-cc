@@ -157,7 +157,7 @@ const DELETERS = {
   'view-copy': 'the files that were copied out of the project',
 };
 // Whoever writes, apart from these.
-const WRITERS = ['agent-run', 'changeset-file', 'command-batch', 'confine-check', 'job-supervisor', 'steps-file'];
+const WRITERS = ['agent-run', 'changeset-file', 'command-batch', 'confine-check', 'job-supervisor', 'project-check', 'steps-file'];
 const DELETES = /^(?:rm|rmdir|unlink)(?:Sync)?$/;
 const WRITES = /^(?:write|writev|writeFile|appendFile|mkdir|mkdtemp|rename|copyFile|cp|symlink|link|chmod|fchmod|lchmod|chown|fchown|lchown|truncate|ftruncate|utimes|futimes|lutimes|createWriteStream)(?:Sync)?$/;
 

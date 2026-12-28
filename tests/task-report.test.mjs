@@ -13,16 +13,16 @@ const FACTS = Object.freeze({ promptSent: true, resultStatus: 'success', respons
 
 // An attempt of which everything is known and right, except for what a test changes.
 const attemptWith = ({ facts = {}, report = {}, given = {}, form = {}, ...more } = {}) => ({
-  form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, commands: [], omitted: [], ...form },
+  form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, commands: [], omitted: [], effective: { read: [] }, ...form },
   records: COMPLETED,
   isAlive: false,
   isVerified: true,
-  left: { status: 'valid', hasLog: true, content: { given: { isolation: { provider: 'p' }, ...given }, report: { state: 'ran', reached: 'task', version: '1.6.4', foreign: null, writers: 'stopped', facts: { ...FACTS, ...facts }, ...report } } },
+  left: { status: 'valid', hasLog: true, check: null, content: { given: { isolation: { provider: 'p' }, ...given }, report: { state: 'ran', reached: 'task', version: '1.6.4', foreign: null, writers: 'stopped', facts: { ...FACTS, ...facts }, ...report } } },
   shown: (text) => text.replaceAll('/private/', ''),
   timeOf: (ms) => `time ${ms}`,
   ...more,
 });
-const NOTHING_LEFT = Object.freeze({ status: 'missing', content: null });
+const NOTHING_LEFT = Object.freeze({ status: 'missing', content: null, check: null });
 const notPassed = ({ checks }) => Object.fromEntries(checks.filter(({ state }) => state !== 'PASSED').map(({ id, state }) => [id, state]));
 
 test('each thing that is not proven stands in the report as one open point, and nothing else does', () => {
@@ -54,6 +54,38 @@ test('each thing that is not proven stands in the report as one open point, and 
   assert.deepEqual([missing.state, missing.code, missing.checks.find(({ id }) => id === 'answer').state], ['unknown', 'proof_missing', 'INCONCLUSIVE']);
 });
 
+test('what became of the project is claimed only from a finished check, and a change names no cause', () => {
+  const nothing = { count: 0, first: [] };
+  const part = (verdict, changed = nothing) => ({ verdict, isWhole: verdict !== 'unknown', added: nothing, removed: nothing, changed });
+  const check = (more = {}) => ({ version: 1, isFinal: true, before: { sha256: 'a', coverage: { isWhole: true } }, after: { coverage: { isWhole: true } }, ordinary: part('unchanged'), protected: part('unchanged'), ...more });
+  const about = (kept, more = {}) => {
+    const attempt = attemptWith({ form: { effective: { read: ['./'] } }, ...more });
+    const facts = { ...attempt, left: { ...attempt.left, check: kept } };
+    const report = reportOf(facts);
+    return [report.checks.find(({ id }) => id === 'project').state, report.state, report.openPoints.filter((point) => /protected/.test(point)), detailsOf(facts).project];
+  };
+  const refused = { records: [...without('spawned', 'received', 'ended'), own('ended', { outcome: 'refused', code: 'quota_exceeded' })] };
+  const unknown = ['Whether a protected file of the project changed during the attempt is not known.'];
+  const three = Array.from({ length: 60 }, (_, index) => ({ path: `${index}.db`, before: 'x', after: 'y' }));
+  const rows = [
+    [about(check()), 'PASSED', 'completed', []],
+    [about(check({ ordinary: part('changed', { count: 1, first: [{ path: 'a.txt' }] }) })), 'PASSED', 'completed', []],
+    [about(check({ protected: part('changed', { count: 1200, first: three }) })), 'FAILED', 'completed', ['1200 protected files of the project changed during the attempt. Nobody knows who changed them, and nothing was rolled back.']],
+    [about(check({ protected: part('unknown'), after: null })), 'INCONCLUSIVE', 'completed', unknown],
+    [about(check({ isFinal: false })), 'INCONCLUSIVE', 'completed', []],
+    [about(null), 'INCONCLUSIVE', 'completed', unknown],
+    [about(null, refused), 'NOT_RUN', 'refused', []],
+    [about(check({ before: null, protected: part('unknown') }), refused), 'NOT_RUN', 'refused', []],
+    [about(null, { records: without('ended'), isAlive: true }), 'NOT_RUN', 'running', []],
+    [about(null, { records: without('ended') }), 'INCONCLUSIVE', 'unknown', unknown],
+  ];
+  for (const [[state, outcome, points], ...expected] of rows) assert.deepEqual([state, outcome, points], expected);
+  const [[, , , shown], , [, , , many]] = rows.map(([one]) => one);
+  assert.deepEqual([shown.isFinal, shown.coverage, shown.protected.verdict, many.protected.changed.count, many.protected.changed.first.length], [true, { before: { isWhole: true }, after: { isWhole: true } }, 'unchanged', 1200, 50]);
+  // A task without files of a project has no such check at all.
+  assert.ok(!reportOf(attemptWith()).checks.some(({ id }) => id === 'project'));
+});
+
 test('only what agy said counts as observed, and before the end nothing of it is claimed', () => {
   const { run, at } = reportOf(attemptWith());
   assert.deepEqual(run.observed, { agy: '1.6.4', model: 'unknown', effort: 'unknown', permissionMode: 'unknown', turns: 3, tokens: { total: 9 } });
@@ -80,7 +112,7 @@ test('the words of agy about its tools are kept, with its places changed and lon
   } }));
   assert.deepEqual(native.toolErrors.map(({ tool, text }) => [tool, text.length, text.startsWith('[cut] x'), text.endsWith('xend')]), [['grep', 2048 + '[cut] '.length, true, true]]);
   assert.deepEqual(native.denials, [{ action: 'read_file', tool: 'read_file', target: 'a.txt' }, { action: 'read_file', tool: 'Read', target: null }]);
-  assert.deepEqual(detailsOf(attemptWith({ left: NOTHING_LEFT })), { delivered: null, native: null, output: null });
+  assert.deepEqual(detailsOf(attemptWith({ left: NOTHING_LEFT })), { delivered: null, native: null, output: null, project: null });
 });
 
 test('of the commands a report claims only what was kept about them', () => {
