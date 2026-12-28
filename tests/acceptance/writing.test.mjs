@@ -189,6 +189,19 @@ test('the commands of a write task see its sealed changes, and nothing that they
   assert.ok(at('object_sealed', changes.set.object) < at('object_registered', 'commands-1'));
 });
 
+test('without the proof that every program of agy has ended there is no set of changes, no command runs, and the copy stays', async (t) => {
+  const place = writing(t);
+  place.env.STAND_IN_LIST = 'none';
+  const mark = join(place.base, 'ran');
+  const report = await place.through({ rights: { ...RIGHTS, commands: true }, commands: [`echo x > ${mark}`] });
+  assert.deepEqual([report.state, report.warning, stateOf(report, 'programs'), stateOf(report, 'changes'), report.judgments.violations.state], ['completed', null, 'INCONCLUSIVE', 'INCONCLUSIVE', 'unknown']);
+  const { answer, changes } = await place.call('result', { task: report.task });
+  assert.deepEqual([answer.part.text, changes.refusal.code, changes.set, setOf(place), existsSync(mark)], ['done', 'source_unsettled', null, undefined, false]);
+  assert.equal((await place.call('result', { task: report.task, of: 'patch' })).patch, null);
+  const { folders: [, work] } = tasksAt(place)[0];
+  assert.equal(readFileSync(join(work, 'run-1/files/project/src/a.txt'), 'utf8'), 'new\n');
+});
+
 test('changes for which there is no room are not kept, no command runs without them, and the answer stays', async (t) => {
   const place = writing(t, `${WHEN_ALLOWED} ${WORK}`);
   const mark = join(place.base, 'ran');
