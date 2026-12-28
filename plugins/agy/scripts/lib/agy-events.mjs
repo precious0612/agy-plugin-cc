@@ -151,6 +151,7 @@ const initEvent = (line) => {
   };
 };
 
+// WHY: an error can repeat what a tool met, such as a token in a path. The facts of a run get only the masked text; what the error means is read from the raw one before, because a mask can cut a sign that agy sets.
 const masked = (message) => redact(message, null).text;
 
 const denialKind = (error) => {
@@ -170,7 +171,6 @@ const stepEvent = (line) => {
   const error = object(tool.error) ?? object(step.error);
   const lowered = rawStepType?.toLowerCase();
   const kindOfDenial = denialKind(error);
-  const message = text(error?.message);
   return {
     kind: 'step',
     index: number(step.step_index),
@@ -181,8 +181,7 @@ const stepEvent = (line) => {
     toolName: text(step.tool_name) ?? text(tool.name),
     parameters: object(tool.parameters),
     output: tool.output ?? null,
-    // WHY: an error can repeat what a tool met, such as a token in a path, so only its masked text goes on from here.
-    error: error ? { type: text(error.type), message: message && masked(message) } : null,
+    error: error ? { type: text(error.type), message: text(error.message) } : null,
     denied: kindOfDenial !== null,
     deniedKind: kindOfDenial,
     textDelta: text(step.text_delta),
@@ -347,6 +346,7 @@ const stepDenials = (events, steps) => {
     const tool = event.toolName ?? steps.find((step) => step.stepIndex !== null && step.stepIndex === event.index)?.name ?? null;
     const message = event.error?.message ?? '';
     const quotedTarget = PERMISSION_ERROR_PREFIX.exec(message)?.[1];
+    const target = quotedTarget === undefined ? null : text(parseJson(quotedTarget)?.value);
     // WHY: agy refuses more tools as custom than the plugin knows, and only the message identifies that action.
     const explicitCustom = message.startsWith('permission check failed for custom "') ? 'custom' : null;
     return {
@@ -356,8 +356,8 @@ const stepDenials = (events, steps) => {
       action: permissionAction(tool, message) ?? explicitCustom,
       displayName: null,
       tool,
-      target: quotedTarget === undefined ? null : text(parseJson(quotedTarget)?.value),
-      text: message,
+      target: target && masked(target),
+      text: masked(message),
     };
   });
 };
@@ -532,7 +532,7 @@ const toolStepsOf = (events, version) => {
       lastState: last.state,
       open: last.state !== 'done' && last.state !== 'error',
       path: toolPath(version, name, updates.map((update) => update.parameters).findLast(Boolean) ?? null),
-      errorText: last.state === 'error' ? last.error?.message ?? '' : null,
+      errorText: last.state === 'error' ? masked(last.error?.message ?? '') : null,
       deniedKind: last.deniedKind ?? null,
     };
   });

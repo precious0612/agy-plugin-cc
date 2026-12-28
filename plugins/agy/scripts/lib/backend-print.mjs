@@ -522,14 +522,17 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
     return holding(isUnchanged() ? null : 'binary_changed');
   };
   const isNoted = whenSpawned({ pid: child.pid, version });
-  const decision = isNoted === true ? Promise.race([firstMessage.then(decided), exited.then(() => ({ isOver: true }))]) : Promise.resolve(holding('not_recorded'));
+  // WHY: agy waits for its text, so it cannot have ended before it stood in this list, and its other programs can be found.
+  const firstList = tracker.censusNow();
+  void firstList.then(tracker.schedule);
+  const ready = Promise.all([firstMessage, firstList]).then(([first]) => decided(first));
+  const decision = isNoted === true ? Promise.race([ready, exited.then(() => ({ isOver: true }))]) : Promise.resolve(holding('not_recorded'));
   const prompt = handOver(child, text, decision);
   void prompt.then(({ promptSent }) => {
     tracker.state.promptSent = promptSent;
     if (promptSent) tracker.state.promptSentAtMs = Date.now();
     // A failure of the hand-over reaches the caller with the facts of the run.
   }).catch(() => {});
-  void tracker.censusNow().then(tracker.schedule);
   const facts = (async () => {
     const exit = await exited;
     const promptFacts = await prompt;

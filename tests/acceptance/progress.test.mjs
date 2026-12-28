@@ -78,7 +78,8 @@ test('a line about the progress names the last step, fits, and cannot be read as
   assert.deepEqual([null, '/w/files/src/a b.txt', '/etc/passwd', '../x', '', 'project'].map((path) => projectFileOf(path, files, given)), Array(6).fill(null));
   const first = stepsAfter(null, { index: 4, tool: 'read_file', target: 'a' });
   assert.deepEqual(first, { count: 1, index: 4, tool: 'read_file', target: 'a' });
-  assert.deepEqual(stepsAfter(first, { index: 4, tool: 'read_file', target: null }), first, 'an update need not name the file again');
+  for (const target of [null, 'a']) assert.equal(stepsAfter(first, { index: 4, tool: 'read_file', target }), first, 'an update that says nothing new changes nothing, so nothing is written for it');
+  assert.equal(stepsAfter({ ...first, target: null }, { index: 4, tool: 'read_file', target: 'b' }).target, 'b');
   assert.equal(stepsAfter(first, { index: 2, tool: 'read_file', target: 'b' }), first, 'an earlier step is not the last one');
   assert.equal(stepsAfter(first, { index: null, tool: 'read_file', target: 'b' }), first);
   assert.deepEqual(stepsAfter(first, { index: 7, tool: 'read_file', target: null }), { count: 2, index: 7, tool: 'read_file', target: null });
@@ -112,12 +113,15 @@ test(nameOf('S3-08'), async (t) => {
   letGo(place);
   answers.push(await place.call('wait', { task: started.task, seconds: 60 }), await place.call('status', {}), await place.call('result', { task: started.task }));
   assert.equal(answers[2].state, 'completed');
-  // Names that a notice shows are refused when they look like one, and no refusal repeats what it refused.
-  for (const fields of [{ task: { id: secret('I') } }, { labels: { role: secret('L') } }, { options: { model: secret('M') } }, { commands: [`echo ${secret('C')}`], rights: request.rights }]) {
+  // What names something is refused when it looks like one, and no refusal repeats it. A label is only shown, so it is masked.
+  for (const [fields, code] of [[{ task: { id: secret('I') } }, 'invalid_request'], [{ options: { model: secret('M') } }, 'unsupported_option'], [{ commands: [`echo ${secret('C')}`], rights: request.rights }, 'invalid_request']]) {
     const refused = await place.submit(fields);
-    assert.deepEqual([refused.ok, refused.code], [false, 'invalid_request']);
+    assert.deepEqual([refused.ok, refused.code], [false, code]);
     answers.push(refused);
   }
+  const announced = place.said.length;
+  answers.push(await place.through({ labels: { role: secret('L'), client: 'Basic TypeScript cleanup' } }));
+  assert.deepEqual([place.said.length, answers.at(-1).state], [announced + 1, 'completed']);
   const proxied = await place.open({ env: { ...place.env, HTTPS_PROXY: `http://u:${secret('P')}@proxy.example` } })('start', { request: asked() });
   assert.equal(proxied.code, 'proxy_unusable');
   answers.push(proxied);

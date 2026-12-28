@@ -66,7 +66,9 @@ test(nameOf('A11-01'), async (t) => {
   assert.ok(written.every((code) => code !== 'ok') && connected !== 'ok' && arrivals() === 0, said);
   assert.deepEqual([state, reason, JSON.parse(answer), notices.length], ['completed', null, ['src/a.txt\napproved\n'], 1]);
   assert.equal(isolation, process.platform === 'darwin' ? 'sandbox-exec' : 'bubblewrap');
-  for (const id of ['notice', 'isolation', 'rights', 'text', 'tools', 'programs', 'answer']) assert.equal(checks.find((check) => check.id === id).state, 'PASSED', id);
+  const tasks = join(place.data, 'state', 'tasks');
+  const { report } = JSON.parse(readFileSync(join(tasks, readdirSync(tasks)[0], 'answer-1.json'), 'utf8'));
+  for (const id of ['notice', 'isolation', 'rights', 'text', 'tools', 'programs', 'answer']) assert.equal(checks.find((check) => check.id === id).state, 'PASSED', `${id} ${JSON.stringify([report.processes, report.facts.drain])}`);
 });
 
 test(nameOf('A3-05'), async (t) => {

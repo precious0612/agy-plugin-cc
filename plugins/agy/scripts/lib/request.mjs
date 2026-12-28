@@ -127,7 +127,7 @@ export const REQUEST_SCHEMA = Object.freeze({
  * @property {readonly string[]} require - The demanded guarantees.
  * @property {Record<string, string>} options - The chosen options of the backend.
  * @property {{seconds?: number}} limits - The limits of the caller.
- * @property {{role?: string, client?: string}} labels - The names for display.
+ * @property {{role?: string, client?: string}} labels - The names for display, with whatever looks like a secret masked.
  * @property {number | null} resume - The attempt whose conversation goes on.
  */
 
@@ -148,15 +148,15 @@ const schemaProblem = (schema) =>
 const taskProblem = ({ id, attempt = 1 }, resume) => {
   const parsed = id === undefined ? { ok: true } : parseTaskId(id);
   if (!parsed.ok) return parsed.reason;
+  // WHY: the id stands in notices, reports and records, where nobody expects a secret.
+  if (id !== undefined && hidesSecret(id)) return 'The task id seems to hold a secret.';
   if (id === undefined && attempt > 1) return 'A further attempt names the id of its task.';
   return resume === undefined || resume < attempt ? null : 'Only an earlier attempt of the same task can be resumed.';
 };
 
-const problemOf = ({ task = {}, text, template, changes, context = '', workspace, outputSchema, rights = {}, commands = [], require = [], options = {}, labels = {}, resume }) => {
+const problemOf = ({ task = {}, text, template, changes, context = '', workspace, outputSchema, rights = {}, commands = [], require = [], labels = {}, resume }) => {
   const problem = taskProblem(task, resume);
   if (problem) return problem;
-  // WHY: these names stand in notices, reports and records, where nobody expects a secret.
-  if ([task.id, ...Object.values(labels), ...Object.values(options)].some((name) => typeof name === 'string' && hidesSecret(name))) return 'The task id, a label or an option seems to hold a secret or a mail address.';
   if (template === undefined && text.trim() === '') return 'The task text is empty.';
   if (template !== undefined && outputSchema !== undefined) return 'A prepared task has a form of its answer already.';
   if (changes?.base !== undefined && !isBase(changes.base)) return 'The base is no name of a branch, a tag or a commit.';
@@ -173,7 +173,7 @@ const isAccepted = (declared, value) => (declared instanceof RegExp ? typeof val
 const optionProblem = (chosen, declared) => {
   const names = Object.keys(chosen);
   if (!names.every((name) => Object.hasOwn(declared, name))) return `Known options are: ${Object.keys(declared).join(', ') || 'none'}.`;
-  const wrong = names.find((name) => !isAccepted(declared[name], chosen[name]));
+  const wrong = names.find((name) => !isAccepted(declared[name], chosen[name]) || hidesSecret(chosen[name]));
   return wrong === undefined ? null : `The option ${wrong} does not have this value here.`;
 };
 
@@ -224,7 +224,8 @@ export const parseRequest = (value, declared) => {
       require: Object.freeze([...require]),
       options: Object.freeze({ ...options }),
       limits: Object.freeze({ ...limits }),
-      labels: Object.freeze({ ...labels }),
+      // WHY: a label is only shown, so a word in it that looks like a secret is masked and refuses nothing.
+      labels: Object.freeze(Object.fromEntries(Object.entries(labels).map(([name, label]) => [name, redact(label, null).text]))),
       resume,
     }),
   };

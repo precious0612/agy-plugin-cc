@@ -184,6 +184,19 @@ test('a command denial takes its kind from the permission reason', () => {
   assert.deepEqual(factsOf(events).denials.map(({ kind }) => kind), ['approval_unavailable', 'deny_rule']);
 });
 
+test('an error of a step is understood as agy wrote it and kept with its secrets masked', () => {
+  const secret = 'hunter2hunter2';
+  const target = `curl -d "password=${secret}" x`;
+  const plain = 'curl x';
+  const [hidden, open] = [target, plain].map((command) => factsOf([deniedStep('run_command', `permission check failed for command ${JSON.stringify(command)}: Permission denied for unsandboxed(curl). Matches user-configured deny rule.`)]));
+  const about = ({ denials: [{ action, kind }] }) => [action, kind];
+  assert.deepEqual([about(hidden), about(open)], [['unsandboxed', 'deny_rule'], ['unsandboxed', 'deny_rule']], 'a secret changes nothing about what was refused');
+  assert.equal(open.denials[0].target, plain);
+  assert.match(hidden.denials[0].target, /^curl -d /);
+  const failed = factsOf([toEvent(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'ERROR', step_type: 'tool', tool_name: 'read_file', tool_info: { error: { type: 'x', message: `password=${secret}` } } } })), toEvent(JSON.stringify({ event: 'result', result: { status: 'ERROR', error: `password=${secret}` } }))]);
+  assert.ok(![hidden, failed].some((facts) => JSON.stringify([facts.denials, facts.toolSteps, facts.otherToolErrors, facts.resultError]).includes(secret)));
+});
+
 test('merged denials prefer the step label and fall back to the targetless label', () => {
   const raw = { kind: 'approval_unavailable', action: 'read_file', text: '' };
   const steps = [{ stepIndex: 8, name: 'read_file', path: 'a' }];
