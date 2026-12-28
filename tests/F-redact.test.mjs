@@ -35,6 +35,12 @@ const FIXTURES = Object.freeze([
   ['secret_assignment', 'api_key: fixtureApiKey99', 'before api_key: [REDACTED:secret_assignment] after'],
   ['secret_assignment', 'private_key=fixtureprivatekey', 'before private_key=[REDACTED:secret_assignment] after'],
   ['email_address', 'fixture.person+tag@example.invalid', 'before [REDACTED:email_address] after'],
+  // Inside of a quoted text, where a program spells out line breaks and quotes.
+  ['service_token', String.raw`"line\nghp_${'F'.repeat(36)}\n"`, String.raw`before "line\n[REDACTED:service_token]\n" after`],
+  ['web_token', String.raw`"\teyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.c2lnbmF0dXJl"`, String.raw`before "\t[REDACTED:web_token]" after`],
+  ['secret_assignment', String.raw`"password = \"fixture-password-1\" is new"`, String.raw`before "password = \"[REDACTED:secret_assignment]\" is new" after`],
+  ['secret_assignment', String.raw`{\"api_key\":\"fixtureApiKey99\"}`, String.raw`before {\"api_key\":\"[REDACTED:secret_assignment]\"} after`],
+  ['secret_assignment', String.raw`password=fix\ture\pass`, 'before password=[REDACTED:secret_assignment] after'],
 ]);
 
 // WHY: a PEM mask that keeps any line after BEGIN leaks the key body, so every later line counts as a secret part.
@@ -60,7 +66,7 @@ test('commit ids, digests and prose stay unmasked', () => {
 });
 
 test('a generative mix of fixtures and noise is masked idempotently', () => {
-  const noise = 'abcXYZ019 _-.:=/@\n"\'';
+  const noise = 'abcnXYZ019 _-.:=/@\n"\'\\';
   forAll(300, 6121, (random) => {
     const parts = Array.from({ length: 1 + Math.floor(random() * 5) }, () =>
       random() < 0.5 ? FIXTURES[Math.floor(random() * FIXTURES.length)][1] : randomString(random, noise, 40),

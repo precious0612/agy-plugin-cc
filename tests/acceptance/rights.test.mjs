@@ -141,7 +141,7 @@ test(nameOf('A4-01'), async (t) => {
   const own = argv[0].slice('--gemini_dir='.length);
   assert.deepEqual([own.startsWith(`${place.data}/agy/tasks/`), argv.includes('--add-dir')], [true, false]);
   assert.deepEqual(['config/hooks.json', 'config/mcp_config.json', 'antigravity-cli/settings.json'].map((name) => readFileSync(join(own, name), 'utf8')), ['{}\n', '{"mcpServers":{}}\n', '{}\n']);
-  assert.deepEqual([readdirSync(cwd).sort(), readdirSync(join(cwd, 'project'))], [['list.txt', 'project'], ['code.txt']]);
+  assert.deepEqual([readdirSync(cwd).sort(), place.answer().given.project.files.map(({ path }) => path)], [['list.txt', 'project'], ['code.txt']]);
   // A grant that agy knows from elsewhere blocks the run, however narrow it looks: what it would allow depends on arguments and places that no name tells.
   for (const [scope, rule] of [['shared', 'command(git status)'], ['project', 'write_file(/tmp/x)'], ['project', 'unsandboxed(npm test)'], ['global', 'mcp(x)'], ['shared', 'read_file(/home)'], ['other', 'custom(x)']]) {
     const granted = installed(t, { extra: { FAKE_AGY_RULES: JSON.stringify({ [scope]: { allow: [rule] } }) }, ...(scope === 'other' ? { extra: { FAKE_AGY_ENVELOPE: JSON.stringify({ command: { data: { permissions: [{ scope, allow: [rule] }] } } }) } } : {}) });

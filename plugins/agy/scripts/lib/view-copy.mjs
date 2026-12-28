@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Holds the private copy of a view, so that its folder contains exactly the files that were taken into it. */
 
+import { createHash } from 'node:crypto';
 import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { onDisk, removeEmpty } from './private-folder.mjs';
+import { chunksOf } from './read-whole.mjs';
 
 /** An error of the copy, so that nobody takes it for one of the project. Its cause is the error of the system. */
 export class CopyError extends Error {
@@ -37,30 +39,39 @@ const inCopy = (act) => {
 /** A copy that keeps nothing, for a view that is only read. */
 export const NO_COPY = Object.freeze({ begin: () => ({ write: () => {}, finish: () => {}, close: () => {} }), discard: () => {}, clear: () => {} });
 
-const statsAt = (path) => lstatSync(path, { throwIfNoEntry: false });
+const statsAt = (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+const holds = (path, stats, sha256) => {
+  const hash = createHash('sha256');
+  for (const part of chunksOf(path, stats)) hash.update(part);
+  return hash.digest('hex') === sha256;
+};
 
 /**
  * Removes the files that were copied into a folder, and the folders in it that are empty then.
  *
- * Whatever else lies there stays, and so does the folder itself. A place that the disk does not give
- * free stays as well, and the others go. No program may work in the copy any more.
+ * Whatever else lies there stays: what somebody added, a file that no longer holds what was copied,
+ * and the folder itself. A place that the disk does not give free stays as well, and the others go.
+ * No program may work in the copy any more.
  *
  * SAFETY: a command could put a link in the place of a folder, and below it lie files of somebody
  * else. So each folder is looked at from the top down, and nothing goes below one that is not a folder.
  *
  * @param {string} target - The folder of the copy.
- * @param {Iterable<string>} paths - The paths of the files that were copied into it.
+ * @param {Iterable<{path: string, sha256?: string}>} files - The files that were copied into it, each with the digest of its content. One without a digest goes whatever it holds, for a copy that was never handed out.
  * @returns {void}
  */
-export const emptyCopy = (target, paths) => {
+export const emptyCopy = (target, files) => {
   const folders = new Map([['.', statsAt(target)?.isDirectory() === true]]);
   const isFolder = (folder) => {
     if (!folders.has(folder)) folders.set(folder, isFolder(dirname(folder)) && statsAt(join(target, folder))?.isDirectory() === true);
     return folders.get(folder);
   };
-  for (const path of paths) {
+  for (const { path, sha256 } of files) {
+    const place = join(target, path);
     onDisk(() => {
-      if (isFolder(dirname(path)) && statsAt(join(target, path))?.isFile()) unlinkSync(join(target, path));
+      const stats = isFolder(dirname(path)) ? statsAt(place) : undefined;
+      if (stats?.isFile() && (sha256 === undefined || holds(place, stats, sha256))) unlinkSync(place);
     });
   }
   const deepestFirst = Array.from(folders.keys()).filter((folder) => folder !== '.' && isFolder(folder)).sort((one, other) => other.length - one.length);
@@ -113,6 +124,6 @@ export const copyInto = (target) => {
       unlinkSync(join(target, path));
       takeFrom(dirname(path));
     }),
-    clear: () => emptyCopy(target, files),
+    clear: () => emptyCopy(target, Array.from(files, (path) => ({ path }))),
   };
 };

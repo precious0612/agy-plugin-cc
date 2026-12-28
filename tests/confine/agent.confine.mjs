@@ -123,11 +123,11 @@ test('Isolation of the product: an announced command changes its own copy and re
   const work = join(place.data, 'work');
   const [key] = readdirSync(work);
   const [copy, own] = [join('run-1', 'files', 'project'), join('commands-1', 'project')].map((path) => readdirSync(join(work, key, path)));
-  // Only Linux proves that nothing of a command is left. Then both copies go, and what the command added stays.
+  // Only Linux proves that nothing of a command is left. Then both copies go, and what the command added or changed stays.
   const isProven = process.platform === 'linux';
   assert.equal(report.checks.find(({ id }) => id === 'programs').state, isProven ? 'PASSED' : 'INCONCLUSIVE');
-  assert.deepEqual([copy, own], isProven ? [[], ['gone', 'src']] : [['a.txt', 'probe.sh', 'src'], ['a.txt', 'gone', 'probe.sh', 'src']]);
-  assert.equal(report.openPoints.some((point) => point.includes('so the copy of the project stays')), !isProven);
+  assert.deepEqual([copy, own], isProven ? [[], ['a.txt', 'gone', 'src']] : [['a.txt', 'probe.sh', 'src'], ['a.txt', 'gone', 'probe.sh', 'src']]);
+  assert.equal(report.openPoints.some((point) => point.startsWith('The copy of the project is still there.')), !isProven);
   assert.deepEqual(readdirSync(join(work, key, 'commands-1')).filter((name) => !name.startsWith('check-')), ['home', 'project']);
 });
 

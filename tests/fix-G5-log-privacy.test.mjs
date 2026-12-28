@@ -55,18 +55,29 @@ test('no text of the task stands whole in a log, in none of the spellings of a p
   forAll(400, 4711, (random) => {
     const texts = Array.from({ length: 3 }, () => randomString(random, signs, 200).toWellFormed());
     const [spell, repeated] = [spellings[Math.floor(random() * spellings.length)], texts[Math.floor(random() * texts.length)]];
-    if (repeated.trim() === '') return;
-    const log = `I1 begin 0123456789\nI1 prompt=${spell(repeated)}\nI1 0123456789 end\n`;
-    const kept = withoutTexts(log, [...texts, null, undefined, ''], HOME);
+    if (!repeated.split('\n').some((line) => line.trim().length >= 8)) return;
+    const own = ['I1 begin 0123456789', 'I1 0123456789 end'];
+    const kept = withoutTexts([own[0], `I1 prompt=${spell(repeated)}`, own[1], ''].join('\n'), [...texts, null, undefined, ''], HOME);
     for (const one of spellings) assert.ok(!kept.includes(one(repeated.trim())), kept);
-    const own = ['I1 begin 0123456789', 'I1 0123456789 end'].filter((line) => !texts.some((text) => text.trim() !== '' && text.trim().length < 8 && line.includes(text.trim())));
-    if (texts.every((text) => text.split('\n').some((line) => line.trim().length >= 8))) for (const line of own) assert.ok(kept.includes(`${line}\n`), kept);
+    for (const line of own) assert.ok(kept.includes(`${line}\n`), kept);
   });
   const log = `I1 start\nI1 text "Read ${HOME}/notes and tell me what is in them, please, all of i...\nI1 token [REDACTED:service_token] used\nI1 }\nI1 end`;
   const task = `Read ${HOME}/notes and tell me what is in them, please, all of it, in one sentence.\n{\n}\nUse ghp_${'Q'.repeat(40)}.`;
   assert.equal(withoutTexts(log.replaceAll(HOME, '~'), [task], HOME), 'I1 start\nI1 token [REDACTED:service_token] used\nI1 }\nI1 end\n[1 lines that repeat the task or the answer are not kept]\n');
   assert.equal(withoutTexts('I1 start\n', ['Say hello.', 'Hello!'], null), 'I1 start\n', 'a log that repeats nothing stays as it is');
-  assert.equal(withoutTexts('I1 start\nI1 said: ok\n', ['Say hello.', 'ok'], null), 'I1 start\n[1 lines that repeat the task or the answer are not kept]\n', 'a short answer counts too');
+});
+
+test('a short answer takes only the lines that really repeat it, and a secret of the task stands in no line', () => {
+  const NOTE_OF = (count) => `[${count} lines that repeat the task or the answer are not kept]\n`;
+  const useful = 'I1 12:34:54 model=gemini-4\nI1 error 404: not now, unknown host\n';
+  for (const answer of ['4', 'no', ' no\n', '<b>', '4\n}']) assert.equal(withoutTexts(useful, ['How many?', answer], null), useful, answer);
+  assert.equal(withoutTexts(`${useful}no\nI1 answer "no"\n`, ['How many?', 'no'], null), `${useful}${NOTE_OF(2)}`);
+  assert.equal(withoutTexts(`${useful}I1 {"text":"\\u003cb\\u003e"}\n4\n}\n`, ['<b>', '4\n}'], null), `${useful}${NOTE_OF(3)}`);
+  // The mask knows both spellings now, and the line goes in any case.
+  const context = `password = "hunter2hunter2" is the staging login\nhi:\nghp_${'Q'.repeat(40)} is the deploy token`;
+  const raw = `I1 {"context":${JSON.stringify(context)}}\nI1 {"text":${JSON.stringify(context.split('\n').slice(1).join('\n'))}}\n`;
+  assert.ok(!redact(raw, null).includes('hunter2') && !redact(raw, null).includes('QQQQ'), redact(raw, null));
+  for (const log of [raw, redact(raw, null)]) assert.equal(withoutTexts(log, [context], null), NOTE_OF(2));
 });
 
 test('a long log and long texts are compared in bounded time', () => {

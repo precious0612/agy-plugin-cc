@@ -10,9 +10,10 @@ import { readGrant } from '../plugins/agy/scripts/lib/grant.mjs';
 import { spawnSupervisor } from '../plugins/agy/scripts/lib/job-start.mjs';
 import { boundsOf, endOf, supervise } from '../plugins/agy/scripts/lib/job-supervisor.mjs';
 import { refuse } from '../plugins/agy/scripts/lib/refusal.mjs';
+import { note } from '../plugins/agy/scripts/lib/space.mjs';
 import { bounds } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { addObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
-import { answerOf, objectPlace, resultsOf, runOf } from '../plugins/agy/scripts/lib/task-places.mjs';
+import { answerOf, logOf, objectPlace, resultsOf, runOf } from '../plugins/agy/scripts/lib/task-places.mjs';
 import { STAND_IN } from './executor-stage.mjs';
 import { alive, makeTempDir, runNode, waitFor } from './helpers.mjs';
 import { FAST, NEEDS_LIST, OPEN, seenBy } from './run-stage.mjs';
@@ -80,13 +81,13 @@ test('a completed run leaves its whole answer as a sealed object, and its folder
   assert.deepEqual([version, end, report.state, report.version, report.stop], [1, { outcome: 'completed', code: 'ok' }, 'ran', '1.6.4', null]);
   assert.match(report.facts.response, /The loop condition/);
   assert.deepEqual([given.text, given.tools, given.project, given.isolation], [place.form.input.text, ['read_file'], null, { provider: 'none', limits: [] }]);
-  assert.deepEqual(objectsOf(place), { 'run-1': report.writers === 'stopped' ? 'sealed' : 'created', 'answer-1.json': 'sealed' });
+  assert.deepEqual(objectsOf(place), { 'run-1': report.writers === 'stopped' ? 'sealed' : 'created', 'answer-1.json': 'sealed', 'agy-1.txt': 'sealed' });
 });
 
 test('a run that never happened leaves an answer that says so, with the reason, and no open object', async (t) => {
   const place = installed(t, { extra: { FAKE_AGY_VERSION: 'none' } });
   assert.deepEqual(await use(place, await claimed(place)), { isUsed: true, outcome: 'refused', code: 'version_unknown' });
-  assert.deepEqual(objectsOf(place), { 'run-1': 'sealed', 'answer-1.json': 'sealed' });
+  assert.deepEqual(objectsOf(place), { 'run-1': 'sealed', 'answer-1.json': 'sealed', 'agy-1.txt': 'sealed' });
   const unproven = installed(t);
   const refusal = { ok: false, code: 'confinement_unavailable', reason: 'the program can signal the component', remedy: 'r' };
   assert.equal((await use(unproven, await claimed(unproven), { isolate: async () => refusal })).code, 'confinement_unavailable');
@@ -100,13 +101,20 @@ test('a copy of the project that no program works in goes, unless the answer wit
   const list = 'b.txt\nsrc/a.txt\n';
   const refused = installed(t, options);
   assert.equal((await use(refused, await claimed(refused), { isolate: async () => refusal })).code, refusal.code);
-  assert.deepEqual([copyOf(refused), objectsOf(refused)], [[[], list], { 'run-1': 'sealed', 'answer-1.json': 'sealed' }]);
+  assert.deepEqual([copyOf(refused), objectsOf(refused)], [[[], list], { 'run-1': 'sealed', 'answer-1.json': 'sealed', 'agy-1.txt': 'sealed' }]);
   const unkept = installed(t, options);
   const isolate = async () => { chmodSync(objectPlace(unkept.state, unkept.form.task.key, answerOf(1)), 0o400); return refusal; };
   if (process.getuid() !== 0) {
     assert.equal((await use(unkept, await claimed(unkept), { isolate })).code, 'answer_not_kept');
-    assert.deepEqual([copyOf(unkept), objectsOf(unkept)], [[['b.txt', 'src/a.txt'], list], { 'run-1': 'sealed', 'answer-1.json': 'created' }]);
+    assert.deepEqual([copyOf(unkept), objectsOf(unkept)], [[['b.txt', 'src/a.txt'], list], { 'run-1': 'sealed', 'answer-1.json': 'created', 'agy-1.txt': 'sealed' }]);
   }
+});
+
+test('the log is kept also when somebody takes the last room during the run', async (t) => {
+  const place = installed(t, { mode: 'F-log-writer' });
+  const isolate = async () => { note(place.state, { task: 'f'.repeat(64), object: 'f'.repeat(16), bytes: 2 ** 40, entries: 1, stage: 'sealed' }); return OPEN; };
+  assert.equal((await use(place, await claimed(place), { isolate })).code, 'ok');
+  assert.match(readFileSync(objectPlace(place.state, place.form.task.key, logOf(1)), 'utf8'), /signed in/);
 });
 
 test('the announced commands have room beside a project with many files', NEEDS_LIST, async (t) => {

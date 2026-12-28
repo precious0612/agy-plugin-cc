@@ -168,33 +168,52 @@ export const takeLog = (raw, homePrefix) => {
 // WHY: a program can shorten or quote what it repeats, so a line counts as repeated by its beginning, in each of its spellings.
 const PIECE = 40;
 const SHORTEST_PIECE = 8;
-const MOST_PIECES = 500;
+const MOST_PIECES = 1000;
 
-// As it is, as it reads inside of quotes, and as a program in Go quotes it, which spells three signs as numbers.
+// A program in Go spells these signs as numbers when it quotes a text.
+const SIGNS_IN_GO = Object.freeze({ '<': String.raw`\u003c`, '>': String.raw`\u003e`, '&': String.raw`\u0026` });
+
+// As it is, as it reads inside of quotes, and as a program in Go quotes it.
 const spellingsOf = (piece) => {
   const quoted = JSON.stringify(piece).slice(1, -1);
-  return [piece, quoted, quoted.replaceAll(/[<>&]/g, (sign) => String.raw`\u00${sign.charCodeAt(0).toString(16)}`)];
+  return [piece, quoted, quoted.replaceAll(/[<>&]/g, (sign) => SIGNS_IN_GO[sign])];
 };
 
-const piecesOf = (text, homePrefix) => {
-  const lines = redact(text, homePrefix).split('\n').map((line) => line.trim()).filter((line) => line !== '').sort((one, other) => other.length - one.length);
-  // A short line, such as a bracket, says nothing about where it comes from. Only a text that has no longer one is known by it.
-  const telling = lines.filter((line, at) => at === 0 || line.length >= SHORTEST_PIECE).slice(0, MOST_PIECES);
-  return telling.flatMap((line) => spellingsOf(line.slice(0, PIECE)));
+const linesOf = (text) => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+
+/**
+ * Finds by what a text is recognised in a log.
+ *
+ * A short line, such as a bracket or a number, stands in many lines that repeat nothing. So a text
+ * without a longer line counts only where it stands alone or in quotes.
+ *
+ * @returns {{pieces: string[], alone: string[]}} What a line contains that repeats the text, and what it is as a whole.
+ */
+const tracesOf = (text, homePrefix) => {
+  // WHY: a secret of the text can stand masked in the log, or as it is where the mask does not know its spelling.
+  const telling = [text, redact(text, homePrefix)].flatMap((one) => linesOf(one)).filter((line) => line.length >= SHORTEST_PIECE);
+  if (telling.length === 0) return { pieces: spellingsOf(text.trim()).map((one) => `"${one}"`), alone: linesOf(text) };
+  const longest = telling.sort((one, other) => other.length - one.length).slice(0, MOST_PIECES);
+  return { pieces: longest.flatMap((line) => spellingsOf(line.slice(0, PIECE))), alone: [] };
 };
 
 /**
  * Leaves the lines out of a log that repeat a text of the task.
  *
+ * Of a very long text only the longest lines are looked for, which is enough to keep it from
+ * standing there whole.
+ *
  * @param {string} log - The masked log.
  * @param {readonly (string | null | undefined)[]} texts - What agy was given and what it answered.
  * @param {string | null} homePrefix - The home folder, as `takeLog` took it.
- * @returns {string} The other lines, with a note on how many are missing. No text stands whole in them.
+ * @returns {string} The other lines, with a note on how many are missing.
  */
 export const withoutTexts = (log, texts, homePrefix) => {
-  const repeated = Array.from(new Set(texts.flatMap((text) => piecesOf(text ?? '', homePrefix)))).filter((piece) => log.includes(piece));
+  const traces = texts.filter((text) => (text ?? '').trim() !== '').map((text) => tracesOf(text, homePrefix));
+  const repeated = Array.from(new Set(traces.flatMap(({ pieces }) => pieces))).filter((piece) => log.includes(piece));
+  const alone = new Set(traces.flatMap((one) => one.alone));
   const lines = log.split('\n');
-  const kept = lines.filter((line) => !repeated.some((piece) => line.includes(piece)));
+  const kept = lines.filter((line) => !alone.has(line.trim()) && !repeated.some((piece) => line.includes(piece)));
   const missing = lines.length - kept.length;
   return missing === 0 ? log : `${endingWithLineFeed(kept.join('\n'))}[${missing} lines that repeat the task or the answer are not kept]\n`;
 };

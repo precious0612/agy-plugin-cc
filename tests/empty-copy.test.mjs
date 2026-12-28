@@ -6,17 +6,20 @@ import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, r
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { emptyCopy } from '../plugins/agy/scripts/lib/view-copy.mjs';
+import { textDigest } from '../plugins/agy/scripts/lib/canonical.mjs';
+import { emptyCopy as removeFrom } from '../plugins/agy/scripts/lib/view-copy.mjs';
 import { forAll } from './generators.mjs';
 import { makeTempDir } from './helpers.mjs';
 import { everythingIn, filesBelow, foldersBelow } from './view-stage.mjs';
 
+const contentOf = (path) => `content of ${path}`;
 const fill = (root, files) => {
   for (const path of files) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), `content of ${path}`);
+    writeFileSync(join(root, path), contentOf(path));
   }
 };
+const emptyCopy = (target, paths) => removeFrom(target, paths.map((path) => ({ path, sha256: textDigest(contentOf(path)) })));
 
 // A copy, and beside it a project with the same files, to which a link could lead.
 const copied = (t, files) => {
@@ -41,6 +44,18 @@ test('the copied files go with the folders that are empty then, and what somebod
   const whole = copied(t, files);
   emptyCopy(whole.copy, files);
   assert.deepEqual([existsSync(whole.copy), filesBelow(whole.copy), foldersBelow(whole.copy)], [true, [], []], 'the folder itself stays');
+});
+
+test('a file that no longer holds what was copied stays, whatever its size and name', (t) => {
+  const files = ['a.txt', 'src/b.txt', 'src/c.txt'];
+  const { copy } = copied(t, files);
+  writeFileSync(join(copy, 'a.txt'), contentOf('a.tXt'));
+  writeFileSync(join(copy, 'src/b.txt'), '');
+  emptyCopy(copy, files);
+  assert.deepEqual(filesBelow(copy), ['a.txt', 'src/b.txt']);
+  // A copy that nobody ever got goes as a whole, half written files included.
+  removeFrom(copy, files.map((path) => ({ path })));
+  assert.deepEqual([filesBelow(copy), foldersBelow(copy)], [[], []]);
 });
 
 test('no link leads the removal out of the copy, wherever it stands', (t) => {

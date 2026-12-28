@@ -128,7 +128,7 @@ test('however an attempt ends, no file is left that nobody registered, and every
     // The one that was refused had been asked for its version, and nobody watches a question so closely.
     if (['refused', 'unknown'].includes(name)) assert.equal(isProven, false, name);
     assert.deepEqual(copy, isProven ? [] : ['run.sh', 'src/a.txt'], name);
-    if (!isProven && name !== 'unknown') assert.ok(report.openPoints.includes('Whether every program of the run has ended could not be proven, so the copy of the project stays.'), name);
+    assert.equal(report.openPoints.some((point) => point.startsWith('The copy of the project is still there.')), !isProven, name);
     if (name !== 'unknown') assert.deepEqual((await place.call('result', { task: report.task })).delivered.project.files.first.map(({ path }) => path), ['run.sh', 'src/a.txt'], name);
   }
 });
@@ -193,10 +193,10 @@ test(nameOf('A8-20'), async (t) => {
     await place.call('wait', { task, seconds: 60 });
   }
   const all = tasksAt(place).flatMap(({ objects }) => objects);
-  assert.deepEqual([all.length, new Set(all.map(({ place: at }) => at)).size, strangersIn(place)], [8, 8, []], 'no two objects share a place');
+  assert.deepEqual([all.length, new Set(all.map(({ place: at }) => at)).size, strangersIn(place)], [12, 12, []], 'no two objects share a place');
   assert.deepEqual(digests(first), before);
   // Something that a crash left in the place of the next attempt is not overwritten either.
-  const [{ folders: [own] }] = tasksAt(place).filter(({ objects }) => objects.length > 2);
+  const [{ folders: [own] }] = tasksAt(place).filter(({ objects }) => objects.length > 3);
   writeFileSync(join(own, 'exchange', 'answer-3.json'), 'left behind');
   const refused = await place.through({ task: { id, attempt: 3 }, text: 'Once more.' });
   assert.deepEqual([refused.state, refused.code, readFileSync(join(own, 'exchange', 'answer-3.json'), 'utf8')], ['refused', 'record_conflict', 'left behind']);

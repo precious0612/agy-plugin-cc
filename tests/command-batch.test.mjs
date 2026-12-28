@@ -10,7 +10,7 @@ import { takeView } from '../plugins/agy/scripts/lib/project-view.mjs';
 import { note } from '../plugins/agy/scripts/lib/space.mjs';
 import { addObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
 import { answerOf, batchOf, objectAt, objectPlace } from '../plugins/agy/scripts/lib/task-places.mjs';
-import { STAND_IN } from './executor-stage.mjs';
+import { PROVEN, STAND_IN } from './executor-stage.mjs';
 import { installed } from './start-stage.mjs';
 import { filesBelow } from './view-stage.mjs';
 
@@ -72,6 +72,12 @@ test('the copy of the commands goes only when all programs of the attempt have p
   const ran = await finished(t, ['echo new > made; echo changed > a.txt']);
   assert.deepEqual(codesOf(await ran.batch()), ['exit']);
   assert.deepEqual([ran.folder(), ran.copy(), readFileSync(join(ran.from, 'a.txt'), 'utf8')], ['created', ['a.txt', 'made', ...files.slice(1)], 'approved\n']);
+  // With the proof exactly the copied files go. One that a command wrote anew is none of them any more.
+  for (const agentHasEnded of [true, false]) {
+    const proven = await finished(t, ['echo new > made; echo changed > a.txt; rm run.sh; echo again > run.sh']);
+    assert.deepEqual([codesOf(await proven.batch({ agentHasEnded, confinement: PROVEN })), proven.folder()], [['exit'], 'sealed']);
+    assert.deepEqual([proven.copy(), filesBelow(proven.from)], [['a.txt', 'made', ...(agentHasEnded ? [] : ['note.sh']), 'run.sh'], files], String(agentHasEnded));
+  }
   // Without a start there is no program of a command. Then the end of agy decides.
   for (const agentHasEnded of [true, false]) {
     const idle = await finished(t, ['sh note.sh one']);

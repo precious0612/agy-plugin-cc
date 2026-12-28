@@ -3,6 +3,7 @@
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { FILTER_DESCRIPTOR, REPORT_DESCRIPTOR } from '../plugins/agy/scripts/lib/confine-start.mjs';
 import { createExecutor } from '../plugins/agy/scripts/lib/executor.mjs';
 import { makeTempDir } from './helpers.mjs';
 
@@ -10,6 +11,17 @@ import { makeTempDir } from './helpers.mjs';
 export const STAND_IN = Object.freeze({
   provider: (rules, program) => ({ ok: true, provider: 'stand-in', limits: ['none'], filter: null, ...program }),
   check: async () => ({ ok: true }),
+});
+
+/** The same, with the proof of an end that only a namespace of Linux gives: the first process of the command names itself before it becomes the command. */
+export const PROVEN = Object.freeze({
+  ...STAND_IN,
+  provider: (rules, program) => ({
+    ...STAND_IN.provider(rules, program),
+    filter: Buffer.from('none'),
+    command: '/bin/sh',
+    args: ['-c', `echo "{\\"child-pid\\": $$}" >&${REPORT_DESCRIPTOR}; exec "$@" ${FILTER_DESCRIPTOR}<&- ${REPORT_DESCRIPTOR}>&-`, 'sh', program.command, ...program.args],
+  }),
 });
 
 /**

@@ -2,6 +2,7 @@
 /** @file Names every place of a task inside the data folder. No other module decides where its material lies. */
 
 import { dirname, join } from 'node:path';
+import { PROJECT } from './run-rules.mjs';
 
 // The folder of each kind of material. The control records and what is kept lie in the state folder; whatever a run may write lies beside it.
 const FOLDERS = Object.freeze({
@@ -94,6 +95,16 @@ export const logOf = (attempt) => Object.freeze({ class: 'log', shape: 'file', p
 
 /** @type {(attempt: number) => Place} The folder in which agy runs. */
 export const runOf = (attempt) => Object.freeze({ class: 'run', shape: 'tree', path: `run-${attempt}` });
+
+/**
+ * Names the place of the copy of the project that agy reads in an attempt.
+ *
+ * @param {import('./state-root.mjs').OpenState} state - The open state.
+ * @param {string} key - The key of the task.
+ * @param {number} attempt - The attempt.
+ * @returns {string} The folder, which need not exist.
+ */
+export const copyAt = (state, key, attempt) => join(objectPlace(state, key, runOf(attempt)), 'files', PROJECT);
 
 /** @type {(attempt: number) => Place} The folder in which the announced commands run. */
 export const batchOf = (attempt) => Object.freeze({ class: 'copy', shape: 'tree', path: `commands-${attempt}` });

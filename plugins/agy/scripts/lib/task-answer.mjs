@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Reads what an attempt left, only while it still is what was sealed, and hands out the answer of agy in ordered parts. */
 
+import { readdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { textDigest } from './canonical.mjs';
 import { fingerprintOf } from './measure.mjs';
 import { LIMITS } from './space-rule.mjs';
 import { readChecked } from './state.mjs';
-import { answerOf, areaFolder, logOf, objectAt, objectPlace, resultsOf } from './task-places.mjs';
+import { answerOf, areaFolder, copyAt, logOf, objectAt, objectPlace, resultsOf } from './task-places.mjs';
 
 /** The most bytes of one part of an answer. */
 export const PART_BYTES = 32 * 1024;
@@ -36,18 +37,28 @@ const readSealed = (state, view, place, validate) => {
   return read?.status === 'valid' ? { status: 'valid', content: read.value } : { status: 'changed', content: null };
 };
 
+const isFilled = (folder) => {
+  try {
+    return readdirSync(folder).length > 0;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Reads what an attempt left.
  *
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./task-records.mjs').TaskView} view - What the records of the task say.
  * @param {number} attempt - The attempt.
- * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null, hasLog: boolean}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands, or null when nothing says it, and whether a log of agy is kept.
+ * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null, hasLog: boolean, hasCopy: boolean}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands, or null when nothing says it, whether a log of agy is kept, and whether the copy of the project is still there.
  */
 export const leftBy = (state, view, attempt) => ({
   ...readSealed(state, view, answerOf(attempt), isLeft),
   commands: readSealed(state, view, resultsOf(attempt), Array.isArray).content,
-  hasLog: objectAt(view, logOf(attempt))?.state === 'sealed',
+  // A run without a log leaves an empty one.
+  hasLog: (objectAt(view, logOf(attempt))?.sealed?.bytes ?? 0) > 0,
+  hasCopy: isFilled(copyAt(state, view.key, attempt)),
 });
 
 const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);

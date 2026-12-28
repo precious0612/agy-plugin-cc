@@ -96,6 +96,16 @@ test('of the commands a report claims only what was kept about them', () => {
   assert.deepEqual(pointsOf([ran('exit'), ran('timeout'), missed]), [{ commands: 'FAILED' }, ['1 of 3 announced commands were stopped before their own end.', '1 of 3 announced commands did not run: r.']]);
   assert.deepEqual(pointsOf([missed]), [{ commands: 'NOT_RUN' }, ['1 of 1 announced commands did not run: r.']]);
   assert.deepEqual(pointsOf(null), [{ commands: 'INCONCLUSIVE', programs: 'INCONCLUSIVE' }, ['What became of the announced commands is not known.', 'Whether every program of the run has ended could not be proven.']]);
+  // While the commands may still be at work, nobody asks yet whether they have ended, and the copy is no open point.
+  const during = attemptWith({ form: { commands: ['x'] }, records: without('ended'), isAlive: true });
+  const running = reportOf({ ...during, left: { ...during.left, commands: null, hasCopy: true } });
+  assert.deepEqual([running.state, notPassed(running), running.openPoints], ['running', { commands: 'NOT_RUN', programs: 'NOT_RUN' }, []]);
+  // Afterwards the report says what is there, and draws no conclusion from anything else.
+  for (const [hasCopy, writers] of [[true, 'unproven'], [true, 'stopped'], [false, 'unproven']]) {
+    const attempt = attemptWith({ report: { writers } });
+    const { openPoints } = reportOf({ ...attempt, left: { ...attempt.left, hasCopy } });
+    assert.deepEqual(openPoints.map((point) => point.startsWith('The copy of the project is still there.')), [...(writers === 'stopped' ? [] : [false]), ...(hasCopy ? [true] : [])]);
+  }
   // An attempt that nobody has started yet has no commands that anybody could miss.
   assert.deepEqual(reportOf(attemptWith({ form: { commands: ['x'] }, records: [own('notice', { channel: 'c' })], left: NOTHING_LEFT })).openPoints, []);
 });

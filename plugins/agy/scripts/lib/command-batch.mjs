@@ -87,7 +87,7 @@ const runInCopy = async ({ commands, task }, { from, manifest }, { state, journa
   const results = ready.ok ? await runInOrder(commands, { executor, copy, scratch, checks, ask, seconds }) : notStarted(commands, ready);
   // WHY: a folder in which something may still write has no final content, so it stays open.
   if (haveEnded(results)) {
-    if (agentHasEnded) emptyCopy(copy, manifest.files.map(({ path }) => path));
+    if (agentHasEnded) emptyCopy(copy, manifest.files);
     sealObject(state, journal, folder.object, { now });
   }
   return results;
@@ -99,7 +99,7 @@ const runInCopy = async ({ commands, task }, { from, manifest }, { state, journa
  * WHY: a command can change files, and neither the project nor what agy was shown may change with it.
  * So the commands share a copy of their own, and it is built only from files that still are what agy
  * was given. Once all programs of the attempt have ended, these files go again; whatever a command
- * added stays.
+ * added or changed stays.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form, with at least one command.
  * @param {{from: string, manifest: import('./project-view.mjs').ViewManifest, answer: string}} shown - The copy that agy read, with what was put into it, and the object of the answer, without which the results mean nothing.

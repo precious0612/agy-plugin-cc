@@ -3,8 +3,8 @@
 
 const maskOf = (kind) => `[REDACTED:${kind}]`;
 
-// WHY: a token character before or after a match means the match is a slice of a longer word, not a token.
-const TOKEN_START = '(?<![A-Za-z0-9_-])';
+// WHY: a token character before or after a match means the match is a slice of a longer word, not a token. The letter of a line break or tab that a quoted text spells out is no such character.
+const TOKEN_START = String.raw`(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))`;
 const TOKEN_END = '(?![A-Za-z0-9_-])';
 
 // WHY: the label group names the block, and only an END line with the same label closes it.
@@ -40,8 +40,10 @@ const AUTHORIZATION_HEADER = /\b(Bearer|Basic)([ \t]+)([A-Za-z0-9._~+/-]+=*)/g;
 const URL_CREDENTIAL = /\b([A-Za-z][A-Za-z0-9+.-]{0,30}:\/\/)([^\s/:@[\]]{1,256}:[^\s/@[\]]{1,256})@/g;
 
 const SECRET_NAME = '[A-Za-z0-9_.-]{0,64}?(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[A-Za-z0-9_.-]{0,64}';
+// WHY: inside of a quoted text each quote has a backslash in front, or three of them when it was quoted twice.
+const QUOTE = String.raw`(?:\\{0,3}["'])?`;
 const SECRET_ASSIGNMENT = new RegExp(
-  String.raw`(?<![A-Za-z0-9_.-])(${SECRET_NAME}["']?[ \t]{0,8}[:=][ \t]{0,8}["']?)((?!\[REDACTED:)[^\s"'\`,;]{8,})`,
+  String.raw`(?<![A-Za-z0-9_.-])(${SECRET_NAME}${QUOTE}[ \t]{0,8}[:=][ \t]{0,8}${QUOTE})((?!\[REDACTED:)[^\s"'\`,;]{8,}?)(?=\\{0,3}(?:[\s"'\`,;]|$))`,
   'gi',
 );
 
