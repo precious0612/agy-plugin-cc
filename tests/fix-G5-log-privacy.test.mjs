@@ -128,7 +128,7 @@ test('a key block without an END line that opens before the tail start leaves no
   assert.ok(Buffer.byteLength(before) < size - TAIL);
   const copy = copyOf(t, raw);
   assert.ok(!copy.includes('MIIBODY'), 'no body line');
-  assert.ok(!redact(raw, null).text.includes('MIIBODY'));
+  assert.ok(!redact(raw, null).includes('MIIBODY'));
 });
 
 test('a key block across the head cut keeps the note and the whole tail, and no body line', (t) => {
@@ -173,7 +173,7 @@ test('generated large logs give a copy that is the mask of the whole log cut on 
     const raw = `${lines.join('\n')}\n`;
     const copy = copyOf(t, raw);
     const [head, tail] = copy.split(NOTE).filter((_, index) => index !== 1);
-    const masked = redact(raw, null).text;
+    const masked = redact(raw, null);
     assert.ok(masked.startsWith(head), 'the head is a prefix of the whole mask');
     assert.ok(masked.endsWith(tail), 'the tail is a suffix of the whole mask');
     assert.ok(head === '' || head.endsWith('\n'));
@@ -201,8 +201,8 @@ test('generated texts: openKeyBlock names the block that the private-key row lea
     const lines = Array.from({ length: Math.floor(random() * 14) }, lineOf);
     const text = lines.join('\n');
     const label = openKeyBlock(text, null);
-    assert.equal(label !== null, !redact(`${text}\n${SENTINEL}`, null).text.includes(SENTINEL), text);
-    if (label !== null) assert.ok(redact(`${text}\n-----END ${label}-----\n${SENTINEL}`, null).text.includes(SENTINEL), text);
+    assert.equal(label !== null, !redact(`${text}\n${SENTINEL}`, null).includes(SENTINEL), text);
+    if (label !== null) assert.ok(redact(`${text}\n-----END ${label}-----\n${SENTINEL}`, null).includes(SENTINEL), text);
     const parts = [];
     let start = 0;
     lines.forEach((line, index) => {

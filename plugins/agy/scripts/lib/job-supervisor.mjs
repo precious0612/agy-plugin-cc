@@ -48,10 +48,10 @@ export const objectsOf = (form) => {
   };
 };
 
-const CLASS = Object.freeze(['task', 'task-read-only']);
+const KIND = 'read';
 
 // The caller of a task can make the time of agy shorter, never longer.
-const agySecondsOf = ({ limits }) => Math.min(limits.seconds ?? Infinity, capOf(...CLASS) / SECOND);
+const agySecondsOf = ({ limits }) => Math.min(limits.seconds ?? Infinity, capOf(KIND) / SECOND);
 
 /**
  * Finds the longest time that an attempt may take, with its commands.
@@ -67,7 +67,7 @@ export const secondsOf = (form) => agySecondsOf(form) + (form.commands.length ==
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @returns {import('./supervision.mjs').Bounds} The bounds.
  */
-export const boundsOf = (form) => bounds(...CLASS, { platform: process.platform, shorter: { classCapMs: agySecondsOf(form) * SECOND } });
+export const boundsOf = (form) => bounds(KIND, { platform: process.platform, shorter: { classCapMs: agySecondsOf(form) * SECOND } });
 
 // The time of the claim stands in the journal, below the head that the server handed over. Without a readable journal there is no claim.
 const claimIn = (look, { task }) => (look.ok ? look.records.find(({ kind, action, attempt }) => kind === 'release' && action === RUN && attempt === task.attempt)?.at : undefined) ?? Infinity;

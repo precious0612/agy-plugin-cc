@@ -43,7 +43,7 @@ const MOST_COMMANDS = 5;
 // Everything that a screen shows as nothing or as a gap, but the plain space. The last one is the empty pattern of Braille, which counts as a sign.
 const UNSEEN = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
-const hidesSecret = (text) => redact(text, null).text !== text;
+const hidesSecret = (text) => redact(text, null) !== text;
 
 const commandProblem = (line) => {
   if (line.trim() === '' || !line.isWellFormed() || UNSEEN.test(line)) return 'A command is empty or holds a character that nobody would see in its notice.';
@@ -225,7 +225,7 @@ export const parseRequest = (value, declared) => {
       options: Object.freeze({ ...options }),
       limits: Object.freeze({ ...limits }),
       // WHY: a label is only shown, so a word in it that looks like a secret is masked and refuses nothing.
-      labels: Object.freeze(Object.fromEntries(Object.entries(labels).map(([name, label]) => [name, redact(label, null).text]))),
+      labels: Object.freeze(Object.fromEntries(Object.entries(labels).map(([name, label]) => [name, redact(label, null)]))),
       resume,
     }),
   };

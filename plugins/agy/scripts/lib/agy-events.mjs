@@ -59,22 +59,17 @@ import { redact } from './redact.mjs';
  */
 
 /**
- * The permission action and the delegate text associated with a denial.
+ * A refusal as one place of the output of agy reports it; one refusal can stand in several places.
  *
- * @typedef {object} DenialEntry
+ * @typedef {object} DenialEvidence
+ * @property {string} source - The place: a step, the result record or a notice.
+ * @property {string} kind - The kind of refusal.
+ * @property {number | null} [stepIndex] - The index of the step, for a refusal that a step reports.
  * @property {string | null} action - The permission action.
- * @property {string | null} displayName - The delegate's display name.
+ * @property {string | null} displayName - The name that agy shows for the tool.
  * @property {string | null} tool - The canonical tool name.
- * @property {string | null} target - The target of the denied call.
- * @property {string} kind - The kind of denial evidence.
- * @property {string} [label] - The source of the denial, when attributed.
- * @property {string | null} allowRule - The allow rule that the evidence quotes.
- */
-
-/**
- * A denial with its source and the evidence text available for attribution.
- *
- * @typedef {Partial<DenialEntry> & {source: string, kind: string, stepIndex?: number | null, text: string}} DenialEvidence
+ * @property {string | null} target - The target of the refused call.
+ * @property {string} text - The words of agy, or an empty text.
  */
 
 /**
@@ -152,7 +147,7 @@ const initEvent = (line) => {
 };
 
 // WHY: an error can repeat what a tool met, such as a token in a path. The facts of a run get only the masked text; what the error means is read from the raw one before, because a mask can cut a sign that agy sets.
-const masked = (message) => redact(message, null).text;
+const masked = (message) => redact(message, null);
 
 const denialKind = (error) => {
   if (error?.type !== 'TOOL_ERROR') return null;
@@ -397,92 +392,6 @@ const actionDenials = (result) =>
     };
   });
 
-const denialKey = (action, target, kind) => JSON.stringify([action, target, kind]);
-
-// WHY: agy can show a tool's words in a different order in its display name, so compare sorted lower-case words.
-const denialWords = (name) => name
-  .replace(/(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\p{Ll})(?=\p{Lu})/gu, ' ')
-  .replace(/(?<=\p{L})(?=\p{Nd})|(?<=\p{Nd})(?=\p{L})/gu, ' ')
-  .toLowerCase().split(/[ _-]+/).filter(Boolean).sort().join(' ');
-
-const denialName = (denial) => denial.displayName ?? denial.tool ?? null;
-
-const sameDenialTool = (entry, report) => {
-  // WHY: agy gives each tool one display name, so different display names identify different tools.
-  if (entry.displayName != null && report.displayName != null) return entry.displayName === report.displayName;
-  const entryName = denialName(entry);
-  return entryName !== null && denialWords(entryName) === denialWords(denialName(report));
-};
-
-const isPermissionOnlyCustom = (entry) =>
-  entry.action === 'custom' && denialName(entry) === null && entry.target === null && entry.allowRule === null;
-
-const targetlessMatch = (entries, action, denial) => {
-  const { kind, displayName } = denial;
-  const compatibleName = ([, entry]) => entry.displayName == null || displayName == null || entry.displayName === displayName;
-  const sameKind = [...entries].filter(([, entry]) => entry.kind === kind);
-  const sameAction = sameKind.filter(([, entry]) => entry.action === action);
-  if (action === 'custom' && denialName(denial) !== null) {
-    const candidates = sameAction.filter(([, entry]) => sameDenialTool(entry, denial));
-    return candidates.find(([, entry]) => entry.target === null)?.[0]
-      ?? (candidates.length === 1 ? candidates[0][0] : undefined);
-  }
-  const match = sameAction.find((candidate) => candidate[1].target === null && compatibleName(candidate))
-    ?? (sameAction.length === 1 ? sameAction[0] : undefined)
-    ?? (action === null && sameKind.length === 1 ? sameKind[0] : undefined);
-  return match && compatibleName(match) ? match[0] : undefined;
-};
-
-const inferredDenialAction = (denial, tool, isStep) => {
-  if (denial.source === 'notice') return null;
-  return permissionAction(tool, isStep ? denial.text : null);
-};
-
-/**
- * Merges step denials and other reports into a list of denied actions.
- *
- * Steps group by kind, action and target. Other reports attach in their supplied order.
- * A named custom report attaches only to an entry whose name holds the same words.
- * A nameless custom entry without a target or rule is left out beside a named one of the same kind.
- * A step label takes precedence because the step identifies the denied target.
- *
- * @param {DenialEvidence[]} denials - The normalized evidence of the run.
- * @param {{stepIndex: number | null, name?: string | null, path?: string | null}[]} steps - The tool steps, with resolved paths when available.
- * @returns {DenialEntry[]} The merged entries.
- */
-export const mergeDenials = (denials, steps) => {
-  const byStep = new Map(steps.filter((step) => step.stepIndex != null).map((step) => [step.stepIndex, step]));
-  const entries = new Map();
-  // WHY: agy can report the same refusal in a step, a result record and a notice. All step targets must be known before matching the reports.
-  const stepEvidence = denials.filter((denial) => denial.source === 'step');
-  const targetlessEvidence = denials.filter((denial) => denial.source !== 'step');
-  for (const denial of [...stepEvidence, ...targetlessEvidence]) {
-    const isStep = denial.source === 'step';
-    const step = isStep ? byStep.get(denial.stepIndex) : null;
-    const tool = denial.tool ?? step?.name ?? null;
-    const action = denial.action ?? inferredDenialAction(denial, tool, isStep);
-    const target = isStep ? step?.path ?? denial.target ?? null : null;
-    const key = isStep ? denialKey(action, target, denial.kind)
-      : targetlessMatch(entries, action, denial) ?? Symbol();
-    const prior = entries.get(key);
-    const label = prior?.label ?? denial.label;
-    const entry = {
-      action: prior ? prior.action : action,
-      displayName: prior?.displayName ?? denial.displayName ?? null,
-      tool: prior?.tool ?? tool,
-      target: prior ? prior.target : target,
-      kind: prior?.kind ?? denial.kind,
-      allowRule: prior?.allowRule ?? denial.allowRule ?? null,
-      ...(label != null ? { label } : {}),
-    };
-    entries.set(key, entry);
-  }
-  const merged = [...entries.values()];
-  // WHY: such an entry comes from a notice naming only the permission, so it adds nothing beside a named refusal of the same kind.
-  return merged.filter((entry) => !isPermissionOnlyCustom(entry) || !merged.some((other) =>
-    other.kind === entry.kind && other.action === 'custom' && denialName(other) !== null));
-};
-
 /**
  * Keeps the newest whole lines of a text within a length bound.
  *
@@ -501,7 +410,7 @@ const lineTail = (value, limit) => {
 };
 
 // WHY: the mask runs before the cut, so no cut separates a secret from the scheme, the name or the key header that its mask needs.
-const boundTail = (value) => lineTail(redact(lineTail(value, STDERR_MASK_WINDOW), null).text, STDERR_TAIL_LIMIT);
+const boundTail = (value) => lineTail(redact(lineTail(value, STDERR_MASK_WINDOW), null), STDERR_TAIL_LIMIT);
 
 const PRINT_TIMEOUT_LINE = /\[agy\] print timeout after/i;
 

@@ -34,7 +34,7 @@ test('the stderr masker masks each line with the table and keeps a private key b
   assert.equal(masked[4], '[REDACTED:private_key]', 'a body line of an open key block is masked whole');
   assert.equal(masked[6], STDERR_LINES[6], 'a line without a secret stays');
   assert.equal(mask('logs in /Users/fixture-user/project'), 'logs in ~/project');
-  assert.deepEqual(masked.map((line) => redact(line, '/Users/fixture-user').text), masked, 'a masked line masks to itself');
+  assert.deepEqual(masked.map((line) => redact(line, '/Users/fixture-user')), masked, 'a masked line masks to itself');
 });
 
 // WHY: a synthetic credential stands in for a real one, so a failing assertion prints no real secret.
@@ -58,9 +58,9 @@ test('GAP2#2: the stored stderr tail is masked before its cut and starts at a li
   const tail = tailOf(stderr);
   assert.ok(tail.length <= STORED_TAIL);
   assert.ok(!tail.includes(VALUE), 'no part of the credential survives the cut');
-  assert.ok(!redact(tail, null).text.includes(VALUE), 'a later mask finds nothing left to mask');
+  assert.ok(!redact(tail, null).includes(VALUE), 'a later mask finds nothing left to mask');
   assert.match(tail, /\[REDACTED:web_token\]/);
-  const maskedLines = new Set(redact(stderr, null).text.split('\n'));
+  const maskedLines = new Set(redact(stderr, null).split('\n'));
   assert.ok(maskedLines.has(tail.split('\n')[0]), 'the tail starts with a whole line');
 });
 
@@ -70,7 +70,7 @@ test('GAP2#2: at every cut alignment the stored tail holds no fragment of a toke
     const lines = Array.from({ length: 80 }, (_, index) => `I1213 call ${index} Authorization: Bearer ya29.${token()}`);
     const padding = ' '.repeat(Math.floor(random() * 264));
     const tail = tailOf(`${lines.join('\n')}\n${padding}\n`);
-    const leaked = redact(tail, null).text.match(/[A-Za-z0-9_-]{30,}/g) ?? [];
+    const leaked = redact(tail, null).match(/[A-Za-z0-9_-]{30,}/g) ?? [];
     assert.deepEqual(leaked, [], `padding ${padding.length}`);
   });
 });

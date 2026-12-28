@@ -44,8 +44,9 @@ test(nameOf('S1-15'), async (t) => {
   // Only the user asks for a review, a cancel or a look; Claude may ask agy for help by itself.
   assert.deepEqual(Object.keys(COMMANDS).filter((name) => !COMMANDS[name].includes('\ndisable-model-invocation: true\n')).sort(), ['rescue', 'setup']);
   // The hook starts nothing. It refuses a subagent, for which nobody has seen a notice, and whatever it cannot read.
-  const { hooks: { PreToolUse: [entry, ...more] } } = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'hooks/hooks.json'), 'utf8'));
+  const { hooks: { PreToolUse: [entry, ...more], Stop: [atStop, ...moreAtStop], ...others } } = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'hooks/hooks.json'), 'utf8'));
   assert.deepEqual([more, entry.matcher, entry.hooks[0].args], [[], `${PREFIX}start`, ['${CLAUDE_PLUGIN_ROOT}/scripts/start-hook.mjs']]);
+  assert.deepEqual([moreAtStop, others, atStop.hooks[0].args], [[], {}, ['${CLAUDE_PLUGIN_ROOT}/scripts/stop-hook.mjs']]);
   const hook = (input) => { const { status, stdout, stderr } = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts/start-hook.mjs')], { input, encoding: 'utf8' }); return [status, stdout, stderr.length > 0]; };
   assert.deepEqual(hook(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: `${PREFIX}start` })), [0, '', false]);
   for (const input of [JSON.stringify({ agent_id: 'a1', agent_type: 'Explore' }), '', '{"agent', 'null']) assert.deepEqual(hook(input), [2, '', true], input);
@@ -57,6 +58,26 @@ test(nameOf('S1-15'), async (t) => {
   const before = startsOf(place);
   for (const fields of [{}, READ, { task: { id: 'mine', attempt: 2 }, text: 'More.' }, { task: { id: 'mine', attempt: 2 }, resume: 1, text: 'More.' }]) assert.equal((await muted(fields)).code, 'notice_missing', JSON.stringify(fields));
   assert.equal(startsOf(place), before);
+});
+
+test('the stop hook asks for a review only when it is turned on, once a turn, and starts nothing itself', () => {
+  const atStop = (option, input) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts/stop-hook.mjs')], { input, encoding: 'utf8', env: option === undefined ? {} : { CLAUDE_PLUGIN_OPTION_REVIEW_BEFORE_STOP: option } });
+    assert.deepEqual([status, stderr], [0, '']);
+    return stdout;
+  };
+  const ended = { hook_event_name: 'Stop', stop_hook_active: false, permission_mode: 'default' };
+  for (const option of ['true', '1']) {
+    const { decision, reason, ...rest } = JSON.parse(atStop(option, JSON.stringify(ended)));
+    assert.deepEqual([decision, rest], ['block', {}]);
+    // The review that it asks for is the one of /agy:review, through the same tools and so with the same notice.
+    assert.deepEqual([JSON.parse(/\{.*\}/.exec(reason)[0])], requestsIn(COMMANDS.review));
+    assert.deepEqual(reason.match(/mcp__\w+/g), [`${PREFIX}start`]);
+    assert.ok(reason.includes('start nothing again by yourself'));
+  }
+  for (const option of [undefined, '', 'false', '0']) assert.equal(atStop(option, JSON.stringify(ended)), '', String(option));
+  for (const input of [{ ...ended, stop_hook_active: true }, { ...ended, stop_hook_active: undefined }, { ...ended, permission_mode: 'plan' }, null]) assert.equal(atStop('true', JSON.stringify(input)), '', JSON.stringify(input));
+  for (const input of ['', '{"stop']) assert.equal(atStop('true', input), '', input);
 });
 
 test(nameOf('S5-02'), () => {

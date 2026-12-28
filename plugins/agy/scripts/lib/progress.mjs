@@ -31,7 +31,7 @@ export const isSteps = (value) =>
 export const stepsAfter = (before, { index, tool, target }) => {
   if (!isWhole(index) || (before !== null && index < before.index)) return before;
   // WHY: the name of a file can hold a secret, so it is masked here, before anybody keeps or shows it.
-  const file = target === null ? null : redact(target, null).text;
+  const file = target === null ? null : redact(target, null);
   if (before?.index === index) return file === null || file === before.target ? before : { ...before, target: file };
   return { count: (before?.count ?? 0) + 1, index, tool, target: file };
 };

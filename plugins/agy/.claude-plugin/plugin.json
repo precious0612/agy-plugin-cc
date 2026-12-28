@@ -11,6 +11,14 @@
   "engines": {
     "claude-code": ">=2.1.323"
   },
+  "userConfig": {
+    "review_before_stop": {
+      "type": "boolean",
+      "title": "Review before Claude stops",
+      "description": "Before Claude ends a turn in which it changed files, it is asked to let agy review the changes. Each review is a task with its own notice and sends the changes to the model provider of agy. Claude shows the verdict, and nothing is blocked by it.",
+      "default": false
+    }
+  },
   "mcpServers": {
     "agy": {
       "command": "node",

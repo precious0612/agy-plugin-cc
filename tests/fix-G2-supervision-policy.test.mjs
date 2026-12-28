@@ -7,7 +7,7 @@ import { bounds, identityVerdict, ledgerAdditions, livenessVerdict } from '../pl
 import { forAll } from './generators.mjs';
 
 const MIN = 60_000;
-const limits = bounds('review', 'review-read-only');
+const limits = bounds('read');
 const TICK = limits.cancelWatchMs;
 const id = (pid, startedAt = `t${pid}`, command = 'node') => ({ pid, startedAt, command });
 
@@ -132,7 +132,7 @@ test('GAP3#1: a tick that comes late within the slack and the backstop keep thei
 });
 
 test('GAP3#1: across generated tick sequences with sleeps and late ticks, a stall comes exactly when the awake quiet time reaches the threshold', () => {
-  const short = bounds('review', 'review-read-only', { shorter: { quietThresholdMs: 20_000 } });
+  const short = bounds('read', { shorter: { quietThresholdMs: 20_000 } });
   forAll(300, 91, (random) => {
     const ticks = [];
     let now = 2500;

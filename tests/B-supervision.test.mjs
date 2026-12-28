@@ -12,10 +12,9 @@ const entry = (pid, parentPid, pgid, startedAtMs = 0, precision = 1000) => ({ id
 const censusOf = (entries, platform = 'darwin', takenAtMs = 100_000) => ({ platform, source: 'ps', takenAtMs, entries, error: null });
 const ledgerEntry = (pid, origin, pgid = pid, openStep = null) => ({ identity: id(pid), parentPid: 1, pgid, origin, firstSeenMs: 0, openStep });
 
-test('each class of run gets its quiet threshold, and a backstop that leaves the stop sequence time before its cap', () => {
-  const classes = [['review', 'review-read-only', 8, 30], ['task', 'task-read-only', 8, 30], ['task', 'task-write', 12, 60], ['gate', 'review-read-only', 8, 9], ['seed', 'transfer-seed', 8, 6]];
-  for (const [kind, profile, quiet, cap] of classes) {
-    const { quietThresholdMs, printTimeout, backstopMs } = bounds(kind, profile);
+test('each kind of run gets its quiet threshold, and a backstop that leaves the stop sequence time before its cap', () => {
+  for (const [kind, quiet, cap] of [['read', 8, 30], ['write', 12, 60]]) {
+    const { quietThresholdMs, printTimeout, backstopMs } = bounds(kind);
     assert.deepEqual([quietThresholdMs, printTimeout, backstopMs], [quiet * MIN, `${cap - 3}m`, (cap - 1) * MIN], kind);
   }
 });
@@ -23,17 +22,17 @@ test('each class of run gets its quiet threshold, and a backstop that leaves the
 test('a shorter bound only ever shortens, and what derives from the time of a run follows it', () => {
   forAll(300, 31, (random) => {
     const value = Math.floor(random() * 4 * 3_600_000) - 1000;
-    const base = bounds('task', 'task-write');
-    const shorter = bounds('task', 'task-write', { shorter: { quietThresholdMs: value, 'startup.boundMs': value, classCapMs: value } });
+    const base = bounds('write');
+    const shorter = bounds('write', { shorter: { quietThresholdMs: value, 'startup.boundMs': value, classCapMs: value } });
     for (const [left, right] of [[shorter.quietThresholdMs, base.quietThresholdMs], [shorter.startup.boundMs, base.startup.boundMs], [shorter.backstopMs, base.backstopMs]]) assert.ok(left > 0 && left <= right, `${left} <= ${right}`);
   });
-  assert.equal(bounds('task', 'task-read-only', { shorter: { classCapMs: 270_000 } }).printTimeout, '90s');
-  const { startup, census } = bounds('task', 'task-read-only', { shorter: { 'startup.boundMs': 1200, 'census.otherMs': 0 } });
+  assert.equal(bounds('read', { shorter: { classCapMs: 270_000 } }).printTimeout, '90s');
+  const { startup, census } = bounds('read', { shorter: { 'startup.boundMs': 1200, 'census.otherMs': 0 } });
   assert.deepEqual([startup.boundMs, startup.helperGraceMs, census.commandWorkMs, census.otherMs], [1200, 5000, 2000, 15_000]);
-  assert.equal(bounds('task', 'task-read-only', { platform: 'win32' }).census.commandWorkMs, 10_000, 'a list of programs takes longer there');
+  assert.equal(bounds('read', { platform: 'win32' }).census.commandWorkMs, 10_000, 'a list of programs takes longer there');
 });
 
-const limits = bounds('review', 'review-read-only');
+const limits = bounds('read');
 const running = (overrides = {}) => ({
   bounds: limits,
   agyAlive: true,

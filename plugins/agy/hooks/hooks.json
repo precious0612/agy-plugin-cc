@@ -1,5 +1,5 @@
 {
-  "description": "Refuses a start of agy from a subagent, where nobody has seen a notice yet.",
+  "description": "Refuses a start of agy from a subagent, where nobody has seen a notice yet, and asks for a review before Claude stops when the user turned that on.",
   "hooks": {
     "PreToolUse": [
       {
@@ -9,6 +9,18 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/start-hook.mjs"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/stop-hook.mjs"],
             "timeout": 10
           }
         ]

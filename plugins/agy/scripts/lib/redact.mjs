@@ -1,32 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Masks secret-like values, e-mail addresses and the home-folder prefix with one fixed table, without effects. */
 
-/**
- * The kind of one mask of the table. Each secret match becomes `[REDACTED:<kind>]`; the home-folder prefix becomes `~`.
- *
- * @typedef {'private_key' | 'service_token' | 'web_token' | 'authorization_header' | 'url_credential' | 'secret_assignment' | 'email_address' | 'home_folder'} RedactionKind
- */
-
-/**
- * The masked text and the count of masks per kind.
- *
- * @typedef {object} RedactionResult
- * @property {string} text - The masked text; masking it again changes nothing.
- * @property {Partial<Record<RedactionKind, number>>} counts - The number of masks per kind; a kind without a mask is absent.
- */
-
-/** The mask kinds in the fixed order of the table, which the preview and the result use to list counts. */
-export const REDACTION_KINDS = Object.freeze([
-  'private_key',
-  'service_token',
-  'web_token',
-  'authorization_header',
-  'url_credential',
-  'secret_assignment',
-  'email_address',
-  'home_folder',
-]);
-
 const maskOf = (kind) => `[REDACTED:${kind}]`;
 
 // WHY: a token character before or after a match means the match is a slice of a longer word, not a token.
@@ -92,68 +66,47 @@ const homePattern = (homePrefix) => {
 /**
  * One row of the table: the pattern and the replacement of each match, or null to keep the match.
  *
- * @typedef {{kind: RedactionKind, pattern: RegExp, replace: (match: string, ...groups: string[]) => string | null}} MaskRow
+ * @typedef {{pattern: RegExp, replace: (match: string, ...groups: string[]) => string | null}} MaskRow
  */
 
+// WHY: the rows run in this order, so a private key block is masked whole before any token inside it could match.
 /** @type {readonly MaskRow[]} */
 const SECRET_ROWS = Object.freeze([
-  { kind: 'private_key', pattern: PRIVATE_KEY, replace: () => maskOf('private_key') },
-  { kind: 'service_token', pattern: SERVICE_TOKEN, replace: () => maskOf('service_token') },
-  { kind: 'web_token', pattern: WEB_TOKEN, replace: () => maskOf('web_token') },
+  { pattern: PRIVATE_KEY, replace: () => maskOf('private_key') },
+  { pattern: SERVICE_TOKEN, replace: () => maskOf('service_token') },
+  { pattern: WEB_TOKEN, replace: () => maskOf('web_token') },
   {
-    kind: 'authorization_header',
     pattern: AUTHORIZATION_HEADER,
     replace: (match, scheme, space, credential) =>
       looksLikeCredential(credential) ? `${scheme}${space}${maskOf('authorization_header')}` : null,
   },
-  { kind: 'url_credential', pattern: URL_CREDENTIAL, replace: (match, scheme) => `${scheme}${maskOf('url_credential')}@` },
-  { kind: 'secret_assignment', pattern: SECRET_ASSIGNMENT, replace: (match, name) => `${name}${maskOf('secret_assignment')}` },
-  { kind: 'email_address', pattern: EMAIL_ADDRESS, replace: (match) => (hasLetterTopLabel(match) ? maskOf('email_address') : null) },
+  { pattern: URL_CREDENTIAL, replace: (match, scheme) => `${scheme}${maskOf('url_credential')}@` },
+  { pattern: SECRET_ASSIGNMENT, replace: (match, name) => `${name}${maskOf('secret_assignment')}` },
+  { pattern: EMAIL_ADDRESS, replace: (match) => (hasLetterTopLabel(match) ? maskOf('email_address') : null) },
 ]);
 
-/**
- * Applies one row to a text and counts the replaced matches.
- *
- * @param {{text: string, counts: Partial<Record<RedactionKind, number>>}} state - The text and the counts so far.
- * @param {MaskRow} row - The row to apply.
- * @returns {{text: string, counts: Partial<Record<RedactionKind, number>>}} The next text and counts.
- */
-const applyRow = (state, row) => {
-  const replaced = { count: 0 };
-  const text = state.text.replace(row.pattern, (...args) => {
-    const groups = args.slice(1, args.findIndex((value) => typeof value === 'number'));
-    const replacement = row.replace(args[0], ...groups);
-    if (replacement === null) return args[0];
-    replaced.count += 1;
-    return replacement;
-  });
-  if (replaced.count === 0) return state;
-  return { text, counts: { ...state.counts, [row.kind]: (state.counts[row.kind] ?? 0) + replaced.count } };
-};
+const applyRow = (text, { pattern, replace }) => text.replace(pattern, (...args) => {
+  const groups = args.slice(1, args.findIndex((value) => typeof value === 'number'));
+  return replace(args[0], ...groups) ?? args[0];
+});
 
 const homeRow = (homePrefix) => {
   const pattern = homePattern(homePrefix);
-  return pattern ? [{ kind: 'home_folder', pattern, replace: () => '~' }] : [];
+  return pattern ? [{ pattern, replace: () => '~' }] : [];
 };
 
 /**
- * Masks one text with the fixed table and counts the masks by kind.
+ * Masks one text with the fixed table.
  *
- * The handoff, the gate message, the masked log copies and the stderr tail all use this one
- * function, so one text yields one result wherever it travels. No row matches a bare hex string,
- * so commit ids and digests of 40 and 64 characters stay. A mask never matches a row again, so
- * the function is idempotent. The rows run in the order of `REDACTION_KINDS`, so a private key
- * block is masked whole before any token inside it could match.
+ * Whatever the plugin keeps or shows goes through this one function, so one text yields one result
+ * wherever it travels. No row matches a bare hex string, so commit ids and digests of 40 and 64
+ * characters stay. A mask never matches a row again, so masking a masked text changes nothing.
  *
  * @param {string} text - The text to mask.
  * @param {string | null} homePrefix - The home-folder path whose prefix becomes `~`, or null when the home folder is unknown.
- * @returns {RedactionResult} The masked text and the counts.
+ * @returns {string} The masked text.
  */
-export const redact = (text, homePrefix) =>
-  [...SECRET_ROWS, ...homeRow(homePrefix)].reduce((state, row) => applyRow(state, row), {
-    text: typeof text === 'string' ? text : '',
-    counts: {},
-  });
+export const redact = (text, homePrefix) => [...SECRET_ROWS, ...homeRow(homePrefix)].reduce((masked, row) => applyRow(masked, row), text);
 
 /**
  * Names the private key block that is still open at the end of a text, as the private-key row reads the text.

@@ -53,7 +53,7 @@ else { ${rest} }
 `;
 
 /** A program as the installation would have found it. */
-export const programAt = (path) => ({ path, identity: binaryIdentity(path) });
+const programAt = (path) => ({ path, identity: binaryIdentity(path) });
 
 const linesIn = (runtime, name) => {
   const path = join(runtime.record, `${name}.ndjson`);
@@ -152,7 +152,7 @@ export const runHere = async (place, { text = 'Say hello.', shorter = {}, progra
   const folders = layOut(place.folder);
   const agent = agentOf({ conversation: 1, files: folders.files, hasProject: false, hasContext: false });
   const { home } = openHome({ folder: join(place.data, 'state') }, 'conversation', agent);
-  const limits = bounds('task', 'task-read-only', { platform: process.platform, shorter: { ...FAST, ...shorter } });
+  const limits = bounds('read', { platform: process.platform, shorter: { ...FAST, ...shorter } });
   const report = await runAgent({ program, text, folders, home, agent: agent.name, tools, limits }, {
     isolation: OPEN,
     env: place.env,

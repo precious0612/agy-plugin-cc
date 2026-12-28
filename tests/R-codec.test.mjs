@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the print-mode codec: the tolerant reader, the recorded fixtures, the reduction to RunFacts and the merging of denials. */
+/** @file Checks the print-mode codec: the tolerant reader, the recorded fixtures and the reduction to RunFacts. */
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { encodeTurn, mergeDenials, noticeOf, toEvent, toFacts, toLogFacts, toPermissionFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
+import { encodeTurn, noticeOf, toEvent, toFacts, toLogFacts, toPermissionFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { tableFor } from '../plugins/agy/scripts/lib/agy-tools.mjs';
 import { FIXTURES } from './helpers.mjs';
 import { forAll, randomString } from './generators.mjs';
@@ -197,62 +197,15 @@ test('an error of a step is understood as agy wrote it and kept with its secrets
   assert.ok(![hidden, failed].some((facts) => JSON.stringify([facts.denials, facts.toolSteps, facts.otherToolErrors, facts.resultError]).includes(secret)));
 });
 
-test('merged denials prefer the step label and fall back to the targetless label', () => {
-  const raw = { kind: 'approval_unavailable', action: 'read_file', text: '' };
-  const steps = [{ stepIndex: 8, name: 'read_file', path: 'a' }];
-  const step = { ...raw, source: 'step', stepIndex: 8, label: 'inherited conflict' };
-  const notice = { ...raw, source: 'notice', label: 'approval needed' };
-  assert.equal(mergeDenials([notice, step], steps)[0].label, 'inherited conflict');
-  assert.equal(mergeDenials([step, notice], steps)[0].label, 'inherited conflict');
-  assert.equal(mergeDenials([{ ...step, label: undefined }, notice], steps)[0].label, 'approval needed');
-  assert.ok(!Object.hasOwn(mergeDenials([{ ...step, label: undefined }], steps)[0], 'label'));
-});
-
-test('targetless evidence joins only its own kind, including ambiguous actions and missing targets', () => {
-  const denied = { source: 'step', stepIndex: 1, kind: 'deny_rule', action: 'read_file', target: 'a' };
-  const approval = { ...denied, stepIndex: 2, kind: 'approval_unavailable', target: 'b' };
-  const notice = { source: 'notice', kind: approval.kind, action: denied.action, displayName: 'Read' };
-  const rejected = { ...notice, source: 'request', kind: 'request_rejected' };
-  for (const target of ['a', null]) {
-    const step = { ...denied, target };
-    for (const action of [null, denied.action]) {
-      const refusal = { ...notice, action };
-      assert.deepEqual(mergeDenials([step, refusal, rejected], []).map(({ kind }) => kind), [denied.kind, approval.kind, rejected.kind]);
-      assert.deepEqual(mergeDenials([step, approval, refusal], []).map(({ kind, displayName }) => [kind, displayName]),
-        [[denied.kind, null], [approval.kind, 'Read']]);
-    }
-  }
-  assert.equal(mergeDenials([denied, { ...approval, target: denied.target }, notice], []).length, 2);
-});
-
-test('custom denial word matching handles acronym and digit boundaries, word order and punctuation', () => {
-  const common = { kind: 'approval_unavailable', text: '' };
-  const tool = 'CallMCPTool2Go';
-  const target = `tool:${tool}`;
-  const displayName = '2-go-tool_mcp call';
-  const nearMiss = `${displayName}!`;
-  const record = { ...common, source: 'denied_actions', action: 'custom' };
-  const merged = mergeDenials([
-    { ...common, source: 'step', action: 'custom', tool, target },
-    { ...record, displayName: nearMiss },
-    { ...record, displayName },
-  ], []);
-  assert.deepEqual(merged.map((entry) => [entry.action, entry.displayName, entry.target]), [
-    ['custom', displayName, target],
-    ['custom', nearMiss, null],
-  ]);
-});
-
-test('a named custom record stays separate from a step refused under a different permission', () => {
+test('a refusal keeps what the step and the result of agy each say about it', () => {
   const cases = [
     ['run_command', 'command', 'RunCommand', 'command', 'tool:run_command'],
     ['send_mail', 'mcp', 'SendMail', null, 'custom/server'],
   ];
   for (const [tool, permission, name, action, target] of cases) {
     const refused = deniedStep(tool, `permission check failed for ${permission} "${target}": user denied permission for ${permission}(${target})`);
-    const facts = factsOf([refused, resultEvent([{ action: 'custom', display_name: name }])]);
-    const merged = mergeDenials(facts.denials, facts.toolSteps);
-    assert.deepEqual(merged.map((entry) => [entry.action, entry.displayName, entry.tool, entry.target]), [
+    const { denials } = factsOf([refused, resultEvent([{ action: 'custom', display_name: name }])]);
+    assert.deepEqual(denials.map((entry) => [entry.action, entry.displayName, entry.tool, entry.target]), [
       [action, null, tool, target],
       ['custom', name, null, null],
     ]);

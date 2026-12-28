@@ -31,7 +31,8 @@ test('plugin.json declares the name, description, licence and host window of the
   assert.equal(manifest.description, DESCRIPTION);
   assert.equal(manifest.license, 'Apache-2.0');
   assert.deepEqual(manifest.engines, { 'claude-code': '>=2.1.323' });
-  assert.equal(manifest.userConfig, undefined);
+  const { review_before_stop: review, ...others } = manifest.userConfig;
+  assert.deepEqual([review.type, review.default, others], ['boolean', false, {}], 'the one switch of the plugin, and it is off');
   assert.equal(manifest.network, undefined);
 });
 

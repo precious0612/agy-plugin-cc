@@ -177,12 +177,8 @@ const TURN_MARGIN_MS = 3 * MINUTE;
 const BACKSTOP_AFTER_TURN_MS = 2 * MINUTE;
 
 const CLASS_LIMITS = Object.freeze({
-  review: { quietThresholdMs: 8 * MINUTE, classCapMs: 30 * MINUTE },
-  'task-read-only': { quietThresholdMs: 8 * MINUTE, classCapMs: 30 * MINUTE },
-  'task-write': { quietThresholdMs: 12 * MINUTE, classCapMs: 60 * MINUTE },
-  'stop-gate': { quietThresholdMs: 8 * MINUTE, classCapMs: 9 * MINUTE },
-  // WHY: no quiet threshold is set for seeds; the read-only value never fires before the 6-min cap.
-  'transfer-seed': { quietThresholdMs: 8 * MINUTE, classCapMs: 6 * MINUTE },
+  read: { quietThresholdMs: 8 * MINUTE, classCapMs: 30 * MINUTE },
+  write: { quietThresholdMs: 12 * MINUTE, classCapMs: 60 * MINUTE },
 });
 
 const CENSUS_INTERVALS = Object.freeze({
@@ -190,21 +186,13 @@ const CENSUS_INTERVALS = Object.freeze({
   win32: { commandWorkMs: 10 * SECOND, otherMs: 30 * SECOND },
 });
 
-const jobClassOf = (kind, profile) => {
-  if (kind === 'gate') return 'stop-gate';
-  if (kind === 'seed') return 'transfer-seed';
-  if (kind === 'task') return profile === 'task-write' ? 'task-write' : 'task-read-only';
-  return 'review';
-};
-
 /**
  * Gives the longest time that a run of a class may take.
  *
- * @param {'review' | 'task' | 'gate' | 'seed'} kind - The job kind.
- * @param {string} profile - The permission profile.
+ * @param {'read' | 'write'} kind - Whether the run only reads or also changes its copy.
  * @returns {number} The time in milliseconds.
  */
-export const capOf = (kind, profile) => CLASS_LIMITS[jobClassOf(kind, profile)].classCapMs;
+export const capOf = (kind) => CLASS_LIMITS[kind].classCapMs;
 
 const printTimeoutOf = (ms) => (ms % MINUTE === 0 ? `${ms / MINUTE}m` : `${Math.max(1, Math.ceil(ms / SECOND))}s`);
 
@@ -217,19 +205,17 @@ const shortenGroup = (group, prefix, shorter) =>
   Object.fromEntries(Object.entries(group).map(([name, value]) => [name, typeof value === 'number' ? shorterAt(value, `${prefix}${name}`, shorter) : value]));
 
 /**
- * Gives the bounds of a job class.
+ * Gives the bounds of a run.
  *
- * The permission profile tells the rescue classes apart, because write and read-only tasks share
- * the task kind. Shorter values can only shorten a bound, so no setting extends a run. A shorter
- * `classCapMs` or `turnLimitMs` shortens the bounds that derive from it.
+ * Shorter values can only shorten a bound, so no setting extends a run. A shorter `classCapMs` or
+ * `turnLimitMs` shortens the bounds that derive from it.
  *
- * @param {'review' | 'task' | 'gate' | 'seed'} kind - The job kind.
- * @param {string} profile - The permission profile, such as `task-write` or `review-read-only`.
+ * @param {'read' | 'write'} kind - Whether the run only reads or also changes its copy.
  * @param {BoundsOptions} [options] - The platform and the shorter bounds.
  * @returns {Bounds} The bounds of the class.
  */
-export const bounds = (kind, profile, { platform = 'linux', shorter = {} } = {}) => {
-  const limits = CLASS_LIMITS[jobClassOf(kind, profile)];
+export const bounds = (kind, { platform = 'linux', shorter = {} } = {}) => {
+  const limits = CLASS_LIMITS[kind];
   const classCapMs = shorterAt(limits.classCapMs, 'classCapMs', shorter);
   const turnLimitMs = shorterAt(Math.max(SECOND, classCapMs - TURN_MARGIN_MS), 'turnLimitMs', shorter);
   const intervals = platform === 'win32' ? CENSUS_INTERVALS.win32 : CENSUS_INTERVALS.posix;

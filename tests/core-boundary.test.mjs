@@ -18,8 +18,6 @@ const PURE_MODULES = [
   'run-rules',
   'confine-rules',
   'supervision',
-  'transcript',
-  'handoff',
   'redact',
   'agy-versions',
   'agy-signatures',

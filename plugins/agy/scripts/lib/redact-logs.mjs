@@ -105,7 +105,7 @@ const maskedTail = (fd, tail, homePrefix) => {
   if (tail.bytes.length === 0) return '';
   const text = tail.bytes.toString('utf8');
   const label = openKeyBlockAt(fd, tail.start);
-  return redact(label === null ? text : `-----BEGIN ${label}-----\n${text}`, homePrefix).text;
+  return redact(label === null ? text : `-----BEGIN ${label}-----\n${text}`, homePrefix);
 };
 
 const endingWithLineFeed = (text) => (text === '' || text.endsWith('\n') ? text : `${text}\n`);
@@ -137,12 +137,12 @@ const maskedCopyOf = (path, homePrefix) => {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1) return null;
     const size = stat.size;
-    if (size <= HEAD_BYTES + TAIL_BYTES) return redact(readAt(fd, 0, size).toString('utf8'), homePrefix).text;
+    if (size <= HEAD_BYTES + TAIL_BYTES) return redact(readAt(fd, 0, size).toString('utf8'), homePrefix);
     const head = headOf(fd);
-    if (size > MOST_SCANNED) return `${redact(head.toString('utf8'), homePrefix).text}[${size - head.length} bytes of the raw log are not kept]\n`;
+    if (size > MOST_SCANNED) return `${redact(head.toString('utf8'), homePrefix)}[${size - head.length} bytes of the raw log are not kept]\n`;
     const tail = tailOf(fd, size);
     const note = `[${size - head.length - tail.bytes.length} bytes of the raw log are not kept]\n`;
-    return `${endingWithLineFeed(redact(head.toString('utf8'), homePrefix).text)}${note}${maskedTail(fd, tail, homePrefix)}`;
+    return `${endingWithLineFeed(redact(head.toString('utf8'), homePrefix))}${note}${maskedTail(fd, tail, homePrefix)}`;
   } finally {
     closeSync(fd);
   }

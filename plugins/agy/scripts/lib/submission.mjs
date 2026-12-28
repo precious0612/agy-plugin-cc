@@ -11,7 +11,7 @@ import { parseTaskId, taskKey } from './task-identity.mjs';
  *
  * @typedef {object} SealedForm
  * @property {number} protocol - The version of the request form.
- * @property {'task'} operation - What was authorized. An approval of a task never covers an import, a release or a transfer.
+ * @property {'task'} operation - What was authorized. An approval of a task never covers an import or a release.
  * @property {string} instance - The binding of the installation.
  * @property {string} caller - Who submitted.
  * @property {string} workspace - The workspace that the paths refer to.

@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { REDACTION_KINDS, redact } from '../plugins/agy/scripts/lib/redact.mjs';
+import { redact } from '../plugins/agy/scripts/lib/redact.mjs';
 import { forAll, randomString } from './generators.mjs';
 
 const HOME = '/Users/fixture-user';
@@ -40,40 +40,23 @@ const FIXTURES = Object.freeze([
 // WHY: a PEM mask that keeps any line after BEGIN leaks the key body, so every later line counts as a secret part.
 const secretPartsOf = (kind, secret) => (kind === 'private_key' ? secret.split('\n').slice(1) : [secret]);
 
-test('every pattern fixture is masked once, counted under its kind, and leaves exactly the masked text', () => {
-  for (const [kind, secret, masked] of FIXTURES) {
-    const result = redact(`before ${secret} after`, null);
-    assert.deepEqual(result.counts, { [kind]: 1 }, secret);
-    assert.equal(result.text, masked, secret);
-    for (const part of secretPartsOf(kind, secret)) assert.ok(!result.text.includes(part), `${kind} kept ${part}`);
-  }
-});
-
-test('every kind of the table has a fixture, the home folder through its own test', () => {
-  const covered = new Set([...FIXTURES.map(([kind]) => kind), 'home_folder']);
-  assert.deepEqual([...covered].sort(), [...REDACTION_KINDS].sort());
+test('every pattern fixture leaves exactly the masked text, with its label', () => {
+  for (const [, secret, masked] of FIXTURES) assert.equal(redact(`before ${secret} after`, null), masked, secret);
 });
 
 test('the home-folder prefix becomes ~ only as a whole path prefix', () => {
-  const result = redact(`${HOME}/repo and ${HOME} and ${HOME}-other/x and /opt${HOME}`, HOME);
-  assert.equal(result.text, `~/repo and ~ and ${HOME}-other/x and /opt${HOME}`);
-  assert.deepEqual(result.counts, { home_folder: 2 });
-  assert.equal(redact(`${HOME}/repo`, `${HOME}/`).text, '~/repo');
+  assert.equal(redact(`${HOME}/repo and ${HOME} and ${HOME}-other/x and /opt${HOME}`, HOME), `~/repo and ~ and ${HOME}-other/x and /opt${HOME}`);
+  assert.equal(redact(`${HOME}/repo`, `${HOME}/`), '~/repo');
 });
 
 test('a missing, root or drive-only home prefix masks no path', () => {
-  for (const home of [null, '', '/', 'C:\\', 'C:']) assert.deepEqual(redact('/repo/file and C:\\Users\\x', home).counts, {});
+  const text = '/repo/file and C:\\Users\\x';
+  for (const home of [null, '', '/', 'C:\\', 'C:']) assert.equal(redact(text, home), text);
 });
 
 test('commit ids, digests and prose stay unmasked', () => {
   const text = `commit ${'0123456789abcdef'.repeat(2)}01234567 sha256 ${'ab'.repeat(32)} uses Bearer authentication and a token: short`;
-  assert.deepEqual(redact(text, HOME), { text, counts: {} });
-});
-
-test('the label of a header, an assignment and a URL stays readable', () => {
-  assert.equal(redact('Authorization: Bearer fixture.Token-123', null).text, 'Authorization: Bearer [REDACTED:authorization_header]');
-  assert.equal(redact('TOKEN=abcdefgh12', null).text, 'TOKEN=[REDACTED:secret_assignment]');
-  assert.equal(redact('https://u:p4ssw0rd@host.invalid/x', null).text, 'https://[REDACTED:url_credential]@host.invalid/x');
+  assert.equal(redact(text, HOME), text);
 });
 
 test('a generative mix of fixtures and noise is masked idempotently', () => {
@@ -85,12 +68,10 @@ test('a generative mix of fixtures and noise is masked idempotently', () => {
     const home = random() < 0.5 ? HOME : null;
     const text = parts.join(random() < 0.5 ? ' ' : '\n') + (home ? ` ${HOME}/x` : '');
     const once = redact(text, home);
-    const twice = redact(once.text, home);
-    assert.equal(twice.text, once.text);
-    assert.deepEqual(twice.counts, {});
+    assert.equal(redact(once, home), once);
     for (const [kind, secret] of FIXTURES) {
       if (!text.includes(` ${secret} `)) continue;
-      for (const part of secretPartsOf(kind, secret)) assert.ok(!once.text.includes(part), `${kind} kept ${part}`);
+      for (const part of secretPartsOf(kind, secret)) assert.ok(!once.includes(part), `${kind} kept ${part}`);
     }
   });
 });
@@ -98,8 +79,8 @@ test('a generative mix of fixtures and noise is masked idempotently', () => {
 test('a text of 9 MiB without separators masks in bounded time', () => {
   const big = `${'a.'.repeat(2 * 1024 * 1024)}@ password=${'b'.repeat(4 * 1024 * 1024)} ${'x_password_'.repeat(100_000)}`;
   const started = performance.now();
-  const result = redact(big, HOME);
+  const masked = redact(big, HOME);
   const elapsedMs = performance.now() - started;
-  assert.equal(result.counts.secret_assignment, 1);
+  assert.equal(masked.split('password=[REDACTED:secret_assignment]').length, 2);
   assert.ok(elapsedMs < 10_000, `masking took ${Math.round(elapsedMs)} ms`);
 });

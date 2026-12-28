@@ -225,7 +225,7 @@ export const stderrMasker = (homePrefix) => {
   return (line) => {
     const text = block.begin === null ? line : `${block.begin}\n${line}`;
     block.begin = openKeyBlock(text);
-    return redact(text, homePrefix).text;
+    return redact(text, homePrefix);
   };
 };
 

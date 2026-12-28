@@ -35,7 +35,7 @@ const notStarted = (commands, { code, reason }) => commands.map((command) => ({ 
 
 const kept = ({ text, cut }) => {
   // The output is cut only after it was masked, so no half of a secret can stay at the edge.
-  const masked = redact(text, null).text;
+  const masked = redact(text, null);
   return { text: masked.slice(-MOST_KEPT).toWellFormed(), cut: cut || masked.length > MOST_KEPT };
 };
 
