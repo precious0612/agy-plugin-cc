@@ -56,7 +56,7 @@ test(nameOf('A6-02'), async (t) => {
   const proven = sealedWith(t, { writers: 'stopped' });
   assert.equal((await proven.call('check', resumeOf(proven.task))).wouldStart, true);
   // Nothing takes over or releases what a run left. Whoever adds such an operation must hold it back here as well.
-  assert.deepEqual(TOOLS.map(({ name }) => name), ['describe', 'check', 'start', 'wait', 'status', 'result', 'cancel']);
+  assert.deepEqual(TOOLS.map(({ name }) => name), ['describe', 'check', 'start', 'approve', 'wait', 'status', 'result', 'cancel']);
 });
 
 test('another program that has the number of a dead supervisor by now does not bring its run back', NEEDS_LIST, async (t) => {

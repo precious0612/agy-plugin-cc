@@ -45,11 +45,15 @@ test(nameOf('S1-15'), async (t) => {
   assert.deepEqual(Object.keys(COMMANDS).filter((name) => !COMMANDS[name].includes('\ndisable-model-invocation: true\n')).sort(), ['rescue', 'setup']);
   // The hook starts nothing. It refuses a subagent, for which nobody has seen a notice, and whatever it cannot read.
   const { hooks: { PreToolUse: [entry, ...more], Stop: [atStop, ...moreAtStop], ...others } } = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'hooks/hooks.json'), 'utf8'));
-  assert.deepEqual([more, entry.matcher, entry.hooks[0].args], [[], `${PREFIX}start`, ['${CLAUDE_PLUGIN_ROOT}/scripts/start-hook.mjs']]);
+  assert.deepEqual([more, entry.matcher, entry.hooks[0].args, entry.hooks[0].onFailure], [[], `${PREFIX}start|${PREFIX}approve`, ['${CLAUDE_PLUGIN_ROOT}/scripts/start-hook.mjs'], 'block']);
   assert.deepEqual([moreAtStop, others, atStop.hooks[0].args], [[], {}, ['${CLAUDE_PLUGIN_ROOT}/scripts/stop-hook.mjs']]);
   const hook = (input) => { const { status, stdout, stderr } = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts/start-hook.mjs')], { input, encoding: 'utf8' }); return [status, stdout, stderr.length > 0]; };
   assert.deepEqual(hook(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: `${PREFIX}start` })), [0, '', false]);
   for (const input of [JSON.stringify({ agent_id: 'a1', agent_type: 'Explore' }), '', '{"agent', 'null']) assert.deepEqual(hook(input), [2, '', true], input);
+  // An approval lets something change, so it needs a mode in which that is allowed. To look at files is allowed in each.
+  const inMode = (tool, mode, more = {}) => hook(JSON.stringify({ tool_name: `${PREFIX}${tool}`, permission_mode: mode, ...more }))[0];
+  for (const mode of ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions']) assert.deepEqual([inMode('approve', mode), inMode('approve', mode, { agent_id: 'a1' })], [0, 2], mode);
+  for (const mode of ['plan', 'later-mode', undefined, null, ['default']]) assert.deepEqual([inMode('approve', mode), inMode('start', mode)], [2, 0], String(mode));
   // The same check stands before every way in: a direct call, one in the background, a further attempt and a resumed one.
   const place = served(t, { files: FILES });
   const { call } = callerAt(place);
@@ -195,7 +199,7 @@ test(nameOf('A2-05'), async (t) => {
 
 test(nameOf('A10-07'), async (t) => {
   const place = served(t, { files: FILES });
-  assert.deepEqual(TOOLS.map(({ name }) => name), ['describe', 'check', 'start', 'wait', 'status', 'result', 'cancel'], 'no operation changes a setting, a limit or the sign-in');
+  assert.deepEqual(TOOLS.map(({ name }) => name), ['describe', 'check', 'start', 'approve', 'wait', 'status', 'result', 'cancel'], 'no operation changes a setting, a limit or the sign-in');
   const upkeep = () => everythingIn(place.base).filter((line) => !/^(?:data\/(?:state\/tasks|state\/space|state\/limits|work|agy\/tasks)|record)\b/.test(line) && !/^data(?:\/(?:state|agy))? /.test(line));
   await place.through(READ);
   const before = upkeep();

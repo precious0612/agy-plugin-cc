@@ -2,6 +2,7 @@
 /** @file Decides what the records of a task may still be used for, by who wrote them and who could have changed them since. */
 
 import { refuse } from './refusal.mjs';
+import { RUN } from './task-records.mjs';
 
 /**
  * On what the trust in the records of a task rests.
@@ -44,6 +45,15 @@ export const basisOf = ({ look, held, protectedSince, user, now }) => {
   if (held !== null) return held ? 'held' : 'changed';
   return areProtected({ look, protectedSince, user, now }) ? 'protected' : 'unprotected';
 };
+
+/**
+ * Tells whether this running component started an attempt itself. Then it wrote the records on what the attempt was allowed to do, and finds every later change of them.
+ *
+ * @param {{records: import('./task-records.mjs').TaskRecord[], trusted: ReadonlySet<number>}} look - The records of the task, and the places of those that this program wrote.
+ * @param {number} attempt - The attempt.
+ * @returns {boolean} False for an attempt that another program started, such as an earlier server.
+ */
+export const wasStartedHere = ({ records, trusted }, attempt) => records.some((record, index) => record.kind === 'release' && record.action === RUN && record.attempt === attempt && trusted.has(index));
 
 const PROVEN = Object.freeze(['held', 'protected']);
 const ANY = Object.freeze(['held', 'protected', 'unprotected', 'changed']);

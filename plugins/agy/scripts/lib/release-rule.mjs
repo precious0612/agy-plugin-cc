@@ -44,9 +44,10 @@ const announcementsOf = (records, action, channels) => records.flatMap(({ index,
  *
  * WHY: an approval that comes before the notice was given blindly. The place in the journal and the
  * time must both say that the notice came first. How long the person thought about it does not matter.
+ * An approval opens the action that it names and no other one of the same task.
  */
-const approvalProblem = (records, announcements, needed, { now, approvalMs }) => {
-  const holding = records.filter(({ record }) => record.kind === 'approval' && record.at <= now && now - record.at < approvalMs);
+const approvalProblem = (records, action, announcements, needed, { now, approvalMs }) => {
+  const holding = records.filter(({ record }) => record.kind === 'approval' && record.action === action && record.at <= now && now - record.at < approvalMs);
   if (holding.length === 0) return refuse('approval_required', `A person must approve: ${needed.join(', ')}.`);
   const isInformed = ({ index, record }) => announcements.some((notice) => notice.index < index && notice.wasGivenAt(record.at));
   return holding.some(isInformed) ? null : refuse('approval_required', 'No complete notice of this action came before the approval.', 'Announce exactly this action, then approve it.');
@@ -78,7 +79,7 @@ export const mayRelease = (form, action, chain, { now, channels, approvalMs, ver
   if (Object.keys(channels ?? {}).length === 0) return refuse('notice_missing', 'No verified channel can show a notice on this host.', 'Start it from a host on which such a channel was observed to work.');
   const trusted = Array.from(chain.records.entries(), ([index, record]) => ({ index, record })).filter(({ index, record }) => record.form === form.digest && chain.trusted.has(index));
   const announcements = announcementsOf(trusted, action, channels);
-  const unapproved = form.needsApproval.length > 0 ? approvalProblem(trusted, announcements, form.needsApproval, { now, approvalMs }) : null;
+  const unapproved = form.needsApproval.length > 0 ? approvalProblem(trusted, action, announcements, form.needsApproval, { now, approvalMs }) : null;
   if (unapproved) return unapproved;
   return announcements.some(({ isCurrentAt }) => isCurrentAt(now)) ? { ok: true } : refuse('notice_missing', `No current notice announces the action ${action}.`);
 };

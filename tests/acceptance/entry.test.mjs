@@ -64,10 +64,11 @@ test(nameOf('S1-03'), (t) => {
   const place = placeOf(t);
   const before = everythingIn(place.at.data);
   const { operations, grants } = contentOf(talk(place, ['--instance', place.file], [DESCRIBE]), 'describe');
-  assert.deepEqual([grants, operations.map(({ name }) => name)], ['nothing', ['describe', 'check', 'start', 'wait', 'status', 'result', 'cancel']]);
+  assert.deepEqual([grants, operations.map(({ name }) => name)], ['nothing', ['describe', 'check', 'start', 'approve', 'wait', 'status', 'result', 'cancel']]);
   // What it told is no right: a start after it goes through every check, and there is no other way in.
   const said = talk(place, ['--instance', place.file], [DESCRIBE, ...['prepare', 'start', 'approve', 'submit'].map((name) => calling(name, { request: rawRequest() }))]);
-  assert.deepEqual(said.answers.filter(({ error }) => error).map(({ id, error }) => [id, error.code]), ['prepare', 'approve', 'submit'].map((id) => [id, -32602]));
+  assert.deepEqual(said.answers.filter(({ error }) => error).map(({ id, error }) => [id, error.code]), ['prepare', 'submit'].map((id) => [id, -32602]));
+  assert.equal(contentOf(said, 'approve').code, 'invalid_request');
   // This server was not started as it must be, or its machine cannot confine a program.
   assert.ok(['instance_unbound', 'confinement_unavailable'].includes(contentOf(said, 'start').code), contentOf(said, 'start').code);
   assert.deepEqual([everythingIn(place.at.records), everythingIn(place.at.data)], [[], before]);
@@ -84,7 +85,7 @@ test(nameOf('S1-04'), (t) => {
   } else {
     assert.deepEqual([answer.grant.rights.effective.read, answer.grant.rights.effective.write, answer.grant.rights.needsApproval], [['./'], ['src/'], ['write']]);
     assert.deepEqual([answer.grant.tools, answer.grant.network.enforcedBy, answer.grant.recipients.length], [['read_file', 'edit_file', 'write_file'], 'agy', 1]);
-    assert.ok(answer.gaps.includes('An approval is needed, and this version has no operation that takes one.'));
+    assert.ok(answer.gaps.includes('A person must approve: write. Nothing starts before that.'));
   }
   assert.ok([answer.conversation, answer.notice.promise, answer.budget.cost].every((text) => text.length > 0));
   assert.ok(answer.gaps.length > 0 && answer.assumptions.length > 0 && answer.budget.limits.task.bytes > 0);

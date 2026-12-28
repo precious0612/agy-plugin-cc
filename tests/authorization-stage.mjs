@@ -135,7 +135,7 @@ export const noticeFor = (form, fields = {}) => ({ kind: 'notice', form: form.di
  * @param {object} [fields] - The fields that differ.
  * @returns {object} The record.
  */
-export const approvalOf = (form, fields = {}) => ({ kind: 'approval', form: form.digest, source: 'native_prompt', at: NOW - 1000, ...fields });
+export const approvalOf = (form, fields = {}) => ({ kind: 'approval', form: form.digest, action: 'run', source: 'native_prompt', at: NOW - 1000, ...fields });
 
 /**
  * Builds what counts at the moment of a start, as the installation and the component supply it.

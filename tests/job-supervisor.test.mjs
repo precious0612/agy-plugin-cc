@@ -35,7 +35,7 @@ const objectsOf = (place) => Object.fromEntries(place.journal.look().view.object
 
 test('a fault that nobody expects while the commands run leaves the answer and the end of agy as they are', async (t) => {
   const place = installed(t, { files: { 'a.txt': 'approved\n' }, instance: { limits: { read: ['./'], commands: true } }, fields: { rights: { read: ['./'], commands: true }, commands: ['cat a.txt'] } });
-  assert.equal(place.journal.append(() => ({ record: { kind: 'approval', form: place.form.digest, source: 'native_prompt', at: Date.now() } })).ok, true);
+  assert.equal(place.journal.append(() => ({ record: { kind: 'approval', form: place.form.digest, action: 'run', source: 'native_prompt', at: Date.now() } })).ok, true);
   const grant = await claimed(place);
   const confinement = { check: async () => ({ ok: true }), provider: () => { throw new Error('unexpected'); } };
   assert.deepEqual(await use(place, grant, { batch: { confinement } }), { isUsed: true, outcome: 'completed', code: 'ok' });
@@ -122,7 +122,7 @@ test('the log is kept also when somebody takes the last room during the run', as
 test('the announced commands have room beside a project with many files', NEEDS_LIST, async (t) => {
   const files = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`f${index}.txt`, 'x']));
   const place = installed(t, { files, instance: { limits: { read: ['./'], commands: true } }, fields: { rights: { read: ['./'], commands: true }, commands: ['ls | wc -l'] } });
-  assert.equal(place.journal.append(() => ({ record: { kind: 'approval', form: place.form.digest, source: 'native_prompt', at: Date.now() } })).ok, true);
+  assert.equal(place.journal.append(() => ({ record: { kind: 'approval', form: place.form.digest, action: 'run', source: 'native_prompt', at: Date.now() } })).ok, true);
   assert.equal((await use(place, await claimed(place), { batch: { confinement: STAND_IN } })).code, 'ok');
   const [result] = JSON.parse(readFileSync(objectPlace(place.state, place.form.task.key, resultsOf(1)), 'utf8'));
   assert.deepEqual([result.started, result.stdout?.text.trim()], [true, '1000'], result.reason);

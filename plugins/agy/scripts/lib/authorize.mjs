@@ -10,7 +10,7 @@ import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, pathCovers, rightsProble
  *
  * @typedef {object} Circumstances
  * @property {Record<'installation' | 'caller' | 'remembered' | 'parent', import('./rights.mjs').Rights | null>} limits - The limit of the installation, of the caller, of what the installation once declared, and of a parent task. Only the last two may be null, which states that there is none.
- * @property {string} hostMode - The permission mode of the host, or `none` for a caller without modes.
+ * @property {string} hostMode - The permission mode of the host; `none` for a caller without modes, and `asked` for a host that lets a change through only after a person confirmed that very call.
  * @property {{confined: boolean, rights: import('./rights.mjs').Rights, guarantees: string[]}} backend - What the backend can do here and which guarantees something enforces.
  * @property {{rights: import('./rights.mjs').Rights, named: readonly string[]} | null} predecessor - The recorded rights of the attempt that the request resumes, and the files and folders that it named.
  * @property {{trusted: boolean, standing: import('./rights.mjs').Rights, narrower: boolean}} policy - Whether the policy of the installation is protected, which rights it grants without a question, and whether it accepts less than asked.
@@ -28,7 +28,7 @@ import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, pathCovers, rightsProble
  */
 
 // WHY: only these modes let the host's user change files; a mode that this version does not know counts as one that does not.
-const CHANGING_MODES = Object.freeze(['none', 'default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions']);
+const CHANGING_MODES = Object.freeze(['none', 'asked', 'default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions']);
 // WHY: a connector or a hook of the workspace can change things as well, and nothing proves yet that a subagent keeps to the mode.
 const CHANGING_RIGHTS = Object.freeze(['write', 'commands', 'connectors', 'subagents', 'extensions']);
 const APPROVED_RIGHTS = Object.freeze([...CHANGING_RIGHTS, 'webSearch']);

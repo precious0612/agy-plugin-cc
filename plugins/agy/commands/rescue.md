@@ -5,11 +5,11 @@ allowed-tools: mcp__plugin_agy_agy__start, mcp__plugin_agy_agy__wait, mcp__plugi
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Hand the task below to agy and show its answer. agy reads a copy of this project and changes nothing.
+Hand the task below to agy and show its answer. agy works on a copy of this project, so nothing here changes.
 
 Arguments: `$ARGUMENTS`
 
-1. When the task asks for changes of files, say that agy can only read here, and ask whether it shall look for the cause and propose the change instead. Do not go on without an answer.
+1. Decide what agy may do. Reading is enough for a question, a diagnosis or a second opinion. Only when the task asks for changes of files, `rights` also gets `"write"` with the few folders (`src/`, with a slash at the end) or files that the task needs, and `"./"` only when nobody can say which. The user is asked before such a task starts.
 2. Decide whether the work goes on with an earlier conversation:
    - `--fresh` means no.
    - Otherwise call `status` and take the newest entry of the kind `task` for this project that is completed. With `--resume` go on with it; when there is none, say so and stop.
@@ -23,9 +23,10 @@ Arguments: `$ARGUMENTS`
    - The task text goes in word for word, without the flags. When it needs facts from this session, such as an error message or what was tried before, they go into `context`, never a secret.
    - `--model <model>` and `--effort <level>` go into `"options"`.
    - To go on with the attempt `n` of the task `id`, leave out `rights` and add `"task": {"id": "<id>", "attempt": <n + 1>}, "resume": <n>`. When the answer names another number for the next attempt, use that one.
-4. With `--background`, name the task and say that `/agy:status` shows how it stands and `/agy:result` its answer. Then stop.
-5. Call `wait` with the `task` from the answer, again and again, until `isOver` is true.
-6. Call `result` for the task and show it.
+4. When the answer holds the field `approve`, nothing has started yet. Call the tool `approve` once with exactly this field, and change no word of it. The user is asked about it. When they decline, say that nothing started, and stop.
+5. With `--background`, name the task and say that `/agy:status` shows how it stands and `/agy:result` its answer. Then stop.
+6. Call `wait` with the `task` from the answer, again and again, until `isOver` is true.
+7. Call `result` for the task and show it. When its field `changes` is not null, name each changed file and every problem in it, then call `result` once more with `"of": "patch"` and show the patch. Say that these changes exist only in the copy.
 
 How to show a result:
 

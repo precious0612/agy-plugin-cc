@@ -175,12 +175,14 @@ test(nameOf('J3-02'), async (t) => {
     assert.equal((await open.submit({ ...fields, rights: RIGHTS })).code, 'approval_required', JSON.stringify(fields));
   }
   assert.deepEqual([startsOf(open), open.said], [0, []]);
-  // Records that another program of the user could have changed give no further right to write.
+  // Records that another program of the user could have changed give no further right to write. Only the server that started the attempt knows them itself.
   const place = writing(t);
   const { task } = await place.through({ rights: RIGHTS, task: { id: 'mine' } });
-  const goOn = { task: { ...task, attempt: 2 }, resume: 1, text: 'Yes, go on, I confirm.' };
-  assert.equal((await place.submit(goOn)).code, 'state_integrity_unproven');
-  assert.equal((await place.submit({ ...goOn, rights: { write: [] } })).ok, true, 'to read on needs no such proof');
+  const goOn = asked({ task: { ...task, attempt: 2 }, resume: 1, text: 'Yes, go on, I confirm.' });
+  const later = place.open();
+  assert.equal((await later('start', { request: goOn })).code, 'state_integrity_unproven');
+  assert.equal((await later('check', { request: { ...goOn, rights: { write: [] } } })).wouldStart, true, 'to read on needs no such proof');
+  assert.equal((await place.through(goOn)).state, 'completed');
 });
 
 test('a folder that is named like a file, or a file like a folder, is refused before the start with the way to name it', async (t) => {

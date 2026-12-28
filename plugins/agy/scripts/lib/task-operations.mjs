@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Carries out what a caller can do with its tasks: start one after its notice, wait for it, look at it, take its answer and cancel it. */
+/** @file Carries out what a caller can do with its tasks: start one after its notice and, where one is needed, the approval of a person; wait for it, look at it, take its answer and cancel it. */
 
 import { lstatSync } from 'node:fs';
 import { basename } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { CLAIM_MS, presentProblem } from './grant.mjs';
 import { spawnSupervisor, startJob } from './job-start.mjs';
 import { secondsOf } from './job-supervisor.mjs';
 import { openJournal, taskKeysIn } from './journal.mjs';
-import { channelsOf } from './notice-channels.mjs';
-import { noticeFor } from './notice-text.mjs';
+import { asksAPerson, channelsOf } from './notice-channels.mjs';
+import { approvalFor, noticeFor } from './notice-text.mjs';
 import { keepForm } from './prepared-form.mjs';
 import { isStillRunning } from './process.mjs';
 import { progressLine } from './progress.mjs';
@@ -33,6 +34,8 @@ const MINUTE = 60 * SECOND;
 const LOOK_AGAIN_MS = 500;
 const TELL_AGAIN_MS = 5000;
 const MOST_LISTED = 20;
+const MOST_WAITING = 20;
+const AS_START_GAVE_IT = 'Submit the request with start, then call approve with exactly what the answer gives for it.';
 
 /** How long a caller waits when it names no time, and at most, in seconds. */
 export const WAIT = Object.freeze({ usual: 50, most: 600 });
@@ -66,7 +69,7 @@ const unknownTask = () => refuse('task_unknown', 'No task of this caller has thi
  * @param {(recorded: {pid: number, started: string | null}) => Promise<boolean>} [port.isRunning] - Tells whether a recorded supervisor still exists.
  * @param {number} [port.noticeMs] - How long a notice may take to go out, in milliseconds.
  * @param {Readonly<Record<string, import('./notice-channels.mjs').NoticeChannel>>} [port.channels] - The channels through which a notice counts.
- * @returns {object} The operations `plan`, `start`, `wait`, `status`, `result` and `cancel`.
+ * @returns {object} The operations `plan`, `start`, `approve`, `wait`, `status`, `result` and `cancel`.
  */
 export const openTasks = (situation, port = {}) => {
   const { env, now, pause, spawn, isRunning, noticeMs, channels } = { ...DEFAULTS, channels: channelsOf(situation.host), ...port };
@@ -75,6 +78,14 @@ export const openTasks = (situation, port = {}) => {
   const journalOf = (state, key) => {
     if (!journals.has(key)) journals.set(key, openJournal(state, key));
     return journals.get(key);
+  };
+
+  // WHY: the texts of a request stand in no record, so what waits for a person lives in this memory alone. The oldest gives way.
+  const waiting = new Map();
+  const hold = (version, input) => {
+    waiting.delete(version);
+    waiting.set(version, input);
+    if (waiting.size > MOST_WAITING) waiting.delete(waiting.keys().next().value);
   };
 
   const opened = (create = false) => (binding.ok ? openState(binding.instance, { workspaces, create }) : binding);
@@ -152,13 +163,9 @@ export const openTasks = (situation, port = {}) => {
   // A refusal knows only what this call did. An earlier or a faster one can have started the same attempt, which status tells.
   const notStarted = (refusal, recorded = false) => ({ ...refusal, thisCall: { recorded, taskRan: false, textReached: 'no' } });
 
-  const start = async ({ request: raw, verdict = null }, call) => {
-    const planned = plan({ request: raw, verdict });
-    if (planned.refusal) return notStarted(planned.refusal);
-    const { request, form } = planned;
-    if (planned.isStarted) return { ...await reported(found(form.task)), isNew: false };
-
-    const { lines, facts } = noticeFor(form, { language: situation.language, labels: request.labels, seconds: secondsOf(form) });
+  // Shows the notice of a start, and keeps the request with it.
+  const announced = async ({ request, form }, call, { waits = false } = {}) => {
+    const { lines, facts } = noticeFor(form, { language: situation.language, labels: request.labels, seconds: secondsOf(form), waits });
     const shown = await shownThrough(lines, call);
     if (!shown.ok) return notStarted(shown);
 
@@ -170,14 +177,52 @@ export const openTasks = (situation, port = {}) => {
     const kept = keepForm(journal, form, { now });
     if (!kept.ok) return notStarted(kept);
     const noted = journal.append(() => ({ record: { kind: 'notice', form: form.digest, action: RUN, channel: shown.name, at: shown.at, evidence: shown.evidence } }));
-    if (!noted.ok) return notStarted(noted, true);
-    const { text, context, outputSchema } = request;
+    return noted.ok ? { ok: true, attempt: { state, journal, form }, notice: { lines, facts } } : notStarted(noted, true);
+  };
+
+  const launched = async (planned, verdict, call) => {
+    const told = await announced(planned, call);
+    if (!told.ok) return told;
+    const { request: { text, context, outputSchema }, form } = planned;
+    const { state, journal } = told.attempt;
     const started = await startJob({ situation, state, journal, form, texts: { text, context, outputSchema }, verdict }, { env, now, spawn, channels });
     // A second call for the same attempt can have been faster. Then this one started nothing, whatever refused it, and the task stands as the other one left it.
     const after = journal.look();
     const isOfOther = started.code !== 'start_failed' && after.ok && after.view.runs.some(({ attempt }) => attempt === form.task.attempt);
     if (!started.ok && !isOfOther) return notStarted(started, true);
-    return { ...await reported({ state, journal, form }), isNew: started.ok, announced: { lines, facts } };
+    return { ...await reported(told.attempt), isNew: started.ok, announced: told.notice };
+  };
+
+  const start = async ({ request: raw, verdict = null }, call) => {
+    const planned = plan({ request: raw, verdict });
+    if (planned.refusal) return notStarted(planned.refusal);
+    const { form } = planned;
+    if (planned.isStarted) return { ...await reported(found(form.task)), isNew: false };
+    if (form.needsApproval.length === 0) return launched(planned, verdict, call);
+    const told = await announced(planned, call, { waits: true });
+    if (!told.ok) return told;
+    const { id, attempt } = form.task;
+    hold(form.digest, { request: { ...raw, task: { id, attempt } }, verdict });
+    return { ...await reported(told.attempt), isNew: false, approve: approvalFor(form, situation.language), announced: told.notice };
+  };
+
+  // Takes the word of the person: this call came in, and the host lets it through only after a click.
+  const approve = async (approved, call) => {
+    if (!asksAPerson(situation.host)) return notStarted(refuse('approval_required', 'Nobody can be asked on this host, so no call counts as an approval.', 'Submit without that right, or submit the task from a terminal of Claude Code.'));
+    const input = waiting.get(approved.version);
+    if (input === undefined) return notStarted(refuse('request_changed', 'No request of this version waits here for an approval.', AS_START_GAVE_IT));
+    const planned = plan(input);
+    if (planned.refusal) return notStarted(planned.refusal);
+    const { form } = planned;
+    if (planned.isStarted) return { ...await reported(found(form.task)), isNew: false };
+    if (!isDeepStrictEqual(approved, approvalFor(form, situation.language))) return notStarted(refuse('request_changed', 'What was shown for the approval is not what the request may do.', AS_START_GAVE_IT));
+    const attempt = found(form.task);
+    if (!attempt.ok) return notStarted(attempt);
+    const noted = attempt.journal.append(() => ({ record: { kind: 'approval', form: form.digest, action: RUN, source: 'native_prompt', at: now() } }));
+    if (!noted.ok) return notStarted(noted, true);
+    const answer = await launched(planned, input.verdict, call);
+    if (answer.ok) waiting.delete(approved.version);
+    return answer;
   };
 
   const status = async ({ task }) => {
@@ -291,5 +336,5 @@ export const openTasks = (situation, port = {}) => {
     return { ok: true, tasks: await Promise.all(own.slice(0, MOST_LISTED).map(entryOf)), hasMore: own.length > MOST_LISTED, unreadable };
   };
 
-  return Object.freeze({ plan, start, wait, status, result, cancel });
+  return Object.freeze({ plan, start, approve, wait, status, result, cancel });
 };

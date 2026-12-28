@@ -38,7 +38,7 @@ const gapsIn = (situation, state, { refusal, form }) => [
   state.status === 'BLOCKED' ? 'The state folder cannot be used.' : null,
   situation.confinement.ok ? null : 'No confinement is there, so nothing can start.',
   situation.channels.length > 0 ? null : 'No way to show a notice is known on this host.',
-  form !== null && form.needsApproval.length > 0 ? 'An approval is needed, and this version has no operation that takes one.' : null,
+  form !== null && form.needsApproval.length > 0 ? `A person must approve: ${form.needsApproval.join(', ')}. Nothing starts before that.` : null,
   situation.workspaces.length === 0 ? 'No project folder is known, so only a task without files can be meant.' : null,
   refusal === null ? null : 'The request would be refused as it is.',
 ].filter((gap) => gap !== null);

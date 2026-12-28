@@ -13,7 +13,7 @@ const FACTS = Object.freeze({ promptSent: true, resultStatus: 'success', respons
 
 // An attempt of which everything is known and right, except for what a test changes.
 const attemptWith = ({ facts = {}, report = {}, given = {}, form = {}, ...more } = {}) => ({
-  form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, commands: [], omitted: [], effective: { read: [] }, ...form },
+  form: { digest: 'd', task: { id: 'mine', attempt: 1 }, options: {}, limits: {}, commands: [], omitted: [], needsApproval: [], effective: { read: [] }, ...form },
   records: COMPLETED,
   isAlive: false,
   isVerified: true,

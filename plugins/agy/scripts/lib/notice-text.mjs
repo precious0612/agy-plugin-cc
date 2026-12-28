@@ -78,10 +78,16 @@ const PHRASES = Object.freeze({
     edits: (project) => `agy edits a copy of ${project}, not the project itself: no web or commands; no secrets.`,
     text: 'agy answers a text task: no files, no web, no commands.',
     command: (line) => `Then runs offline in a copy: ${line}`,
-    more: ({ task, role, model, effort, minutes, goesOn }) => {
+    more: ({ task, role, model, effort, minutes, goesOn, waits }) => {
       const how = inSeries(', ', model ?? 'default model', effort, goesOn ? 'resumed' : null, `${minutes} min`);
-      return `Goes to its model service. Task ${task}${inBrackets(' (', role, ')')}, ${how}. Starts now.`;
+      return `Goes to its model service. Task ${task}${inBrackets(' (', role, ')')}, ${how}. ${waits ? 'Needs your approval.' : 'Starts now.'}`;
     },
+    allows: Object.freeze({
+      read: (project, entry) => `agy reads in a copy of ${project}, and its model service gets what it reads: ${entry}`,
+      write: (project, entry) => `agy changes in that copy, not in ${project} itself: ${entry}`,
+      commands: (line) => `The plugin then runs in a second copy, without a network: ${line}`,
+      all: 'everything',
+    }),
   }),
   zh: Object.freeze({
     files: (project) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。`,
@@ -89,23 +95,48 @@ const PHRASES = Object.freeze({
     edits: (project) => `agy 将修改 ${project} 的副本，不改项目本身：不联网查资料，不执行命令；不含密钥。`,
     text: 'agy 将处理一段文字：不读文件，不联网查资料，不执行命令。',
     command: (line) => `随后在副本中离线运行：${line}`,
-    more: ({ task, role, model, effort, minutes, goesOn }) => {
+    more: ({ task, role, model, effort, minutes, goesOn, waits }) => {
       const how = inSeries('，', model ?? '默认模型', effort, goesOn ? '续接' : null, `最长 ${minutes} 分钟`);
-      return `内容会发给它的模型服务。任务 ${task}${inBrackets('（', role, '）')}，${how}。即将开始。`;
+      return `内容会发给它的模型服务。任务 ${task}${inBrackets('（', role, '）')}，${how}。${waits ? '需要你批准。' : '即将开始。'}`;
     },
+    allows: Object.freeze({
+      read: (project, entry) => `agy 读取 ${project} 的副本，读到的内容会发给它的模型服务：${entry}`,
+      write: (project, entry) => `agy 修改这个副本，不改 ${project} 本身：${entry}`,
+      commands: (line) => `之后插件在第二个副本中断网运行：${line}`,
+      all: '全部',
+    }),
   }),
 });
+
+const projectOf = ({ workspace }) => (workspace === '' ? null : workspace.slice(workspace.lastIndexOf('/') + 1));
+
+/**
+ * Writes what a person approves with a task: everything that it may do, one line for each file, folder and command.
+ *
+ * WHY: the host shows these lines in its question. They stand there in full, because what is cut off nobody has approved.
+ *
+ * @param {import('./submission.mjs').SealedForm} form - The sealed form.
+ * @param {'en' | 'zh'} language - The language of the person.
+ * @returns {{task: {id: string, attempt: number}, version: string, allows: string[]}} The task, the digest of exactly this request, and the lines.
+ */
+export const approvalFor = (form, language) => {
+  const { task: { id, attempt }, effective, commands, digest } = form;
+  const { allows } = PHRASES[language];
+  const project = projectOf(form);
+  const places = (right) => effective[right].map((entry) => allows[right](project, entry === './' ? allows.all : entry));
+  return { task: { id, attempt }, version: digest, allows: [...places('read'), ...places('write'), ...commands.map(allows.commands)] };
+};
 
 /**
  * Writes the notice of a start.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
- * @param {{language: 'en' | 'zh', labels: {role?: string, client?: string}, seconds: number}} around - The language, the names for display and the time limit that holds.
+ * @param {{language: 'en' | 'zh', labels: {role?: string, client?: string}, seconds: number, waits?: boolean}} around - The language, the names for display, the time limit that holds, and whether a person must approve before the start.
  * @returns {{lines: string[], facts: object}} The lines, and the facts, in which nothing that agy has not said yet is given as known.
  */
-export const noticeFor = (form, { language, labels, seconds }) => {
-  const { task, effective, options, resume, caller, workspace, digest, template, changes, commands } = form;
-  const project = workspace === '' ? null : workspace.slice(workspace.lastIndexOf('/') + 1);
+export const noticeFor = (form, { language, labels, seconds, waits = false }) => {
+  const { task, effective, options, resume, caller, digest, template, changes, commands } = form;
+  const project = projectOf(form);
   const phrases = PHRASES[language];
   const role = labels.role ?? template;
   const isEditing = isGranted(effective.write);
@@ -118,6 +149,7 @@ export const noticeFor = (form, { language, labels, seconds }) => {
     effort: options.effort ?? null,
     minutes: Math.ceil(seconds / 60),
     goesOn: resume !== null,
+    waits,
   });
   return {
     lines: [isGranted(effective.read) ? fitted(({ name }) => aboutFiles(named(project, name))) : phrases.text, ...commands.map((line) => phrases.command(line)), fitted((length) => phrases.more(details(length)))],
@@ -138,7 +170,7 @@ export const noticeFor = (form, { language, labels, seconds }) => {
       unknown: ['the version of agy', 'the model that answers', 'which files the agent will read'],
       commands: commands.length === 0 ? 'none' : { lines: commands, by: 'the plugin itself, one after the other, once agy has given its answer', in: 'a second copy of the approved files', network: 'none' },
       limitSeconds: seconds,
-      continuation: 'It starts by itself after this notice.',
+      continuation: waits ? 'It waits until a person approves it.' : 'It starts by itself after this notice.',
     },
   };
 };

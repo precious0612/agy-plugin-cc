@@ -196,7 +196,7 @@ const waiting = (t, options = {}) => {
   };
   const add = (record) => assert.equal(place.journal.append(() => ({ record })).ok, true, record.kind);
   const announce = (form, at = Date.now()) => add({ kind: 'notice', form: form.digest, action: 'run', channel: 'lasting', at, evidence: {} });
-  const approve = (form, at = Date.now()) => add({ kind: 'approval', form: form.digest, source: 'native_prompt', at });
+  const approve = (form, at = Date.now()) => add({ kind: 'approval', form: form.digest, action: 'run', source: 'native_prompt', at });
   const prepare = (form) => add({ kind: 'prepared', at: Date.now(), sealed: form });
   const codeOf = async (form, more = {}, port = {}) => { const { ok, code } = await place.start({ form, ...more }, port); return ok ? 'ok' : code; };
   return { ...place, formFor, announce, approve, prepare, codeOf };

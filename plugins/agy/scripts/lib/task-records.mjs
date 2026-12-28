@@ -47,7 +47,7 @@ const isStart = (value) => value === null || (typeof value === 'string' && value
  * @typedef {{kind: 'prepared', at: number, sealed: import('./submission.mjs').SealedForm}
  *   | {kind: 'notice', form: string, action: string, channel: string, at: number, evidence: Record<string, number>}
  *   | {kind: 'receipt', form: string, action: string, at: number}
- *   | {kind: 'approval', form: string, source: 'native_prompt', at: number}
+ *   | {kind: 'approval', form: string, action: string, source: 'native_prompt', at: number}
  *   | {kind: 'release', form: string, task: string, attempt: number, action: string, at: number}
  *   | {kind: 'cancel', form: string, task: string, attempt: number, at: number}
  *   | {kind: 'begun', form: string, task: string, attempt: number, at: number, pid: number, started: string | null}
@@ -67,7 +67,7 @@ const FIELDS = new Map(Object.entries({
   notice: { form: isDigest, action: isAction, channel: isAction, at: isWhole, evidence: isEvidence },
   receipt: { form: isDigest, action: isAction, at: isWhole },
   // WHY: the list of sources is closed, so no text of a model, a log or another program can ever count as an approval.
-  approval: { form: isDigest, source: isOneOf(['native_prompt']), at: isWhole },
+  approval: { form: isDigest, action: isAction, source: isOneOf(['native_prompt']), at: isWhole },
   release: { ...ATTEMPT, action: isAction },
   cancel: ATTEMPT,
   begun: { ...ATTEMPT, pid: isCount, started: isStart },

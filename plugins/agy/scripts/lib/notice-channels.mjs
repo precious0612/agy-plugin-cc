@@ -79,10 +79,13 @@ export const DECLARED_PROGRESS = Object.freeze({
 const NONE = Object.freeze({});
 
 // WHY: a channel is listed for a host only after a person saw the notice there before the action started, or when the owner of the installation answers for the display. Without that, nothing starts from the host.
+// A host that asks a person lets a tool with the mark for it through only after a click on this very call. No rule and no mode of Claude Code answers in the place of the person.
 const KNOWN = Object.freeze([
-  Object.freeze({ client: 'claude-code', surface: 'terminal', channels: Object.freeze({ repeated_progress: REPEATED_PROGRESS }) }),
-  Object.freeze({ client: null, surface: 'declared', channels: Object.freeze({ declared_progress: DECLARED_PROGRESS }) }),
+  Object.freeze({ client: 'claude-code', surface: 'terminal', channels: Object.freeze({ repeated_progress: REPEATED_PROGRESS }), asksAPerson: true }),
+  Object.freeze({ client: null, surface: 'declared', channels: Object.freeze({ declared_progress: DECLARED_PROGRESS }), asksAPerson: false }),
 ]);
+
+const knownAs = ({ client, surface }) => KNOWN.find((known) => known.client === client && known.surface === surface);
 
 /**
  * Finds the channels that work on a host.
@@ -93,4 +96,15 @@ const KNOWN = Object.freeze([
  * @param {{client?: string | null, surface?: string}} host - The program that shows the notices, and the kind of its display.
  * @returns {Readonly<Record<string, NoticeChannel>>} The channels by their names; none for a host that was not observed.
  */
-export const channelsOf = ({ client, surface }) => KNOWN.find((known) => known.client === client && known.surface === surface)?.channels ?? NONE;
+export const channelsOf = (host) => knownAs(host)?.channels ?? NONE;
+
+/** The mark with which a server tells Claude Code that a person must confirm every call of a tool. */
+export const ASK_EACH_TIME = Object.freeze({ 'anthropic/requiresUserInteraction': true });
+
+/**
+ * Tells whether a host asks a person about every call of a tool with that mark.
+ *
+ * @param {Parameters<typeof channelsOf>[0]} host - The host.
+ * @returns {boolean} False for a host of which this is not known, and for a program that shows the notices itself: no program is a person.
+ */
+export const asksAPerson = (host) => knownAs(host)?.asksAPerson === true;

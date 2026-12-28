@@ -9,8 +9,8 @@ import { BACKEND_RIGHTS, GUARANTEES, OPTIONS } from './abilities.mjs';
 import { attemptProblem, conversationFor } from './attempt-rule.mjs';
 import { authorize } from './authorize.mjs';
 import { readyFor } from './job-start.mjs';
-import { channelsOf } from './notice-channels.mjs';
-import { basisOf, mayUse } from './record-trust.mjs';
+import { asksAPerson, channelsOf } from './notice-channels.mjs';
+import { basisOf, mayUse, wasStartedHere } from './record-trust.mjs';
 import { refuse } from './refusal.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
 import { parseRequest } from './request.mjs';
@@ -75,12 +75,18 @@ const originOf = (request, workspaces, state, look, env) => {
   return goesOn.ok ? { ok: true, workspace, from, conversation: goesOn.conversation } : goesOn;
 };
 
-const decisionOn = (request, { binding, confinement }, remembered, from) => {
-  const { kind, limits, policy } = binding.instance;
+// WHY: no host tells its mode to a server. So it counts as one that nobody knows, and allows nothing that changes something. Where a person confirms each such call, a hook of the plugin keeps plan mode out.
+const modeOf = ({ binding, host }) => {
+  if (binding.instance.kind !== 'host') return 'none';
+  return asksAPerson(host) ? 'asked' : 'unknown';
+};
+
+const decisionOn = (request, situation, remembered, from) => {
+  const { binding, confinement } = situation;
+  const { limits, policy } = binding.instance;
   return authorize(request, {
     limits: { installation: limits, caller: limits, remembered, parent: null },
-    // WHY: no host tells its mode to a server. So it counts as one that nobody knows, and allows nothing that changes something.
-    hostMode: kind === 'host' ? 'unknown' : 'none',
+    hostMode: modeOf(situation),
     backend: { confined: confinement.ok, rights: BACKEND_RIGHTS, guarantees: GUARANTEES },
     predecessor: from === null ? null : { rights: from.effective, named: from.named },
     policy,
@@ -90,15 +96,15 @@ const decisionOn = (request, { binding, confinement }, remembered, from) => {
 // WHY: the records tell what the earlier attempt was allowed to change. Whoever could have changed them could give the next one more.
 const unprovenWrite = ({ resume }, { effective }, { look, state, now }) => {
   if (resume === null || effective.write.length === 0) return null;
-  const use = mayUse('resume_write', basisOf({ look, held: null, protectedSince: state.protectedSince, user: process.getuid(), now: now() }));
+  const use = mayUse('resume_write', basisOf({ look, held: wasStartedHere(look, resume) || null, protectedSince: state.protectedSince, user: process.getuid(), now: now() }));
   return use.ok ? null : use;
 };
 
 // What nobody could give at this place. Without this look, the user would see the notice of a start that is refused right after it.
-const withoutAnswer = ({ needsApproval }, channels) => {
+const withoutAnswer = ({ needsApproval }, channels, host) => {
   if (Object.keys(channels).length === 0) return refuse('notice_missing', 'No verified channel can show a notice on this host.', 'Start it from a host on which such a channel was observed to work.');
-  if (needsApproval.length === 0) return null;
-  return refuse('approval_required', `A person must approve: ${needsApproval.join(', ')}. This version has no operation for that.`, 'Submit without it, or have the administrator allow it in the field standing of an instance file that only the administrator can change.');
+  if (needsApproval.length === 0 || asksAPerson(host)) return null;
+  return refuse('approval_required', `A person must approve: ${needsApproval.join(', ')}. Nobody can be asked on this host.`, 'Submit without it, submit it from a terminal of Claude Code, or have the administrator allow it in the field standing of an instance file that only the administrator can change.');
 };
 
 /**
@@ -147,5 +153,5 @@ export const planTask = (situation, { request: raw, verdict = null }, { env, now
   if (problem) return against(problem, form);
   const ready = readyFor(form, { situation, state, verdict, env, moment: now() });
   if (!ready.ok) return against(ready, form);
-  return against(withoutAnswer(form, channels), form);
+  return against(withoutAnswer(form, channels, situation.host), form);
 };

@@ -3,6 +3,7 @@
 
 import { placeOf } from './diagnosis.mjs';
 import { describe } from './discovery.mjs';
+import { ASK_EACH_TIME } from './notice-channels.mjs';
 import { refuse } from './refusal.mjs';
 import { REQUEST_SCHEMA, TASK_SCHEMA } from './request.mjs';
 import { validate } from './schema-check.mjs';
@@ -17,6 +18,7 @@ import { WAIT, openTasks } from './task-operations.mjs';
  * @property {string} title - The name for a person.
  * @property {string} description - What it does, for the model of the caller.
  * @property {'none' | 'starts_agy' | 'stops_agy'} effect - What it changes.
+ * @property {boolean} [asks] - Whether the host must ask a person about every call.
  * @property {object} inputSchema - The closed form of its input.
  * @property {(tools: {situation: import('./discovery.mjs').ServerSituation, tasks: ReturnType<typeof openTasks>}, input: any, call: import('./mcp-connection.mjs').Call) => {ok: boolean} | Promise<{ok: boolean}>} carryOut - Does the work.
  */
@@ -53,10 +55,19 @@ const OPERATIONS = Object.freeze([
   {
     name: 'start',
     title: 'Start a task',
-    description: 'Hands one task to agy. A notice for the user comes first, then agy starts by itself and works on in the background. The answer names the task; ask wait or status for its end and result for its answer. The same request again starts nothing twice.',
+    description: 'Hands one task to agy. A notice for the user comes first, then agy starts by itself and works on in the background. The answer names the task; ask wait or status for its end and result for its answer. The same request again starts nothing twice. When a person must approve it, nothing starts yet: the answer then holds the field approve with the input for the tool of that name.',
     effect: 'starts_agy',
     inputSchema: SUBMISSION,
     carryOut: ({ tasks }, input, call) => tasks.start(input, call),
+  },
+  {
+    name: 'approve',
+    title: 'Approve a task',
+    description: 'Starts a task that waits for the approval of a person. The host asks the user about this call each time and shows its input. Pass on exactly the field approve of the answer of start, and change no word of it. Nothing else counts as an approval.',
+    effect: 'starts_agy',
+    asks: true,
+    inputSchema: form({ task: TASK_SCHEMA, version: { type: 'string' }, allows: { type: 'array', items: { type: 'string' } } }, ['task', 'version', 'allows']),
+    carryOut: ({ tasks }, input, call) => tasks.approve(input, call),
   },
   {
     name: 'wait',
@@ -93,9 +104,16 @@ const OPERATIONS = Object.freeze([
 ]);
 
 /** The operations as the Model Context Protocol describes a tool. */
-export const TOOLS = Object.freeze(OPERATIONS.map(({ name, title, description, effect, inputSchema }) => {
+export const TOOLS = Object.freeze(OPERATIONS.map(({ name, title, description, effect, asks = false, inputSchema }) => {
   const isHarmless = effect === 'none';
-  return Object.freeze({ name, title, description, inputSchema, annotations: { readOnlyHint: isHarmless, destructiveHint: false, idempotentHint: true, openWorldHint: effect === 'starts_agy' } });
+  return Object.freeze({
+    name,
+    title,
+    description,
+    inputSchema,
+    annotations: { readOnlyHint: isHarmless, destructiveHint: false, idempotentHint: true, openWorldHint: effect === 'starts_agy' },
+    ...(asks ? { _meta: ASK_EACH_TIME } : {}),
+  });
 }));
 
 // WHY: the form of a request is checked by the core, whose reasons are more exact and repeat no name that the caller invented.

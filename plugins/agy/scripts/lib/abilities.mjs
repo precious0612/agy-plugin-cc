@@ -28,7 +28,7 @@ const everywhere = (text) => Object.freeze({ platform: null, on: 'every system',
 
 const CONFINED = 'The confinement passes its self-check right before the start.';
 const SIGNED_IN = 'agy is signed in once to the folder that the plugin keeps for it.';
-const APPROVED = 'A person approves it, or a protected policy of the installation allows it.';
+const APPROVED = 'A person approves it in a host that asks about each call, such as the terminal of Claude Code, or a protected policy of the installation allows it.';
 const NO_PAUSE = 'agy cannot hold such a step until it was announced, so it stays off.';
 
 const ability = (name, { built = false, tools = [], conditions = [], limits = [], proof = [], untested = [] }) => Object.freeze({
@@ -57,7 +57,7 @@ export const ABILITIES = Object.freeze([
   ability('write', {
     built: true,
     tools: ['edit_file', 'write_file'],
-    conditions: ['A protected policy of the installation allows it. An operation with which a person approves it is not built yet.'],
+    conditions: [APPROVED],
     limits: [
       everywhere('A task changes only its copy, and the changes are kept as one sealed set. An operation that brings them into the project is not built yet.'),
       everywhere('agy names no tool that deletes or renames a file.'),
@@ -73,7 +73,7 @@ export const ABILITIES = Object.freeze([
   // WHY: no tool of the agent belongs to it, because the plugin runs the listed commands itself.
   ability('commands', {
     built: true,
-    conditions: ['A protected policy of the installation allows it. An operation with which a person approves it is not built yet.'],
+    conditions: [APPROVED],
     limits: [
       everywhere('Only the commands that the request lists run, each once, after agy has given its answer. agy itself runs none and sees nothing of them.'),
       everywhere('A command works in a second copy of the approved files. It gets no network, no home folder and no credentials, and besides the system only the tool folders that the administrator names.'),

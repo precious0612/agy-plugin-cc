@@ -258,7 +258,9 @@ test('a verdict that the installation demands is named as missing, and a fitting
 test('an operation takes exactly its form, and says for a host whether it changes something', async (t) => {
   const { start, port } = hostOf(t);
   const hints = Object.fromEntries(TOOLS.map(({ name, annotations }) => [name, [annotations.readOnlyHint, annotations.openWorldHint]]));
-  assert.deepEqual(hints, { describe: [true, false], check: [true, false], start: [false, true], wait: [true, false], status: [true, false], result: [true, false], cancel: [false, false] });
+  assert.deepEqual(hints, { describe: [true, false], check: [true, false], start: [false, true], approve: [false, true], wait: [true, false], status: [true, false], result: [true, false], cancel: [false, false] });
+  // The host asks a person about every call of this one tool. Claude Code takes no other value for it than a plain true.
+  assert.deepEqual(TOOLS.filter(({ _meta }) => _meta !== undefined).map(({ name, _meta }) => [name, _meta]), [['approve', { 'anthropic/requiresUserInteraction': true }]]);
   assert.ok(TOOLS.every(({ annotations }) => annotations.destructiveHint === false && annotations.idempotentHint));
   const refusalOf = async (name, input) => { const { code, reason } = await operate(start(), name, input, port); return [code, reason]; };
   for (const input of [{ path: '/etc' }, [], null, 'x']) assert.deepEqual(await refusalOf('describe', input), ['invalid_request', 'This operation takes no input.'], JSON.stringify(input));

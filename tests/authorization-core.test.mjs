@@ -382,10 +382,11 @@ test('an approval holds as long as the installation says and for its own form', 
 
 test('an approval counts only after a complete notice of the same action', () => {
   const form = sealedOf({ rights: { write: ['src/'] } });
-  const [notice, approval] = [noticeFor(form), approvalOf(form)];
+  const notice = noticeFor(form);
   for (const action of ['run', 'version', 'import']) {
-    const own = { ...notice, action };
+    const [own, approval] = [{ ...notice, action }, approvalOf(form, { action })];
     assert.equal(release(form, [own, approval], {}, action), 'ok', action);
+    assert.equal(release(form, [own, approvalOf(form, { action: 'other' })], {}, action), 'approval_required', 'an approval opens only the action that it names');
     const blind = answer(form, [approval, own], {}, action);
     assert.deepEqual([blind.code, blind.reason], ['approval_required', 'No complete notice of this action came before the approval.'], action);
     const others = [
@@ -398,6 +399,7 @@ test('an approval counts only after a complete notice of the same action', () =>
     for (const records of others) assert.equal(release(form, records, {}, action), 'approval_required', `${action}: ${JSON.stringify(records.map(({ kind, at, action: name, channel }) => [kind, at, name, channel]))}`);
   }
   // The reason tells a missing approval from one that came too early.
+  const approval = approvalOf(form);
   const reasonOf = (records) => answer(form, records).reason;
   for (const records of [[], [notice], [notice, approvalOf(form, { at: 0 })]]) assert.equal(reasonOf(records), 'A person must approve: write.', JSON.stringify(records.map(({ kind }) => kind)));
   for (const records of [[approval], [approval, notice]]) assert.equal(reasonOf(records), 'No complete notice of this action came before the approval.');
@@ -424,12 +426,12 @@ test('for any records an action starts only after its own notice and, where one 
     const form = sealedOf(needsApproval ? { rights: { write: ['src/'] } } : {});
     const time = () => NOW - 3000 + Math.floor(random() * 3200);
     const records = Array.from({ length: 1 + Math.floor(random() * 6) }, () => pick(random, [
-      noticeFor(form, { at: time(), channel: pick(random, ['lasting', 'brief', 'unsure', 'unknown']), action: pick(random, ['run', 'run', 'version']), evidence: { shown: random() < 0.5 ? 1 : 0 } }), approvalOf(form, { at: time() }), { kind: 'receipt', form: form.digest, action: 'run', at: time() },
+      noticeFor(form, { at: time(), channel: pick(random, ['lasting', 'brief', 'unsure', 'unknown']), action: pick(random, ['run', 'run', 'version']), evidence: { shown: random() < 0.5 ? 1 : 0 } }), approvalOf(form, { at: time(), action: pick(random, ['run', 'run', 'import']) }), { kind: 'receipt', form: form.digest, action: 'run', at: time() },
     ]));
     const trusted = records.flatMap((_, index) => (random() < 0.8 ? [index] : []));
     const wasShown = ({ kind, action, channel, at, evidence }, index, moment) => trusted.includes(index) && kind === 'notice' && action === 'run' && at <= moment && (['lasting', 'brief'].includes(channel) || (channel === 'unsure' && evidence.shown === 1));
     const isAnnounced = records.some((record, index) => wasShown(record, index, NOW) && (record.channel !== 'brief' || NOW - record.at <= 1000));
-    const isApproved = records.some((approval, at) => trusted.includes(at) && approval.kind === 'approval' && approval.at <= NOW && records.some((record, index) => index < at && wasShown(record, index, approval.at)));
+    const isApproved = records.some((approval, at) => trusted.includes(at) && approval.kind === 'approval' && approval.action === 'run' && approval.at <= NOW && records.some((record, index) => index < at && wasShown(record, index, approval.at)));
     const got = mayRelease(form, 'run', chainOf(records, trusted), momentOf()).ok;
     assert.equal(got, isAnnounced && (isApproved || !needsApproval), JSON.stringify({ needsApproval, trusted, records: records.map(({ kind, at, action, channel }) => [kind, at - NOW, action, channel]) }));
   });
