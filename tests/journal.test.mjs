@@ -300,6 +300,7 @@ test('two objects never share a place, and the kind of an object decides its fol
   // What an object cannot do without must be there.
   assert.equal(add(journal, registered(idOf(6), 'needy', { needs: [idOf(3), idOf(4)] })).ok, true);
   assert.equal(add(journal, registered(idOf(7), 'lost', { needs: [idOf(8)] })).code, 'record_conflict');
+  assert.equal(isTaskRecord(registered(idOf(1), 'a', { needs: Array.from({ length: 16 }, (_, index) => idOf(index)) })), true);
   for (const needs of [undefined, 'x', [7], [idOf(1), idOf(1)], Array.from({ length: 17 }, (_, index) => idOf(index))]) assert.equal(isTaskRecord(registered(idOf(1), 'a', { needs })), false, JSON.stringify(needs));
   assert.equal(add(journal, { kind: 'object_withdrawn', at: NOW, object: idOf(1) }).ok, true);
   assert.equal(add(journal, registered(idOf(9), 'run/a')).ok, true, 'a withdrawn object leaves its place');

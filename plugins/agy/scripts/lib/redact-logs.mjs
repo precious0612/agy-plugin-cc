@@ -193,7 +193,7 @@ const tracesOf = (text, homePrefix) => {
   // WHY: a secret of the text can stand masked in the log, or as it is where the mask does not know its spelling.
   const telling = [text, redact(text, homePrefix)].flatMap((one) => linesOf(one)).filter((line) => line.length >= SHORTEST_PIECE);
   if (telling.length === 0) return { pieces: spellingsOf(text.trim()).map((one) => `"${one}"`), alone: linesOf(text) };
-  const longest = telling.sort((one, other) => other.length - one.length).slice(0, MOST_PIECES);
+  const longest = telling.toSorted((one, other) => other.length - one.length).slice(0, MOST_PIECES);
   return { pieces: longest.flatMap((line) => spellingsOf(line.slice(0, PIECE))), alone: [] };
 };
 

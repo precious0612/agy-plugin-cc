@@ -20,7 +20,7 @@ export const PROVEN = Object.freeze({
     ...STAND_IN.provider(rules, program),
     filter: Buffer.from('none'),
     command: '/bin/sh',
-    args: ['-c', `echo "{\\"child-pid\\": $$}" >&${REPORT_DESCRIPTOR}; exec "$@" ${FILTER_DESCRIPTOR}<&- ${REPORT_DESCRIPTOR}>&-`, 'sh', program.command, ...program.args],
+    args: ['-c', String.raw`echo "{\"child-pid\": $$}" >&${REPORT_DESCRIPTOR}; exec "$@" ${FILTER_DESCRIPTOR}<&- ${REPORT_DESCRIPTOR}>&-`, 'sh', program.command, ...program.args],
   }),
 });
 
