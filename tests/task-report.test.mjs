@@ -36,7 +36,7 @@ test('each thing that is not proven stands in the report as one open point, and 
     [{ isVerified: false }, 'completed', { records: 'INCONCLUSIVE' }, [/^Another program of the same user/]],
     [{ form: { omitted: ['read', 'webSearch'] } }, 'completed', {}, [/these rights: read, webSearch\.$/]],
     [{ given: { project: { leftOut: [{}, {}] } } }, 'completed', {}, [/^2 files or folders of the project stayed out/]],
-    [{ given: { changes: { list: [change('modified', null), change('modified', 'large')] } } }, 'completed', {}, [/^1 changed files are named to agy/]],
+    [{ given: { changes: { list: [change('modified', null), change('added', null), change('modified', 'large')] } } }, 'completed', {}, [/^1 changed files are named to agy/]],
     [{ given: { changes: { list: [change('modified', null), change('unknown', 'link')] } } }, 'completed', {}, [/^Whether 1 files or folders changed is not known/]],
     [{ facts: { decodeFailures: 4 } }, 'completed', {}, [/^4 lines of agy could not be read/]],
   ];

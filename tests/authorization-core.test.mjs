@@ -270,6 +270,7 @@ test('a request outside the form is refused with a reason that repeats nothing o
     // A notice must show a command as a whole, and nothing in it may stay unseen.
     ...['', ' ', 'a\nb', 'a\tb', 'a\u202eb', 'a\u200bb', 'a\u2028b', 'a\uD800', 'a\u3164', 'a\ufe0f', 'a\u034f', 'a\u{e0100}', 'a\u2800', 'a\u00a0b', 'a\u3000b', 'x'.repeat(71), '中'.repeat(36), '✅'.repeat(36), `curl -H 'Authorization: Bearer ${'a1B2'.repeat(6)}'`].map((line) => ({ commands: ['ls', line], rights: { commands: true } })),
   ];
+  assert.deepEqual([codeFor({ commands: Array(5).fill('x'), rights: { commands: true } }), codeFor({ labels: { role: 'x'.repeat(100) } })], ['ok', 'ok'], 'exactly the limit');
   for (const line of ['x'.repeat(70), '中'.repeat(35), '✅'.repeat(35), 'cat größe.txt gro\u0308ße.txt', 'npm test -- --grep "a b" | tail -n 3']) assert.equal(codeFor({ commands: [line], rights: { commands: true } }), 'ok', line);
   for (const fields of refused) assert.equal(codeFor(fields), 'invalid_request', JSON.stringify(fields).slice(0, 80));
   assert.deepEqual(parseRequest({ protocol: 1, text: 'x' }, OPTIONS).request.task, { id: null, attempt: 1 });

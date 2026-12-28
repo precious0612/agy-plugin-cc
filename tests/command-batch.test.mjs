@@ -52,6 +52,10 @@ test('no command starts without the proof of its confinement or without room, an
   const { batch, noted, state } = await finished(t, ['sh note.sh one']);
   note(state, { task: 'f'.repeat(64), object: 'f'.repeat(16), bytes: 1020 * 1024 * 1024, entries: 1, stage: 'sealed' });
   assert.deepEqual(codesOf(await batch()), ['quota_exceeded']);
+  // Without room for the results nobody could say later what a command did.
+  const full = await finished(t, ['sh note.sh one']);
+  note(full.state, { task: 'f'.repeat(64), object: 'f'.repeat(16), bytes: 1024 * 1024 * 1024 - 1000, entries: 1, stage: 'sealed' });
+  assert.deepEqual([await full.batch(), full.noted()], [null, []]);
   const open = await finished(t, ['sh note.sh one']);
   assert.deepEqual(codesOf(await open.batch({ confinement: { ...STAND_IN, check: async () => ({ ok: false, reason: 'r' }) } })), ['confinement_unavailable']);
   assert.deepEqual([noted(), open.noted(), open.folder()], [[], [], 'sealed'], 'nothing can still write there');
@@ -80,11 +84,12 @@ test('all commands share one time, and what is left over does not start', async 
 
 test('of each output the masked end is kept, and the result says when something is missing', async (t) => {
   const token = `ghp_${'a1B2'.repeat(9)}`;
-  const { batch, base } = await finished(t, ["yes 0123456 | head -c 3000000; printf 'END'", 'cat secret.txt; echo done >&2']);
+  const { batch, base } = await finished(t, ["yes 0123456 | head -c 3000000; printf 'END'", 'cat secret.txt; echo done >&2', 'yes 0123456 | head -c 5000']);
   // The value stands in no command and in no request, only in what a program prints.
   writeFileSync(join(base, 'data', 'secret.txt'), `token ${token}\n`);
-  const [long, masked] = await batch({ confinement: { ...STAND_IN, provider: (rules, program) => STAND_IN.provider(rules, { ...program, args: program.args.map((line) => line.replace('secret.txt', `'${join(base, 'data', 'secret.txt')}'`)) }) } });
+  const [long, masked, shortened] = await batch({ confinement: { ...STAND_IN, provider: (rules, program) => STAND_IN.provider(rules, { ...program, args: program.args.map((line) => line.replace('secret.txt', `'${join(base, 'data', 'secret.txt')}'`)) }) } });
   assert.deepEqual([long.stdout.text.length, long.stdout.text.endsWith('0123456\nEND'), long.stdout.cut, long.stderr], [4 * 1024, true, true, { text: '', cut: false }]);
+  assert.deepEqual([shortened.stdout.text.length, shortened.stdout.cut], [4 * 1024, true], 'the executor had all of it, and the result has only its end');
   assert.ok(!JSON.stringify(masked).includes(token) && masked.stdout.text.startsWith('token '), masked.stdout.text);
   assert.deepEqual([masked.stderr, masked.exitCode], [{ text: 'done\n', cut: false }, 0]);
 });
