@@ -2,6 +2,7 @@
 /** @file Says in one form how an attempt stands: its state with reason and remedy, what it really did, what was checked, and what stays open. */
 
 import { partsAfter, placeOf } from './diagnosis.mjs';
+import { stageOf } from './progress.mjs';
 import { REMEDIES } from './refusal.mjs';
 import { settledState } from './settlement.mjs';
 
@@ -59,6 +60,7 @@ const BEFORE_END = Object.freeze({
  * @property {import('./task-records.mjs').TaskRecord[]} records - The records of the task.
  * @property {boolean} isAlive - Whether the program that watches the run still exists; it matters only for a run without an end.
  * @property {ReturnType<typeof import('./task-answer.mjs').leftBy>} left - What the attempt left.
+ * @property {import('./progress.mjs').Steps | null} steps - How far agy has come; it matters only for a run that goes on.
  * @property {boolean} isVerified - Whether nobody but the component could have changed the records.
  * @property {(text: string) => string} shown - Changes the places in a text of agy.
  * @property {(ms: number) => string} timeOf - Writes a time in milliseconds for the reader.
@@ -196,6 +198,13 @@ const backendOf = (own, { left }, place) => {
   return { version: own.spawned?.version ?? null, parts: partsAfter({ place, reached, upTo: isOpen ? 'answer' : reached }) };
 };
 
+// Only a run that goes on has progress. What an ended one did last says nothing about how it stands.
+const progressOf = (own, { form, left, steps }, isOver) => {
+  if (isOver) return null;
+  const { count = null, tool = null, target = null } = steps ?? {};
+  return { stage: stageOf(own, { hasAnswer: left.status !== 'missing', hasCommands: form.commands.length > 0 }), steps: count, tool, target };
+};
+
 /** The states after which nothing more happens by itself. */
 export const OVER = Object.freeze(['waiting', 'completed', 'failed', 'cancelled', 'stopped', 'refused', 'unknown']);
 
@@ -224,6 +233,7 @@ export const reportOf = (facts) => {
     ...end,
     place,
     isOver,
+    progress: progressOf(own, facts, isOver),
     effects: { recorded: true, taskRan: taskRan(own, facts, end.state), textReached: reached, project: 'The run had no way to write in it.' },
     backend: backendOf(own, facts, place),
     at: { released: timeOf(own.release), ended: timeOf(own.ended) },

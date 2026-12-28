@@ -18,6 +18,7 @@ import { VIEW_LIMITS, takeView } from './project-view.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
 import { CHANGES, CONTEXT, LIST, PATCH, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
 import { openState } from './state-root.mjs';
+import { stepKeeper } from './steps-file.mjs';
 import { bounds, capOf } from './supervision.mjs';
 import { answerFileOf, runFolderOf } from './task-answer.mjs';
 import { addObject, sealContent, sealObject } from './task-objects.mjs';
@@ -222,6 +223,7 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
       ask,
       whenSpawned: ({ pid, version }) => note('spawned', { pid, version }).ok,
       whenReceived: () => note('received', { bytes: form.input.text.bytes, digest: form.input.text.sha256 }),
+      whenStep: stepKeeper(folder.path, { files: ready.order.folders.files, given: new Set(ready.given.project?.files.map(({ path }) => path)) }),
     }) : { state: 'refused', code: ready.code, reason: ready.reason, remedy: ready.remedy };
     const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
     // WHY: a folder in which something may still write has no final content, so it stays open.

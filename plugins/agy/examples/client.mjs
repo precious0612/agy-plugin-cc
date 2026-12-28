@@ -17,17 +17,17 @@ const ABOUT = Object.freeze({
 /**
  * Connects to a server that is running already.
  *
- * @param {{input: import('node:stream').Readable, output: import('node:stream').Writable, onNotice: (text: string) => void}} streams - What the server writes, what it reads, and who shows a notice to the user.
+ * @param {{input: import('node:stream').Readable, output: import('node:stream').Writable, onNotice: (text: string) => void, onProgress?: (text: string) => void}} streams - What the server writes, what it reads, who shows a notice to the user, and who shows how far a task is.
  * @returns {{call: (name: string, input: object) => Promise<object>, close: () => void}} Carries out an operation and gives its answer, and ends the connection.
  */
-export const connect = ({ input, output, onNotice }) => {
+export const connect = ({ input, output, onNotice, onProgress = () => {} }) => {
   const waiting = new Map();
   let last = 0;
   const lines = createInterface({ input, crlfDelay: Infinity });
   lines.on('line', (line) => {
     const { id, method, params, result, error } = JSON.parse(line);
-    // A notice comes before the action that it announces, so it is shown at once.
-    if (method === 'notifications/progress') onNotice(params.message);
+    // Only the messages of a start are notices. They come before the action that they announce, so they are shown at once.
+    if (method === 'notifications/progress') (waiting.get(params.progressToken)?.name === 'start' ? onNotice : onProgress)(params.message);
     const call = waiting.get(id);
     if (call === undefined) return;
     waiting.delete(id);
@@ -40,7 +40,7 @@ export const connect = ({ input, output, onNotice }) => {
   });
   const call = (name, args) => new Promise((done, fail) => {
     last += 1;
-    waiting.set(last, { done, fail });
+    waiting.set(last, { name, done, fail });
     output.write(`${JSON.stringify({ jsonrpc: '2.0', id: last, method: 'tools/call', params: { name, arguments: args, _meta: { ...ABOUT, progressToken: last } } })}\n`);
   });
   return { call, close: () => output.end() };

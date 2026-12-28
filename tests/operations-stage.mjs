@@ -44,15 +44,16 @@ const allowing = (place, standing) => {
  *
  * @param {object} place - The place.
  * @param {object | null} [standing] - The rights that a protected policy grants without a question, or null for an installation without such a policy.
- * @returns {object} The caller: `call` carries out an operation, `submit` starts a task, `through` also waits for its end, `said` holds the notices, `open` starts another server for the same installation, and `connected` gives a client over a connection.
+ * @returns {object} The caller: `call` carries out an operation, `submit` starts a task, `through` also waits for its end, `said` holds the notices, `told` holds the lines about the progress,`open` starts another server for the same installation, and `connected` gives a client over a connection.
  */
 export const callerAt = (place, standing = null) => {
-  const said = [];
+  const [said, told] = [[], []];
   const say = async (text) => { said.push(text); return true; };
+  const tell = async (text) => { told.push(text); return true; };
   const operating = ({ situation = {}, ...port } = {}) => openOperations({ ...situationOf(place), ...(standing === null ? {} : allowing(place, standing)), ...situation }, { env: place.env, spawn: place.supervisor, ...port });
   const open = (port) => {
     const operate = operating(port);
-    return (name, input, around = {}) => operate(name, input, { say, signal: new AbortController().signal, ...around });
+    return (name, input, around = {}) => operate(name, input, { say: name === 'start' ? say : tell, signal: new AbortController().signal, ...around });
   };
   const call = open();
   const submit = (fields, around) => call('start', { request: asked(fields) }, around);
@@ -63,13 +64,13 @@ export const callerAt = (place, standing = null) => {
   };
   const connected = (port) => {
     const [input, output] = [new PassThrough(), new PassThrough()];
-    const [notices, reports, raw] = [[], [], []];
+    const [notices, progress, reports, raw] = [[], [], [], []];
     output.on('data', (chunk) => raw.push(chunk));
     const end = serve({ input, output, server: { info: { name: 'agy', title: 'Agy', version: '1' }, instructions: '', tools: TOOLS }, call: operating(port), report: (sentence) => reports.push(sentence) });
-    const client = connect({ input: output, output: input, onNotice: (text) => notices.push(text) });
-    return { ...client, notices, reports, end, written: () => Buffer.concat(raw).toString('utf8'), breakOff: () => { input.destroy(); output.destroy(); } };
+    const client = connect({ input: output, output: input, onNotice: (text) => notices.push(text), onProgress: (text) => progress.push(text) });
+    return { ...client, notices, progress, reports, end, written: () => Buffer.concat(raw).toString('utf8'), breakOff: () => { input.destroy(); output.destroy(); } };
   };
-  return { said, say, open, call, submit, through, connected };
+  return { said, told, say, open, call, submit, through, connected };
 };
 
 /**

@@ -61,7 +61,7 @@ const OPERATIONS = Object.freeze([
   {
     name: 'wait',
     title: 'Wait for a task',
-    description: `Waits until an attempt is over, at most ${WAIT.usual} seconds unless seconds says otherwise, and tells how it stands. When it is not over, call wait again.`,
+    description: `Waits until an attempt is over, at most ${WAIT.usual} seconds unless seconds says otherwise, and tells how it stands. When it is not over, call wait again. Meanwhile the user can see how far agy is. Those lines announce nothing.`,
     effect: 'none',
     inputSchema: form({ task: TASK_SCHEMA, seconds: { type: 'integer', minimum: 0, maximum: WAIT.most } }, ['task']),
     carryOut: ({ tasks }, input, call) => tasks.wait(input, call),

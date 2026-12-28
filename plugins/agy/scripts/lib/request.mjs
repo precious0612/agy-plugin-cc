@@ -43,10 +43,12 @@ const MOST_COMMANDS = 5;
 // Everything that a screen shows as nothing or as a gap, but the plain space. The last one is the empty pattern of Braille, which counts as a sign.
 const UNSEEN = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
+const hidesSecret = (text) => redact(text, null).text !== text;
+
 const commandProblem = (line) => {
   if (line.trim() === '' || !line.isWellFormed() || UNSEEN.test(line)) return 'A command is empty or holds a character that nobody would see in its notice.';
   if (columnsOf(line) > COMMAND_COLUMNS) return `A command is longer than the ${COMMAND_COLUMNS} columns that a notice has for it. A longer one can be a script of the project.`;
-  return redact(line, null).text === line ? null : 'A command seems to hold a secret.';
+  return hidesSecret(line) ? 'A command seems to hold a secret or a mail address.' : null;
 };
 
 /**
@@ -150,9 +152,11 @@ const taskProblem = ({ id, attempt = 1 }, resume) => {
   return resume === undefined || resume < attempt ? null : 'Only an earlier attempt of the same task can be resumed.';
 };
 
-const problemOf = ({ task = {}, text, template, changes, context = '', workspace, outputSchema, rights = {}, commands = [], require = [], labels = {}, resume }) => {
+const problemOf = ({ task = {}, text, template, changes, context = '', workspace, outputSchema, rights = {}, commands = [], require = [], options = {}, labels = {}, resume }) => {
   const problem = taskProblem(task, resume);
   if (problem) return problem;
+  // WHY: these names stand in notices, reports and records, where nobody expects a secret.
+  if ([task.id, ...Object.values(labels), ...Object.values(options)].some((name) => typeof name === 'string' && hidesSecret(name))) return 'The task id, a label or an option seems to hold a secret or a mail address.';
   if (template === undefined && text.trim() === '') return 'The task text is empty.';
   if (template !== undefined && outputSchema !== undefined) return 'A prepared task has a form of its answer already.';
   if (changes?.base !== undefined && !isBase(changes.base)) return 'The base is no name of a branch, a tag or a commit.';

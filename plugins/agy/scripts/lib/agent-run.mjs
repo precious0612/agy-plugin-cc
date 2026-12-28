@@ -9,6 +9,7 @@ import { agyEnv } from './agy-env.mjs';
 import { toLogFacts } from './agy-events.mjs';
 import { binaryIdentity, sameIdentity } from './agy-install.mjs';
 import { billingFacts, startupFacts } from './agy-signatures.mjs';
+import { toolPath } from './agy-tools.mjs';
 import { start } from './backend-print.mjs';
 import { maskLog } from './redact-logs.mjs';
 import { Refused } from './refusal.mjs';
@@ -54,6 +55,7 @@ export const layOut = (folder) => {
  * @property {() => 'go' | 'cancel' | 'lost'} ask - Asked before each step and during the run: whether it may go on, was cancelled, or lost its records or folders.
  * @property {(run: {pid: number, version: string}) => boolean} whenSpawned - Told once agy runs and before it gets the text. Any other answer than true ends the run without the text.
  * @property {() => void} whenReceived - Told once agy confirmed the text with its first step.
+ * @property {(step: {index: number | null, tool: string, path: string | null}) => void} [whenStep] - Told of each message about a step with a tool of the run: its number, the tool and the path that it names.
  */
 
 /**
@@ -213,7 +215,7 @@ const questioned = async ({ program, folders, home, settings, limits, log }, { i
  * @param {RunPort} port - What surrounds the run.
  * @returns {Promise<RunReport>} What became of it. No program of the run is left, except the ones that the report names.
  */
-export const runAgent = async ({ program, text, folders, home, agent, tools, earlier = [], chosen = {}, limits }, { isolation, env: surrounding, ask, whenSpawned, whenReceived }) => {
+export const runAgent = async ({ program, text, folders, home, agent, tools, earlier = [], chosen = {}, limits }, { isolation, env: surrounding, ask, whenSpawned, whenReceived, whenStep = () => {} }) => {
   const env = agyEnv(surrounding, folders.temp);
   const settings = settingsFor([home.folder, home.signIn]);
   const homePrefix = surrounding.HOME ?? null;
@@ -233,6 +235,7 @@ export const runAgent = async ({ program, text, folders, home, agent, tools, ear
       heard.foreign = event.toolName ?? 'unknown';
       heard.look();
     }
+    if (event.kind === 'step' && tools.includes(event.toolName)) whenStep({ index: event.index, tool: event.toolName, path: toolPath(version, event.toolName, event.parameters) });
   };
   createExclusive(paths.settings, settings);
   const order = { program, version, args: runArgs({ home: home.folder, ...paths, agent, printTimeout: limits.printTimeout, chosen }), cwd: folders.files, env, text, homePrefix, limits };

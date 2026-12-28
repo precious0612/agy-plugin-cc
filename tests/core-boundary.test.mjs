@@ -50,6 +50,7 @@ const PURE_MODULES = [
   'discovery',
   'notice-channels',
   'notice-text',
+  'progress',
   'attempt-rule',
   'task-report',
 ];

@@ -54,8 +54,16 @@ export const grantOf = ({ effective, omitted, needsApproval, input, changes }) =
   };
 };
 
-// A name comes from the project or from the caller. In a notice it must look like a name and never like a sentence of the plugin.
-const named = (text, most) => {
+/**
+ * Writes a name for a line that a person reads.
+ *
+ * WHY: a name comes from the project or from the caller. It must look like a name and never like a sentence of the plugin.
+ *
+ * @param {string} text - The name.
+ * @param {number} most - The most letters of it.
+ * @returns {string} The name without spaces and signs, cut at its end when it is longer.
+ */
+export const named = (text, most) => {
   const letters = Array.from(text.replaceAll(/[^\p{L}\p{N}._-]+/gu, '_'));
   return letters.length > most ? `${letters.slice(0, most - 1).join('')}…` : letters.join('');
 };

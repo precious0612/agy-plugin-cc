@@ -151,6 +151,8 @@ const initEvent = (line) => {
   };
 };
 
+const masked = (message) => redact(message, null).text;
+
 const denialKind = (error) => {
   if (error?.type !== 'TOOL_ERROR') return null;
   const reason = (text(error.message) ?? '').replace(PERMISSION_ERROR_PREFIX, '');
@@ -168,6 +170,7 @@ const stepEvent = (line) => {
   const error = object(tool.error) ?? object(step.error);
   const lowered = rawStepType?.toLowerCase();
   const kindOfDenial = denialKind(error);
+  const message = text(error?.message);
   return {
     kind: 'step',
     index: number(step.step_index),
@@ -178,7 +181,8 @@ const stepEvent = (line) => {
     toolName: text(step.tool_name) ?? text(tool.name),
     parameters: object(tool.parameters),
     output: tool.output ?? null,
-    error: error ? { type: text(error.type), message: text(error.message) } : null,
+    // WHY: an error can repeat what a tool met, such as a token in a path, so only its masked text goes on from here.
+    error: error ? { type: text(error.type), message: message && masked(message) } : null,
     denied: kindOfDenial !== null,
     deniedKind: kindOfDenial,
     textDelta: text(step.text_delta),
@@ -569,7 +573,7 @@ const streamedText = (events) => {
 
 const errorText = (value) => {
   if (value === null || value === undefined) return null;
-  return typeof value === 'string' ? value : JSON.stringify(value);
+  return masked(typeof value === 'string' ? value : JSON.stringify(value));
 };
 
 const agyErrorPayloadOf = (line) => {

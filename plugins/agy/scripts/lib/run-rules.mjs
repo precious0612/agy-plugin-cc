@@ -138,6 +138,22 @@ export const rulesFault = (answer, { permissions }) => {
 export const isAsOrdered = (first, { agent, cwd }) => first.agent === agent && first.permissionMode === MODE && first.cwd === cwd;
 
 /**
+ * Names the file of the project that a step works on, as the project names it.
+ *
+ * WHY: a path in a step is text of the model. It is shown only when it is one of the files that agy was given.
+ *
+ * @param {string | null} path - The path that the step names, if any.
+ * @param {string} files - The working folder of the run.
+ * @param {ReadonlySet<string>} given - The files that agy was given.
+ * @returns {string | null} The file, or null for anything else.
+ */
+export const projectFileOf = (path, files, given) => {
+  if (path === null) return null;
+  const place = posix.relative(posix.join(files, PROJECT), posix.resolve(files, path.replace(/^file:\/\//, '')));
+  return given.has(place) ? place : null;
+};
+
+/**
  * Tells whether a step of a run goes beyond what the run may do.
  *
  * WHY: the agent file limits what the model is offered, and nobody has proven that agy also refuses everything else.

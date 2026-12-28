@@ -14,17 +14,22 @@ import { channelsOf } from './notice-channels.mjs';
 import { noticeFor } from './notice-text.mjs';
 import { keepForm } from './prepared-form.mjs';
 import { pidAlive } from './process.mjs';
+import { progressLine } from './progress.mjs';
 import { basisOf, mayUse } from './record-trust.mjs';
 import { refuse } from './refusal.mjs';
 import { openState } from './state-root.mjs';
-import { answerIn, leftBy, partOf, placesShown } from './task-answer.mjs';
+import { stepsIn } from './steps-file.mjs';
+import { answerIn, leftBy, partOf, placesShown, runFolderOf } from './task-answer.mjs';
 import { parseTaskId, taskKey } from './task-identity.mjs';
+import { areaFolder } from './task-objects.mjs';
 import { planTask } from './task-plan.mjs';
 import { RUN } from './task-records.mjs';
 import { detailsOf, reportOf } from './task-report.mjs';
 
 const SECOND = 1000;
+const MINUTE = 60 * SECOND;
 const LOOK_AGAIN_MS = 500;
+const TELL_AGAIN_MS = 5000;
 const MOST_LISTED = 20;
 
 /** How long a caller waits when it names no time, and at most, in seconds. */
@@ -114,6 +119,7 @@ export const openTasks = (situation, port = {}) => {
       records: look.records,
       isAlive,
       left: leftBy(state, look.view, form.task.attempt),
+      steps: isAlive ? stepsIn(join(areaFolder(state, form.task.key, 'work'), runFolderOf(form.task.attempt))) : null,
       isVerified: mayUse('read_result', basis).verified,
       shown: placesShown(state, form.task.key),
       timeOf: (ms) => new Date(ms).toISOString(),
@@ -177,15 +183,30 @@ export const openTasks = (situation, port = {}) => {
     return attempt.ok ? reported(attempt) : attempt;
   };
 
-  const wait = async ({ task, seconds = WAIT.usual }, { signal }) => {
+  // Tells the person who waits how far the run is, again now and then, because a host can miss a single message.
+  const teller = (say) => {
+    let [told, toldAt] = ['', 0];
+    return (report) => {
+      if (say === null || !report.progress) return;
+      const line = progressLine(report, { language: situation.language, minutes: Math.max(0, Math.floor((now() - Date.parse(report.at.released)) / MINUTE)) });
+      if (line === told && performance.now() - toldAt < TELL_AGAIN_MS) return;
+      [told, toldAt] = [line, performance.now()];
+      // WHY: nobody waits for the message, so a client that takes none cannot hold the call beyond its time.
+      say(line).catch(() => false);
+    };
+  };
+
+  const wait = async ({ task, seconds = WAIT.usual }, { signal, say = null }) => {
     const attempt = found(task);
     if (!attempt.ok) return attempt;
+    const tell = teller(say);
     // WHY: this clock only goes forward, so a corrected time of day makes no wait longer.
     const until = performance.now() + seconds * SECOND;
     for (;;) {
       const report = reported(attempt);
       const left = until - performance.now();
       if (!report.ok || report.isOver || left <= 0 || signal.aborted) return report;
+      tell(report);
       await pause(Math.min(LOOK_AGAIN_MS, left), signal).catch(() => {});
     }
   };
