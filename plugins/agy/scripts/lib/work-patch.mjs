@@ -26,7 +26,8 @@ const sideAt = (folder, path, state) => (state === null ? null : { content: cont
 const reasonFor = (sides) => {
   const contents = sides.filter((side) => side !== null).map(({ content }) => content);
   if (contents.includes(undefined)) return 'moved';
-  return contents.every((content) => isUtf8(content)) ? null : 'no_text';
+  // WHY: git takes a file with a zero byte for no text and shows nothing of it, and then it refuses the whole patch.
+  return contents.every((content) => isUtf8(content) && !content.includes(0)) ? null : 'no_text';
 };
 
 /**

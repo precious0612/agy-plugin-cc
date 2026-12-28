@@ -42,6 +42,8 @@ test('a change outside of the right, of a barred or guarded name, or of another 
     fill(place, {
       'src/fine': 'f', outside: 'o', 'src/.env': 'TOKEN', 'src/.git/config': 'x', 'src/id_rsa': 'k', '.claude/settings.json': '{}', 'src/.GEMINI/config.toml': 'x', 'src/AGENTS.md': 'a', '.mcp.json': '{}', '.agents/hooks.json': '{}', '.gitmodules': 'm',
       'src/leads-out': { link: '../../secret' }, 'src/a\nb': 'n',
+      // Outside of the right it is a breach, whatever name it has and whatever it is.
+      '.env': 'TOKEN', 'GEMINI.md': 'g', '.git/config': 'x', 'leads-out': { link: '../secret' },
     });
     unlinkSync(join(place, 'two'));
     writeFileSync(join(place, 'CLAUDE.md'), 'do more');
@@ -50,12 +52,12 @@ test('a change outside of the right, of a barred or guarded name, or of another 
   const problems = Object.fromEntries(sealed.problems.map(({ path, problem }) => [path, problem]));
   assert.deepEqual(problems, {
     'src/leads-out': 'kind', 'src/pipe': 'kind', '.agents/hooks.json': 'guarded', '.claude/settings.json': 'guarded', '.gitmodules': 'guarded', '.mcp.json': 'guarded', 'CLAUDE.md': 'guarded', 'src/.GEMINI/config.toml': 'guarded', 'src/AGENTS.md': 'guarded',
-    outside: 'outside_right', two: 'outside_right', 'src/.env': 'barred', 'src/.git/config': 'barred', 'src/id_rsa': 'barred', 'src/a\nb': 'barred',
+    outside: 'outside_right', two: 'outside_right', '.env': 'outside_right', 'GEMINI.md': 'outside_right', '.git/config': 'outside_right', 'leads-out': 'outside_right', 'src/.env': 'barred', 'src/.git/config': 'barred', 'src/id_rsa': 'barred', 'src/a\nb': 'barred',
   });
   fill(base, { secret: 'never read' });
   const before = everythingIn(root);
   const refused = await bring();
-  assert.deepEqual([refused.code, refused.reason, everythingIn(root)], ['changes_unimportable', '15 changes may not go into the project.', before]);
+  assert.deepEqual([refused.code, refused.reason, everythingIn(root)], ['changes_unimportable', '19 changes may not go into the project.', before]);
   // The set can still be looked at.
   const found = await withChangeset(set.place, set.digest, async ({ changes, partsOf }) => Buffer.concat(Array.from(partsOf(changes.find(({ path }) => path === 'src/fine').after.sha256), (part) => Buffer.from(part))).toString());
   assert.deepEqual([found, readFileSync(set.place, 'utf8').includes('never read')], ['f', false]);
@@ -64,20 +66,29 @@ test('a change outside of the right, of a barred or guarded name, or of another 
 test('every name of a file that steers an agent is guarded, in any spelling and at any depth', () => {
   const folders = ['.claude', '.gemini', '.agents', '.agent', '_agents', '_agent', '.CLAUDE', '.agent\u017F'].flatMap((name) => [`${name}/x`, `deep/${name}/y/z`]);
   const files = ['CLAUDE.md', 'claude.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md', '.mcp.json', '.gitmodules', 'Agents.MD'].flatMap((name) => [name, `deep/${name}`]);
-  const problemsOf = (paths) => problemsWith(paths.map((path) => ({ path })), { strange: [], foreign: [], write: ['./'] });
+  const problemsOf = (paths) => problemsWith(paths.map((path) => ({ path })), { strange: [], leftOut: [], write: ['./'] });
   assert.deepEqual(problemsOf([...folders, ...files]).map(({ path }) => path), [...folders, ...files]);
   assert.deepEqual(problemsOf(['claude.txt', 'docs/claude/x', 'my-agents.md', 'src/mcp.json', '.github/x']), []);
 });
 
-test('what belongs to another repository, or to a submodule that is not there, takes no file of the run', async (t) => {
-  const { base, root, target: copy, env } = projectOf(t, { a: 'a', 'nested/n': 'n', 'module/old': 'o' });
+test('a new file that meets something in the project that the task never saw is named, and one beside it is not', () => {
+  const leftOut = [['local.json', 'ignored'], ['alias', 'link'], ['closed/', 'closed'], ['dist/', 'ignored'], ['deep/er/x', 'unreadable'], ['wanted.md', 'missing']].map(([path, reason]) => ({ path, reason }));
+  const problemsOf = (paths, before = null) => problemsWith(paths.map((path) => ({ path, before })), { strange: [], leftOut, write: ['./'] });
+  const unseen = ['local.json', 'Local.JSON', 'local.json/x', 'alias', 'alias/x', 'closed', 'closed/x/y', 'dist', 'deep', 'deep/er', 'deep/er/x'];
+  assert.deepEqual(problemsOf(unseen), unseen.map((path) => ({ path, problem: 'unseen' })));
+  assert.deepEqual(problemsOf(['local.jso', 'x/local.json', 'aliases', 'dist/new', 'dist/new/er', 'deep/x', 'deep/er/y', 'wanted.md']), []);
+  assert.deepEqual(problemsOf(['Local.JSON'], state('x')), [], 'a file that the task saw is itself, also when another name looks like it');
+});
+
+test('what the project keeps from the view, such as another repository or an ignored file, takes no file of the run', async (t) => {
+  const { base, root, target: copy, env } = projectOf(t, { a: 'a', 'nested/n': 'n', 'module/old': 'o', '.gitignore': 'local.json\n', 'local.json': 'mine', alias: { link: 'a' } });
   git(root, ['init', '-q', '--bare', 'remote.git'], env);
   git(join(root, 'nested'), ['init', '-q'], env);
   git(root, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},module`], env);
   const { manifest } = await takeView(root, ALL, { target: copy, env });
-  fill(copy, { 'remote.git/hooks/post-receive': { run: 'x' }, 'nested/new': 'n', 'module/new': 'm', new: 'fine' });
+  fill(copy, { 'remote.git/hooks/post-receive': { run: 'x' }, 'nested/new': 'n', 'module/new': 'm', new: 'fine', 'local.json': 'x', alias: 'x' });
   const { problems } = await takeChanges(copy, manifest, { write: ['./'], open: opening(emptyFile(base, 'changes')) });
-  assert.deepEqual(problems, ['module/new', 'nested/new', 'remote.git/hooks/post-receive'].map((path) => ({ path, problem: 'foreign' })));
+  assert.deepEqual(problems, ['alias', 'local.json', 'module/new', 'nested/new', 'remote.git/hooks/post-receive'].map((path) => ({ path, problem: 'unseen' })));
 });
 
 test('a new file in a folder that git ignores belongs to the project', async (t) => {

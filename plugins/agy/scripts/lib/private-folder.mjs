@@ -105,7 +105,7 @@ export const privateFolder = (path) => {
  * Turns an error of the disk into a refusal that names no path.
  *
  * @param {Error & {code?: unknown}} error - The error.
- * @param {'state_unavailable' | 'agy_folder_unavailable'} [code] - The code of the refusal.
+ * @param {'state_unavailable' | 'agy_folder_unavailable' | 'view_unavailable'} [code] - The code of the refusal.
  * @param {string} [folder] - What could not be used.
  * @returns {import('./refusal.mjs').Refusal} The refusal.
  * @throws {Error} The same error when it does not come from the disk.
@@ -116,11 +116,11 @@ export const ofDisk = (error, code = 'state_unavailable', folder = 'The data fol
 };
 
 /**
- * Runs a step on the data folder, and refuses with the code of the error when the disk does not allow it.
+ * Runs a step on the disk, by default on the data folder, and refuses with the code of the error when the disk does not allow it.
  *
  * @template T
  * @param {() => T} step - The step.
- * @param {[code?: 'state_unavailable' | 'agy_folder_unavailable', folder?: string]} as - The code of the refusal and what could not be used, as `ofDisk` takes them.
+ * @param {[code?: 'state_unavailable' | 'agy_folder_unavailable' | 'view_unavailable', folder?: string]} as - The code of the refusal and what could not be used, as `ofDisk` takes them.
  * @returns {T | import('./refusal.mjs').Refusal} The answer of the step, or a refusal that names no path.
  * @throws {Error} Every error that does not come from the disk.
  */

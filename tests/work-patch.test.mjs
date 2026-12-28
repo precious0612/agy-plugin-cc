@@ -43,8 +43,10 @@ test('what a patch cannot show is named with the reason, and the rest is shown',
     writeFileSync(join(copy, 'src/large'), large);
     writeFileSync(join(copy, 'src/.env'), 'T=1');
     writeFileSync(join(copy, 'src/fine'), 'f\n');
-  }, { meanwhile: ({ root }) => writeFileSync(join(root, 'one'), 'mine\n') });
-  assert.deepEqual([filesIn(text), Object.fromEntries(missing.map(({ path, reason }) => [path, reason]))], [['src/fine', 'src/three'], { one: 'moved', two: 'no_text', 'src/large': 'large', 'src/.env': 'problem' }]);
+    writeFileSync(join(copy, 'src/zero'), 'a\0b\n');
+    unlinkSync(join(copy, 'src/was-zero'));
+  }, { tree: { ...TREE, 'src/was-zero': 'a\0b\n' }, meanwhile: ({ root }) => writeFileSync(join(root, 'one'), 'mine\n') });
+  assert.deepEqual([filesIn(text), Object.fromEntries(missing.map(({ path, reason }) => [path, reason]))], [['src/fine', 'src/three'], { one: 'moved', two: 'no_text', 'src/zero': 'no_text', 'src/was-zero': 'no_text', 'src/large': 'large', 'src/.env': 'problem' }]);
 });
 
 test('a place that is no longer the file that the set names gives no content, whatever lies there', async (t) => {

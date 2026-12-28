@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Gives the one right to start an attempt, and hands it to a new supervisor through a pipe that only the two of them hold. No other module does that. */
 
+import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -86,6 +87,15 @@ const unbuilt = ({ effective, workspace, changes, commands }) => {
   return effective.read.length > 0 && workspace === '' ? refuse('view_unavailable', 'The request names files but no project folder.') : null;
 };
 
+// WHY: agy takes a rule for a folder and one for a file alike. A folder that is named like a file would be open to it, and what it changed there would then count as outside of the right.
+const misnamedIn = ({ workspace, effective }) => onDisk(() => {
+  const entry = effective.write.find((one) => {
+    const found = lstatSync(join(workspace, one).replace(/\/$/, ''), { throwIfNoEntry: false });
+    return found !== undefined && found.isDirectory() !== one.endsWith('/');
+  });
+  return entry === undefined ? null : refuse('invalid_request', `The right to write names ${entry}, which is ${entry.endsWith('/') ? 'no' : 'a'} folder.`, 'Name a folder with a slash at the end, like src/, and a file without one.');
+}, 'view_unavailable', 'A place that the task may change');
+
 // What would stop the supervisor later, as far as the files and the environment show it. The supervisor looks at the rules of the user again.
 const obstacleFor = (form, state, env) => {
   const { effective, workspace, task } = form;
@@ -96,6 +106,8 @@ const obstacleFor = (form, state, env) => {
   if (!isSignedIn(state)) return notSignedIn();
   const rules = effective.read.length > 0 ? closedToAgents(env.HOME ?? homedir(), workspace) : { ok: true };
   if (!rules.ok) return rules;
+  const misnamed = misnamedIn(form);
+  if (misnamed) return misnamed;
   const room = wouldFit(state, task.key, Object.values(objectsOf(form)));
   return room.ok ? null : room;
 };

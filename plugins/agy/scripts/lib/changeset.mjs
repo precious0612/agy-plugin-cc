@@ -3,7 +3,7 @@
 
 import { inOrder } from './canonical.mjs';
 import { pathCovers } from './rights.mjs';
-import { barredBy, folded } from './view-rule.mjs';
+import { barredBy, folded, foldersAbove, isHiddenBy } from './view-rule.mjs';
 
 /**
  * What is compared of a file.
@@ -26,13 +26,13 @@ import { barredBy, folded } from './view-rule.mjs';
 /**
  * What keeps a set of changes out of the project.
  *
- * - `outside_right`: the task may not change this path.
+ * - `outside_right`: the task may not change this path. This is a breach, so it is named before any other problem of the same path.
  * - `barred`: a name that never belongs to a view, such as a secret or the inner data of git.
  * - `guarded`: a file that steers an agent or its host.
- * - `foreign`: a folder that does not belong to the project, such as another repository or a submodule that is not there.
+ * - `unseen`: a new file where the project has something that the task never saw, such as an ignored file, a link or another repository.
  * - `kind`: something else than a readable file with an ordinary name.
  *
- * @typedef {{path: string, problem: 'outside_right' | 'barred' | 'guarded' | 'foreign' | 'kind'}} Problem
+ * @typedef {{path: string, problem: 'outside_right' | 'barred' | 'guarded' | 'unseen' | 'kind'}} Problem
  */
 
 // WHY: a run could give itself or the next agent more rights, or other instructions, through these files.
@@ -110,22 +110,36 @@ const isBarred = (segments) => segments.some((name, depth) => barredBy(name, { i
 const isGuarded = (segments) => segments.some((name, depth) => (depth < segments.length - 1 ? GUARDED_FOLDERS : GUARDED_FILES).has(folded(name)));
 
 /**
+ * Prepares the question whether a new file meets something in the project that the view left out: the place itself, a folder on the way to it, or something below.
+ *
+ * WHY: only a folder that git ignores takes new files. It belongs to the project, although nobody saw what it holds, and an import looks at each place again.
+ */
+const meetsOneOf = (leftOut) => {
+  const there = leftOut.filter(({ reason }) => reason !== 'missing').map(({ path, reason }) => ({ path: folded(path), takesFiles: reason === 'ignored' && path.endsWith('/') }));
+  const isInside = isHiddenBy(there.filter(({ takesFiles }) => !takesFiles).map(({ path }) => path));
+  const folders = new Set(there.flatMap(({ path }) => [path, ...foldersAbove(path)]));
+  return (path) => isInside(folded(path)) || folders.has(`${folded(path)}/`);
+};
+
+/**
  * Finds everything that keeps changes out of the project.
  *
  * @param {Change[]} changes - The changes.
  * @param {object} facts - What is known about the copy and the task.
  * @param {string[]} facts.strange - The paths in the copy that are no readable files with an ordinary name.
- * @param {string[]} facts.foreign - The folders that do not belong to the project, each with a slash at its end.
+ * @param {import('./project-view.mjs').ViewManifest['leftOut']} facts.leftOut - What the task did not get to see of the project.
  * @param {readonly string[]} facts.write - The right to write of the task.
  * @returns {Problem[]} Every problem, one for each path; none when all changes may be offered for an import.
  */
-export const problemsWith = (changes, { strange, foreign, write }) => {
-  const problemOf = (path) => {
+export const problemsWith = (changes, { strange, leftOut, write }) => {
+  const isUnseen = meetsOneOf(leftOut);
+  const problemOf = ({ path, before }) => {
     const segments = path.split('/');
     if (isBarred(segments)) return 'barred';
     if (isGuarded(segments)) return 'guarded';
-    if (foreign.some((folder) => pathCovers(folder, path))) return 'foreign';
-    return write.some((entry) => pathCovers(entry, path)) ? null : 'outside_right';
+    return before === null && isUnseen(path) ? 'unseen' : null;
   };
-  return [...strange.map((path) => ({ path, problem: 'kind' })), ...changes.map(({ path }) => ({ path, problem: problemOf(path) }))].filter(({ problem }) => problem !== null);
+  return [...strange.map((path) => ({ path, problem: 'kind' })), ...changes.map((change) => ({ path: change.path, problem: problemOf(change) }))]
+    .map(({ path, problem }) => ({ path, problem: write.some((entry) => pathCovers(entry, path)) ? problem : 'outside_right' }))
+    .filter(({ problem }) => problem !== null);
 };

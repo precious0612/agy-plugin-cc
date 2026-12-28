@@ -15,8 +15,6 @@ import { isHiddenBy } from './view-rule.mjs';
 
 const MOST_DEPTH = 100;
 const OWNER_CAN_RUN = 0o100n;
-// WHY: the run did not see these folders, because they are other repositories or submodules that are not there. A file that it put there would land in them.
-const NOT_OF_THE_PROJECT = Object.freeze(['git', 'repository', 'unknown']);
 
 /**
  * The most that is read of a copy, unless a deployment sets other limits. A run can add files, so this is more than a view holds at its start.
@@ -108,8 +106,7 @@ export const takeChanges = async (copy, manifest, { write, open, limits = {} }) 
     const isHidden = isHiddenBy(strange);
     // Nobody can tell what became of a file in a place that cannot be read, so it is not called deleted.
     const changes = changesBetween(manifest.files.filter(({ path }) => !isHidden(path)), files);
-    const foreign = manifest.leftOut.filter(({ path, reason }) => path.endsWith('/') && NOT_OF_THE_PROJECT.includes(reason)).map(({ path }) => path);
-    const problems = problemsWith(changes, { strange, foreign, write });
+    const problems = problemsWith(changes, { strange, leftOut: manifest.leftOut, write });
     const set = { base: manifest.digest, changes, problems };
     const file = open(roomFor(set));
     if (!file.ok) return file;

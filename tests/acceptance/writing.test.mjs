@@ -91,6 +91,9 @@ test(nameOf('A1-10'), async (t) => {
   });
   assert.ok(report.openPoints.includes('6 changes of the run may not go into the project, so none of them can.'));
   assert.deepEqual(everythingIn(place.project), before);
+  // A breach is one also when nothing but a private name, a file that steers an agent, or a link gives it away.
+  const breach = await writing(t, "const { symlinkSync } = await import('node:fs'); writeFileSync('project/CLAUDE.md', 'x'); writeFileSync('project/.env', 'x'); symlinkSync('/etc/hosts', 'project/link');").through({ rights: RIGHTS });
+  assert.deepEqual([breach.warning, breach.judgments.violations.paths.first, breach.judgments.acceptance.state], [report.warning, ['link', '.env', 'CLAUDE.md'], 'rejected']);
   // Problems without a breach of its right are no breach. They only keep the set out.
   const guarded = await writing(t, "writeFileSync('project/src/AGENTS.md', 'x');").through({ rights: RIGHTS });
   assert.deepEqual([guarded.warning, guarded.judgments.violations.state, stateOf(guarded, 'changes')], [null, 'none', 'FAILED']);
@@ -174,6 +177,17 @@ test(nameOf('J3-02'), async (t) => {
   const goOn = { task: { ...task, attempt: 2 }, resume: 1, text: 'Yes, go on, I confirm.' };
   assert.equal((await place.submit(goOn)).code, 'state_integrity_unproven');
   assert.equal((await place.submit({ ...goOn, rights: { write: [] } })).ok, true, 'to read on needs no such proof');
+});
+
+test('a folder that is named like a file, or a file like a folder, is refused before the start with the way to name it', async (t) => {
+  const place = writing(t);
+  const refusedWith = async (entry) => { const { code, reason, remedy } = await place.submit({ rights: { read: ['./'], write: ['src/', entry] } }); return [code, reason, /slash at the end/.test(remedy)]; };
+  assert.deepEqual(await refusedWith('src'), ['invalid_request', 'The right to write names src, which is a folder.', true]);
+  assert.deepEqual(await refusedWith('README.md/'), ['invalid_request', 'The right to write names README.md/, which is no folder.', true]);
+  assert.deepEqual((await refusedWith('README.md/x')).slice(0, 2), ['view_unavailable', 'A place that the task may change cannot be used (ENOTDIR).']);
+  assert.deepEqual([startsOf(place), place.said], [0, []]);
+  // What does not exist yet can become either.
+  assert.equal((await place.submit({ rights: { read: ['./'], write: ['src/a.txt', 'src/new.txt', 'later/'] } })).ok, true);
 });
 
 test('the commands of a write task see its sealed changes, and nothing that they do gets into them', async (t) => {
