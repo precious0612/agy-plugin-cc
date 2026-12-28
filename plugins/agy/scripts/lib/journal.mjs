@@ -9,6 +9,7 @@ import { EMPTY_HEAD, linked } from './record-chain.mjs';
 import { refuse } from './refusal.mjs';
 import { LIMITS } from './space-rule.mjs';
 import { createLinked, flushFolder, readChecked } from './state.mjs';
+import { areaFolder, journalFolder, tasksFolder } from './task-places.mjs';
 import { emptyView, follow, hasRoom, isTaskRecord } from './task-records.mjs';
 
 const VERSION = 1;
@@ -38,7 +39,7 @@ const factsOf = ({ uid, mode, mtimeMs, ctimeMs }) => ({ uid, mode, modified: mti
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @returns {string[]} The keys.
  */
-export const taskKeysIn = (state) => namesIn(join(state.folder, 'tasks')).filter((name) => TASK_FOLDER.test(name));
+export const taskKeysIn = (state) => namesIn(tasksFolder(state)).filter((name) => TASK_FOLDER.test(name));
 
 /**
  * What one look at a journal shows.
@@ -94,9 +95,7 @@ const NOTHING_KNOWN = Object.freeze({ count: 0, head: EMPTY_HEAD });
  * @returns {Readonly<Journal>} The journal.
  */
 export const openJournal = (state, key, { limits = LIMITS, memory = NOTHING_KNOWN } = {}) => {
-  const tasks = join(state.folder, 'tasks');
-  const own = join(tasks, key);
-  const folder = join(own, 'journal');
+  const [tasks, own, folder] = [tasksFolder(state), areaFolder(state, key, 'state'), journalFolder(state, key)];
   const written = new Set();
   // INVARIANT: a head that was seen once must stay a part of the chain as long as this program runs.
   let known = memory;

@@ -66,6 +66,17 @@ export const placeOf = (code) => BY_CODE.get(code) ?? null;
 /** @type {readonly Reached[]} */
 const REACHED = Object.freeze(['nothing', 'question', 'version', 'rules', 'task', 'text', 'answer']);
 
+/**
+ * Tells whether every program of agy is known to have ended.
+ *
+ * WHY: only a run for the task is watched so closely that its end is proven. A question to agy ends
+ * with a kill of its process group, and a program that had left the group would go unseen.
+ *
+ * @param {{state: string, reached?: Reached, writers?: 'stopped' | 'unproven'}} report - What became of a run.
+ * @returns {boolean} True also when agy was never started.
+ */
+export const hasAgentEnded = ({ state, reached = 'nothing', writers }) => (state === 'ran' ? writers === 'stopped' : reached === 'nothing');
+
 /** What agy needs, in the order in which a start comes to it. Each part is `tried` from one point of an attempt on and `proven` from another one. */
 export const PARTS = Object.freeze([
   { part: 'program', tried: 'question', proven: 'version', about: 'The program of agy, from version 1.6.1 on.' },

@@ -57,7 +57,7 @@ test('the answer is kept before the first command starts, and nothing about a co
   assert.deepEqual([checkOf(report, 'commands'), report.openPoints.filter((point) => /command/.test(point))], ['FAILED', ['1 of 2 announced commands were stopped before their own end.', '1 of 2 announced commands did not run: the command was cancelled before its start.']]);
   // Without what the commands left, the answer still counts, and nobody claims to know about them.
   const tasks = join(place.data, 'state', 'tasks');
-  writeFileSync(join(tasks, readdirSync(tasks)[0], 'commands-1.json'), '{}');
+  writeFileSync(join(tasks, readdirSync(tasks)[0], 'exchange', 'commands-1.json'), '{}');
   const without = await place.call('result', { task });
   assert.deepEqual([without.state, without.answer.isWhole, without.run.commands.map(({ started }) => started), without.output], ['completed', true, [null, null], null]);
   assert.deepEqual([checkOf(without, 'commands'), without.openPoints.includes('What became of the announced commands is not known.')], ['INCONCLUSIVE', true]);

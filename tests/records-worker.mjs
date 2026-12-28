@@ -12,9 +12,9 @@ const now = () => Date.now();
 const journal = openJournal(state, form.task.key, { limits });
 
 const ACTS = {
-  objects: (index) => addObject(state, journal, { area: 'work', path: `${name}-${index}`, class: 'exchange', shape: 'file', bytes: 100, entries: 1 }, { limits, now }),
+  objects: (index) => addObject(state, journal, { class: 'exchange', path: `${name}-${index}`, shape: 'file', bytes: 100, entries: 1 }, { limits, now }),
   records: (index) => journal.append(() => ({ record: { kind: 'receipt', form: form.digest, action: `${name}_${index}`, at: now() } })),
-  same: () => journal.append(({ view }) => (view.objects.length > 0 ? { ok: false, code: 'seen' } : { record: { kind: 'object_registered', at: now(), object: '0'.repeat(16), area: 'work', path: 'one', class: 'log', shape: 'file', bytes: 1, entries: 1 } })),
+  same: () => journal.append(({ view }) => (view.objects.length > 0 ? { ok: false, code: 'seen' } : { record: { kind: 'object_registered', at: now(), object: '0'.repeat(16), class: 'log', path: 'one', shape: 'file', bytes: 1, entries: 1, needs: [] } })),
   form: () => keepForm(journal, form, { now }),
 };
 

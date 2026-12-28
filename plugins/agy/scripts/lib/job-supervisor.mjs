@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { layOut, runAgent } from './agent-run.mjs';
 import { openHome } from './agy-home.mjs';
-import { BATCH_SECONDS, runBatch } from './command-batch.mjs';
+import { BATCH_SECONDS, haveEnded, runBatch } from './command-batch.mjs';
+import { hasAgentEnded } from './diagnosis.mjs';
 import { faultOf } from './outcome.mjs';
 import { isStale, presentProblem } from './grant.mjs';
 import { openJournal } from './journal.mjs';
@@ -15,22 +16,25 @@ import { conversationOf } from './attempt-rule.mjs';
 import { storedOrNull } from './path-trust.mjs';
 import { writeChanges } from './project-changes.mjs';
 import { VIEW_LIMITS, takeView } from './project-view.mjs';
+import { withoutTexts } from './redact-logs.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
 import { CHANGES, CONTEXT, LIST, PATCH, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
 import { openState } from './state-root.mjs';
 import { stepKeeper } from './steps-file.mjs';
 import { bounds, capOf } from './supervision.mjs';
-import { answerFileOf, runFolderOf } from './task-answer.mjs';
-import { addObject, sealContent, sealObject } from './task-objects.mjs';
+import { addObject, measureObject, sealContent, sealObject } from './task-objects.mjs';
+import { answerOf, logOf, objectAt, objectPlace, runOf } from './task-places.mjs';
 import { RUN } from './task-records.mjs';
 import { closedToAgents } from './user-rules.mjs';
+import { emptyCopy } from './view-copy.mjs';
 
 const MIB = 1024 * 1024;
 const SECOND = 1000;
 
-// What agy may write, and what is kept of its answer. Both are upper sizes that count against the limits of the installation until the real ones are known.
-const RUN_FOLDER = Object.freeze({ area: 'work', class: 'run', shape: 'tree', bytes: 32 * MIB, entries: 1000 });
-const ANSWER = Object.freeze({ area: 'state', class: 'exchange', shape: 'file', bytes: 64 * MIB, entries: 1 });
+// What agy may write, and what is kept of its answer and its log. These are upper sizes that count against the limits of the installation until the real ones are known.
+const RUN_ROOM = Object.freeze({ bytes: 32 * MIB, entries: 1000 });
+const ANSWER_ROOM = Object.freeze({ bytes: 64 * MIB, entries: 1 });
+const LOG_ROOM = Object.freeze({ bytes: MIB / 2, entries: 1 });
 
 const readsFiles = ({ effective }) => effective.read.length > 0;
 
@@ -43,8 +47,8 @@ const readsFiles = ({ effective }) => effective.read.length > 0;
 export const objectsOf = (form) => {
   const copy = readsFiles(form) ? VIEW_LIMITS : { bytes: 0, files: 0 };
   return {
-    answer: { ...ANSWER, path: answerFileOf(form.task.attempt) },
-    folder: { ...RUN_FOLDER, path: runFolderOf(form.task.attempt), bytes: RUN_FOLDER.bytes + copy.bytes, entries: RUN_FOLDER.entries + copy.files },
+    answer: { ...answerOf(form.task.attempt), ...ANSWER_ROOM },
+    folder: { ...runOf(form.task.attempt), bytes: RUN_ROOM.bytes + copy.bytes, entries: RUN_ROOM.entries + copy.files },
   };
 };
 
@@ -100,19 +104,22 @@ export const endOf = (report, schema = null) => {
   return fault === null ? { outcome: 'completed', code: 'ok' } : caused('failed', fault);
 };
 
+// The place of the copy of the project in the folder of a run.
+const projectIn = (folder) => join(folder, 'files', PROJECT);
+
 /**
  * Puts the copy of the project, the list of its files and what changed in it into the working folder of agy.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @param {{folder: string, files: string}} folders - The folder of the run and the working folder in it.
  * @param {Record<string, string | undefined>} env - The surrounding environment.
- * @returns {Promise<{ok: true, manifest: import('./project-view.mjs').ViewManifest, shown: object | null} | import('./refusal.mjs').Refusal>} What the copy holds and what stayed out, and the changes with the moment since which they count, or null when nobody asked for them; or the refusal.
+ * @returns {Promise<{ok: true, manifest: import('./project-view.mjs').ViewManifest, shown: object | null} | (import('./refusal.mjs').Refusal & {manifest?: import('./project-view.mjs').ViewManifest})>} What the copy holds and what stayed out, and the changes with the moment since which they count, or null when nobody asked for them; or the refusal, with what the copy holds already.
  */
 const copyProject = async ({ workspace, effective: { read }, named, changes }, { folder, files }, env) => {
   const rules = closedToAgents(env.HOME ?? homedir(), workspace);
   if (!rules.ok) return rules;
   const { closed } = rules;
-  const target = join(files, PROJECT);
+  const target = projectIn(folder);
   mkdirSync(target, { mode: 0o700 });
   const view = await takeView(workspace, { read, named, extensions: false, closed }, { target, env });
   if (!view.ok) return view;
@@ -120,13 +127,13 @@ const copyProject = async ({ workspace, effective: { read }, named, changes }, {
   writeFileSync(join(files, LIST), manifest.files.map(({ path }) => `${path}\n`).join(''), { mode: 0o600 });
   if (changes === null) return { ok: true, manifest, shown: null };
   const shown = await writeChanges({ root: storedOrNull(workspace), read, closed, manifest }, changes, { copy: target, list: join(files, CHANGES), patch: join(files, PATCH), scratch: join(folder, 'compared') }, { env });
-  return shown.ok ? { ok: true, manifest, shown: { since: shown.since, list: shown.changes } } : shown;
+  return shown.ok ? { ok: true, manifest, shown: { since: shown.since, list: shown.changes } } : { ...shown, manifest };
 };
 
 /**
  * Puts everything in place that agy finds at its start, and proves the isolation for exactly these places.
  *
- * @returns {Promise<{ok: true, order: object, isolation: import('./agent-isolation.mjs').Isolation, given: object} | import('./refusal.mjs').Refusal>} The parts of the run, and what the model service can get to see; or the refusal, after which nothing starts.
+ * @returns {Promise<({ok: true, order: object, isolation: import('./agent-isolation.mjs').Isolation, given: object} | import('./refusal.mjs').Refusal) & {manifest?: import('./project-view.mjs').ViewManifest | null}>} The parts of the run, and what the model service can get to see; or the refusal, after which nothing starts. With what the copy of the project holds, if there is one.
  */
 const prepareRun = async ({ form, texts, program, conversation }, folder, { state, isolate, env }) => {
   const folders = layOut(folder);
@@ -134,6 +141,7 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
   const hasProject = readsFiles(form);
   const view = hasProject ? await copyProject(form, folders, env) : { ok: true, manifest: null, shown: null };
   if (!view.ok) return view;
+  const { manifest } = view;
   const kept = (path, text) => {
     if (text !== null) writeFileSync(path, text, { mode: 0o600, flag: 'wx' });
     return text === null ? null : path;
@@ -141,25 +149,48 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
   const context = kept(join(folders.files, CONTEXT), texts.context);
   const schema = kept(join(folders.settings, 'answer-schema.json'), texts.outputSchema);
   const agent = agentOf({ conversation: conversation.first, files: folders.files, hasProject, hasContext: context !== null, since: view.shown?.since.about });
-  const earlier = conversation.ran.map((one) => join(dirname(folder), runFolderOf(one), 'files'));
+  const earlier = conversation.ran.map((one) => join(objectPlace(state, key, runOf(one)), 'files'));
   const opened = openHome(state, key, agent);
-  if (!opened.ok) return opened;
+  if (!opened.ok) return { ...opened, manifest };
   const { home } = opened;
   const reserved = [storedOrNull(env.HOME ?? homedir()), dirname(state.folder)];
   const isolation = await isolate({ program: program.path, folders, home, stateFolder: state.folder, reserved });
-  if (!isolation.ok) return isolation;
+  if (!isolation.ok) return { ...isolation, manifest };
   return {
     ok: true,
+    manifest,
     order: { program, folders, home, agent: agent.name, tools: TOOLS, earlier, chosen: { ...form.options, schema, conversation: form.resume?.conversation ?? null } },
     isolation,
-    given: { ...form.input, instructions: agent.text, tools: TOOLS, project: view.manifest, changes: view.shown, isolation: { provider: isolation.provider, limits: isolation.limits } },
+    given: { ...form.input, instructions: agent.text, tools: TOOLS, project: manifest, changes: view.shown, isolation: { provider: isolation.provider, limits: isolation.limits } },
   };
 };
 
-// WHY: the answer is kept before this, and no fault of a command takes it back. Without results the report says that nobody knows what became of the commands.
-const runCommands = async (form, { order, given }, port) => {
-  if (form.commands.length === 0) return;
-  await runBatch(form, { from: join(order.folders.files, PROJECT), manifest: given.project }, port).catch(() => null);
+const pathsIn = (manifest) => (manifest?.files ?? []).map(({ path }) => path);
+
+/**
+ * Runs the announced commands. The answer is kept before this, and no fault of a command takes it back.
+ *
+ * @returns {Promise<boolean>} Whether every program of them is known to have ended. Without results the report says that nobody knows what became of the commands.
+ */
+const runCommands = async (form, shown, port) => {
+  try {
+    return haveEnded(await runBatch(form, shown, port) ?? []);
+  } catch {
+    return false;
+  }
+};
+
+// The texts of an attempt that its log must not repeat.
+const textsIn = ({ text, context }, { facts }) => {
+  const { response = null, responseText = null, structuredOutput = null } = facts ?? {};
+  return [text, context, response, responseText, structuredOutput && JSON.stringify(structuredOutput)];
+};
+
+// Keeps the log of agy without what it repeats of the task. Without room for it the run has no log, and nothing else changes.
+const keepLog = ({ state, journal, now }, form, { log, texts, homePrefix }) => {
+  if (log === null) return;
+  const file = addObject(state, journal, { ...logOf(form.task.attempt), ...LOG_ROOM }, { now });
+  if (file.ok) sealContent(state, journal, file, withoutTexts(log, texts, homePrefix), { now });
 };
 
 /**
@@ -212,12 +243,15 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
 
     // WHY: room for the answer is taken first. A shortage then refuses the start, instead of losing what the model has already said.
     const objects = objectsOf(form);
-    const answer = addObject(state, journal, objects.answer, { now });
+    const before = journal.look();
+    const conversation = conversationOf(before, attempt);
+    // WHY: each answer names only the one before it in its conversation, and that one names the next, so all of them hold together.
+    const needs = conversation.ran.slice(-1).flatMap((one) => objectAt(before.view, answerOf(one))?.object ?? []);
+    const answer = addObject(state, journal, { ...objects.answer, needs }, { now });
     if (!answer.ok) return ended('refused', answer.code);
     const folder = addObject(state, journal, objects.folder, { now });
-    const conversation = conversationOf(journal.look(), attempt);
     const ready = folder.ok ? await prepareRun({ form, texts, program, conversation }, folder.path, { state, isolate, env }) : folder;
-    const report = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {
+    const { log = null, ...report } = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {
       isolation: ready.isolation,
       env,
       ask,
@@ -226,12 +260,18 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
       whenStep: stepKeeper(folder.path, { files: ready.order.folders.files, given: new Set(ready.given.project?.files.map(({ path }) => path)) }),
     }) : { state: 'refused', code: ready.code, reason: ready.reason, remedy: ready.remedy };
     const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
-    // WHY: a folder in which something may still write has no final content, so it stays open.
-    if (folder.ok && (report.state !== 'ran' || report.writers === 'stopped')) sealObject(state, journal, folder.object, { now });
     const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
-    if (!kept.ok) return ended('failed', 'answer_not_kept');
-    if (end.outcome === 'completed') await runCommands(form, ready, { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch });
-    return ended(end.outcome, end.code);
+    keepLog({ state, journal, now }, form, { log, texts: textsIn(texts, report), homePrefix: env.HOME ?? null });
+    const agentHasEnded = hasAgentEnded(report);
+    const mayRun = kept.ok && end.outcome === 'completed' && form.commands.length > 0;
+    // WHY: the folder was reserved with its upper size, and beside that the commands would have no room for a copy of their own.
+    if (mayRun && agentHasEnded) measureObject(state, journal, folder.object);
+    const haveCommandsEnded = !mayRun || await runCommands(form, { from: projectIn(folder.path), manifest: ready.manifest, answer: answer.object }, { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), agentHasEnded, ask, now, ...batch });
+    // The copy goes only once every program of the attempt has provably ended and the answer is kept, which holds the list of the files with their digests.
+    if (folder.ok && agentHasEnded && haveCommandsEnded && kept.ok) emptyCopy(projectIn(folder.path), pathsIn(ready.manifest));
+    // WHY: a folder in which a run may still write has no final content, so it stays open. After a mere question it is sealed all the same, or the room that was reserved for a whole run would stay taken.
+    if (folder.ok && (agentHasEnded || report.state !== 'ran')) sealObject(state, journal, folder.object, { now });
+    return kept.ok ? ended(end.outcome, end.code) : ended('failed', 'answer_not_kept');
   } catch (error) {
     ended('failed', 'supervisor_error');
     throw error;

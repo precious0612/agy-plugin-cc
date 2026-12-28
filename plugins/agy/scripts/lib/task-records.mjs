@@ -2,6 +2,7 @@
 /** @file Defines every record that the journal of a task can hold, and folds them into what they say together. */
 
 import { isSealedForm } from './submission.mjs';
+import { CLASSES, collide } from './task-places.mjs';
 
 /** The most bytes that a record takes which closes something: the creation, the seal or the withdrawal of an object, a cancel, and the end of a run. */
 export const CLOSING_BYTES = 1024;
@@ -9,14 +10,14 @@ export const CLOSING_BYTES = 1024;
 /** How a run can end. A stopped one was ended by a rule of the component, a refused one never reached the agent. */
 export const OUTCOMES = Object.freeze(['completed', 'failed', 'cancelled', 'stopped', 'refused']);
 
-/** The kinds of material that a task can own. */
-export const CLASSES = Object.freeze(['exchange', 'log', 'snapshot', 'copy', 'changeset', 'run', 'recovery']);
+const MOST_NEEDS = 16;
 
 const isWhole = (value) => Number.isSafeInteger(value) && value >= 0;
 const isCount = (value) => isWhole(value) && value >= 1;
 const isDigest = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const isAction = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value);
 const isObject = (value) => typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
+const areObjects = (value) => Array.isArray(value) && value.length <= MOST_NEEDS && new Set(value).size === value.length && value.every((one) => isObject(one));
 const isInode = (value) => typeof value === 'string' && /^\d{1,20}$/.test(value);
 const isVersion = (value) => typeof value === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(value);
 const isOneOf = (values) => (value) => values.includes(value);
@@ -29,9 +30,9 @@ const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{
 /**
  * One record of a task.
  *
- * An object is a file or folder that the task owns: it is registered with its place and its upper
- * size, then created, then sealed with its real size and digest; or it is withdrawn before it
- * exists. A record on a form names the form by its digest. A notice names its channel, the moment
+ * An object is a file or folder that the task owns: it is registered with its kind, its path in the
+ * folder of that kind, its upper size and the objects that it cannot do without, then created, then
+ * sealed with its real size and digest; or it is withdrawn before it exists. A record on a form names the form by its digest. A notice names its channel, the moment
  * when it was complete, and what the channel itself needs to judge it. A start and a cancel also name the task
  * and the attempt, so the same attempt cannot start again under a form that was sealed anew.
  *
@@ -50,7 +51,7 @@ const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{
  *   | {kind: 'spawned', form: string, task: string, attempt: number, at: number, pid: number, version: string}
  *   | {kind: 'received', form: string, task: string, attempt: number, at: number, bytes: number, digest: string}
  *   | {kind: 'ended', form: string, task: string, attempt: number, at: number, outcome: string, code: string}
- *   | {kind: 'object_registered', at: number, object: string, area: 'state' | 'work', path: string, class: string, shape: 'file' | 'tree', bytes: number, entries: number}
+ *   | {kind: 'object_registered', at: number, object: string, class: string, path: string, shape: 'file' | 'tree', bytes: number, entries: number, needs: string[]}
  *   | {kind: 'object_created', at: number, object: string, dev: string, ino: string}
  *   | {kind: 'object_sealed', at: number, object: string, bytes: number, entries: number, taken: number, digest: string}
  *   | {kind: 'object_withdrawn', at: number, object: string}} TaskRecord
@@ -70,7 +71,7 @@ const FIELDS = new Map(Object.entries({
   spawned: { ...ATTEMPT, pid: isCount, version: isVersion },
   received: { ...ATTEMPT, bytes: isWhole, digest: isDigest },
   ended: { ...ATTEMPT, outcome: isOneOf(OUTCOMES), code: isAction },
-  object_registered: { at: isWhole, object: isObject, area: isOneOf(['state', 'work']), path: isPlace, class: isOneOf(CLASSES), shape: isOneOf(['file', 'tree']), bytes: isWhole, entries: isCount },
+  object_registered: { at: isWhole, object: isObject, class: isOneOf(CLASSES), path: isPlace, shape: isOneOf(['file', 'tree']), bytes: isWhole, entries: isCount, needs: areObjects },
   object_created: { at: isWhole, object: isObject, dev: isInode, ino: isInode },
   object_sealed: { at: isWhole, object: isObject, bytes: isWhole, entries: isCount, taken: isWhole, digest: isDigest },
   object_withdrawn: { at: isWhole, object: isObject },
@@ -94,13 +95,13 @@ export const isTaskRecord = (record) => {
  *
  * @typedef {object} TaskObject
  * @property {string} object - The id.
- * @property {'state' | 'work'} area - Whether it lies among the control records or where a run may write.
- * @property {string} path - The place inside the area.
- * @property {string} class - The kind of material.
+ * @property {string} class - The kind of material, which decides its folder.
+ * @property {string} path - The place inside of that folder.
  * @property {'file' | 'tree'} shape - A single file, or a folder with everything below it.
  * @property {'registered' | 'created' | 'sealed' | 'withdrawn'} state - How far it got.
  * @property {number} bytes - The upper size.
  * @property {number} entries - The upper number of files, folders and links.
+ * @property {readonly string[]} needs - The objects of the task that this one cannot do without.
  * @property {{dev: string, ino: string} | null} identity - The identity on the disk, once it exists.
  * @property {{bytes: number, entries: number, taken: number, digest: string} | null} sealed - What the seal noted: the logical size, the number of entries, the bytes that count against the limits, and the digest of the content.
  */
@@ -136,9 +137,6 @@ const stageOf = (view, attempt) => view.runs.find((run) => run.attempt === attem
  * @returns {boolean} True for a released attempt without an end.
  */
 export const isAtWork = ({ runs }) => runs.some(({ stage }) => stage !== 'ended');
-
-const isWithin = (one, other) => one === other || one.startsWith(`${other}/`);
-const collide = (one, other) => one.area === other.area && (isWithin(one.path, other.path) || isWithin(other.path, one.path));
 
 const onObject = (from, change) => (view, record) => {
   const found = view.objects.find(({ object }) => object === record.object);
@@ -183,12 +181,12 @@ const EFFECTS = {
     const { problem } = onAttempt(view, record);
     return problem ? { problem } : { view: { ...view, cancelled: [...view.cancelled, record.attempt] } };
   },
-  object_registered: (view, { object, area, path, class: kind, shape, bytes, entries }) => {
+  object_registered: (view, { object, class: kind, path, shape, bytes, entries, needs }) => {
     if (view.forms.length === 0) return { problem: 'An object belongs to no prepared form.' };
-    if (area === 'state' && isWithin(path, 'journal')) return { problem: 'An object lies among the records.' };
-    const place = { area, path };
-    if (view.objects.some((other) => other.object === object || (other.state !== 'withdrawn' && collide(other, place)))) return { problem: 'Another object has this place.' };
-    return { view: { ...view, objects: [...view.objects, { object, area, path, class: kind, shape, state: 'registered', bytes, entries, identity: null, sealed: null }] } };
+    const present = view.objects.filter(({ state }) => state !== 'withdrawn');
+    if (view.objects.some((other) => other.object === object) || present.some((other) => collide(other, { class: kind, path }))) return { problem: 'Another object has this place.' };
+    if (!needs.every((one) => present.some((other) => other.object === one))) return { problem: 'An object needs another one that does not exist.' };
+    return { view: { ...view, objects: [...view.objects, { object, class: kind, path, shape, state: 'registered', bytes, entries, needs, identity: null, sealed: null }] } };
   },
   object_created: onObject(['registered'], ({ dev, ino }) => ({ state: 'created', identity: { dev, ino } })),
   object_sealed: onObject(['created'], ({ bytes, entries, taken, digest }) => ({ state: 'sealed', sealed: { bytes, entries, taken, digest } })),

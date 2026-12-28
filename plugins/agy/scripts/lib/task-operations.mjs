@@ -2,7 +2,7 @@
 /** @file Carries out what a caller can do with its tasks: start one after its notice, wait for it, look at it, take its answer and cancel it. */
 
 import { lstatSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,9 +19,9 @@ import { basisOf, mayUse } from './record-trust.mjs';
 import { refuse } from './refusal.mjs';
 import { openState } from './state-root.mjs';
 import { stepsIn } from './steps-file.mjs';
-import { answerIn, leftBy, partOf, placesShown, runFolderOf } from './task-answer.mjs';
+import { answerIn, leftBy, partOf, placesShown } from './task-answer.mjs';
 import { parseTaskId, taskKey } from './task-identity.mjs';
-import { areaFolder } from './task-objects.mjs';
+import { journalFolder, objectPlace, runOf } from './task-places.mjs';
 import { planTask } from './task-plan.mjs';
 import { RUN } from './task-records.mjs';
 import { detailsOf, reportOf } from './task-report.mjs';
@@ -119,7 +119,7 @@ export const openTasks = (situation, port = {}) => {
       records: look.records,
       isAlive,
       left: leftBy(state, look.view, form.task.attempt),
-      steps: isAlive ? stepsIn(join(areaFolder(state, form.task.key, 'work'), runFolderOf(form.task.attempt))) : null,
+      steps: isAlive ? stepsIn(objectPlace(state, form.task.key, runOf(form.task.attempt))) : null,
       isVerified: mayUse('read_result', basis).verified,
       shown: placesShown(state, form.task.key),
       timeOf: (ms) => new Date(ms).toISOString(),
@@ -242,7 +242,7 @@ export const openTasks = (situation, port = {}) => {
     return { ...reported(attempt), cancel: noted.cancel ?? 'requested' };
   };
 
-  const changedAt = (state, key) => lstatSync(join(state.folder, 'tasks', key, 'journal'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  const changedAt = (state, key) => lstatSync(journalFolder(state, key), { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
   const entryOf = (attempt) => {
     const { task: { id, attempt: number }, workspace, template } = attempt.form;

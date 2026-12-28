@@ -8,8 +8,11 @@ import { test } from 'node:test';
 import { runBatch } from '../plugins/agy/scripts/lib/command-batch.mjs';
 import { takeView } from '../plugins/agy/scripts/lib/project-view.mjs';
 import { note } from '../plugins/agy/scripts/lib/space.mjs';
+import { addObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { answerOf, batchOf, objectAt, objectPlace } from '../plugins/agy/scripts/lib/task-places.mjs';
 import { STAND_IN } from './executor-stage.mjs';
 import { installed } from './start-stage.mjs';
+import { filesBelow } from './view-stage.mjs';
 
 // A finished attempt with the copy that agy read. `noted` tells which commands ran, from outside of their copy.
 const finished = async (t, commands) => {
@@ -20,9 +23,11 @@ const finished = async (t, commands) => {
   writeFileSync(join(place.project, 'note.sh'), `echo "$1" >> '${path}'\n`);
   const { manifest } = await takeView(place.project, { read: ['./'], named: [], extensions: false }, { target: from, env: place.env });
   const { state, journal, form, home } = place;
-  const batch = (port = {}, shown = { from, manifest }) => runBatch(form, shown, { state, journal, tools: { toolchain: [], searchPath: [] }, home, ask: () => 'go', now: Date.now, confinement: STAND_IN, ...port });
-  const folder = () => journal.look().view.objects.find(({ path: at }) => at === 'commands-1')?.state;
-  return { ...place, from, batch, folder, noted: () => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : []) };
+  const { object: answer } = addObject(state, journal, { ...answerOf(1), bytes: 1000, entries: 1 }, { now: Date.now });
+  const batch = (port = {}) => runBatch(form, { from, manifest, answer }, { state, journal, tools: { toolchain: [], searchPath: [] }, home, agentHasEnded: true, ask: () => 'go', now: Date.now, confinement: STAND_IN, ...port });
+  const folder = () => objectAt(journal.look().view, batchOf(1))?.state;
+  const copy = () => filesBelow(join(objectPlace(state, form.task.key, batchOf(1)), 'project'));
+  return { ...place, from, batch, folder, copy, noted: () => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : []) };
 };
 const codesOf = (results) => results.map(({ started, code, ended }) => (started ? ended : code));
 
@@ -59,6 +64,20 @@ test('no command starts without the proof of its confinement or without room, an
   const open = await finished(t, ['sh note.sh one']);
   assert.deepEqual(codesOf(await open.batch({ confinement: { ...STAND_IN, check: async () => ({ ok: false, reason: 'r' }) } })), ['confinement_unavailable']);
   assert.deepEqual([noted(), open.noted(), open.folder()], [[], [], 'sealed'], 'nothing can still write there');
+});
+
+test('the copy of the commands goes only when all programs of the attempt have provably ended', async (t) => {
+  const files = ['a.txt', 'note.sh', 'run.sh'];
+  // Nobody proves here that a command has ended, so its copy stays, and what it added as well.
+  const ran = await finished(t, ['echo new > made; echo changed > a.txt']);
+  assert.deepEqual(codesOf(await ran.batch()), ['exit']);
+  assert.deepEqual([ran.folder(), ran.copy(), readFileSync(join(ran.from, 'a.txt'), 'utf8')], ['created', ['a.txt', 'made', ...files.slice(1)], 'approved\n']);
+  // Without a start there is no program of a command. Then the end of agy decides.
+  for (const agentHasEnded of [true, false]) {
+    const idle = await finished(t, ['sh note.sh one']);
+    assert.deepEqual(codesOf(await idle.batch({ agentHasEnded, ask: () => 'cancel' })), ['cancelled']);
+    assert.deepEqual([idle.folder(), idle.copy(), filesBelow(idle.from)], ['sealed', agentHasEnded ? [] : files, files], String(agentHasEnded));
+  }
 });
 
 test('a cancel stops the running command and keeps the later ones from starting', async (t) => {

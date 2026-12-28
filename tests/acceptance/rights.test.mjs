@@ -10,6 +10,7 @@ import { abilitiesFor } from '../../plugins/agy/scripts/lib/abilities.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { readGrant } from '../../plugins/agy/scripts/lib/grant.mjs';
 import { supervise } from '../../plugins/agy/scripts/lib/job-supervisor.mjs';
+import { replying } from '../operations-stage.mjs';
 import { answering, seenBy } from '../run-stage.mjs';
 import { installed, situationOf } from '../start-stage.mjs';
 import { everythingIn } from '../view-stage.mjs';
@@ -49,17 +50,17 @@ test(nameOf('A3-01'), async (t) => {
 
 test(nameOf('A3-03'), async (t) => {
   const files = { 'src/a.txt': 'a', 'src/Private/key.txt': 'p', 'notes/x.txt': 'n', 'notes/y.txt': 'n', 'top.txt': 't' };
-  const place = installed(t, { files, fields: READING });
+  // The stand-in tells what it finds in its copy, because the copy is gone after the run.
+  const place = installed(t, { files, fields: READING, script: replying("process.getBuiltinModule('node:fs').readdirSync('project', { recursive: true }).sort().join()") });
   ofUser(place, {
     [CLI]: { permissions: { deny: [`read_file(${place.project}/notes/x.txt)`, 'command(rm)', 'read_url(example.com)'], ask: ['read_file(src/private)'] } },
     [SHARED]: { userSettings: { globalPermissionGrants: { deny: ['read_file(top.txt)', 'read_file(/elsewhere)'] } } },
   });
   assert.equal((await place.finish()).code, 'ok');
-  const { given } = place.answer();
+  const { given, report } = place.answer();
+  assert.equal(report.facts.response, 'notes,notes/y.txt,src,src/a.txt');
   assert.deepEqual([given.project.files.map(({ path }) => path), given.project.leftOut], [['notes/y.txt', 'src/a.txt'], ['notes/x.txt', 'src/Private/', 'top.txt'].map((path) => ({ path, reason: 'closed' }))]);
-  const folder = join(place.folderOf('work'), 'run-1', 'files');
-  assert.equal(readFileSync(join(folder, 'list.txt'), 'utf8'), 'notes/y.txt\nsrc/a.txt\n');
-  assert.ok(!existsSync(join(folder, 'project', 'src', 'Private')) && !existsSync(join(folder, 'project', 'top.txt')));
+  assert.equal(readFileSync(join(place.folderOf('work'), 'run-1', 'files', 'list.txt'), 'utf8'), 'notes/y.txt\nsrc/a.txt\n');
   // A question that agy would ask has nobody to answer it, so the run does not count as completed.
   const asking = "first(); process.stdin.resume(); emit({ event: 'step_update', step_update: { step_index: 1, state: 'ERROR', step_type: 'tool', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: 'list.txt' }, error: { type: 'TOOL_ERROR', message: 'user denied permission for read_file(list.txt)' } } } }); emit({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }); process.exit(0);";
   const { outcome, code } = await installed(t, { script: answering(asking) }).finish();

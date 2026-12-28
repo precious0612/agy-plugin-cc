@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { encodeTurn, noticeOf, toEvent, toFacts, toLogFacts, toPermissionFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
+import { encodeTurn, noticeOf, toEvent, toFacts, toPermissionFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { tableFor } from '../plugins/agy/scripts/lib/agy-tools.mjs';
 import { FIXTURES } from './helpers.mjs';
 import { forAll, randomString } from './generators.mjs';
@@ -127,17 +127,6 @@ test('any answer that is no list of rules reads as unreadable, never as a list w
     const facts = toPermissionFacts(randomString(random, '{}[]":,command data permissions scope global deny', 80));
     assert.equal(typeof facts.readable, 'boolean');
   });
-});
-
-test('the log codec keeps counts and flags only, so no unmasked log line enters the facts', () => {
-  const facts = toLogFacts('2026 effective settings: {"user":"someone"}\nworkspace /repo\nloaded 3 hooks.json files\nsilent sign-in started\nsigned in\n', '1.5.20');
-  assert.equal(facts.hooksFiles, 3);
-  assert.deepEqual(facts.signIn, { started: true, succeeded: true });
-  assert.equal(facts.effectiveSettings, null);
-  assert.equal(facts.workspace, null);
-  assert.deepEqual(facts.lines, []);
-  assert.equal(facts.effectiveSettingsSeen, true);
-  assert.equal(toLogFacts('', '1.5.20').hooksFiles, null);
 });
 
 test('toFacts adds the init facts, the response text, the census and the result error', () => {

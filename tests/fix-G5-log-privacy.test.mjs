@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks that the masked copy of a log replaces the raw one, that no cut of it leaves part of a masked value readable, at the head cut and at the tail start, and the open key block scan. */
+/** @file Checks that the masked text of a log replaces the raw one and repeats nothing of the task, that no cut of it leaves part of a masked value readable, at the head cut and at the tail start, and the open key block scan. */
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { closeSync, linkSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, linkSync, openSync, readdirSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openKeyBlock, redact } from '../plugins/agy/scripts/lib/redact.mjs';
-import { maskLog } from '../plugins/agy/scripts/lib/redact-logs.mjs';
+import { takeLog, withoutTexts } from '../plugins/agy/scripts/lib/redact-logs.mjs';
 import { forAll, randomString } from './generators.mjs';
 import { makeTempDir } from './helpers.mjs';
 
@@ -22,18 +22,17 @@ const BODY_LINES = Array.from({ length: 30 }, (_, i) => `MIIBODY${String(i).padS
 const BLOCK = `-----BEGIN RSA PRIVATE KEY-----\n${BODY_LINES.join('\n')}\n-----END RSA PRIVATE KEY-----\n`;
 const END_OF_RUN = 'I1213 end of run\n';
 
-const mask = (dir, homePrefix = null) => maskLog(join(dir, 'agy.log'), join(dir, 'agy-log.txt'), homePrefix);
+const mask = (dir, homePrefix = null) => takeLog(join(dir, 'agy.log'), homePrefix);
 
 const copyOf = (t, raw) => {
   const dir = makeTempDir(t);
   writeFileSync(join(dir, 'agy.log'), raw);
   const text = mask(dir);
-  assert.equal(readFileSync(join(dir, 'agy-log.txt'), 'utf8'), text);
-  assert.deepEqual(readdirSync(dir), ['agy-log.txt'], 'the raw log is gone');
+  assert.deepEqual(readdirSync(dir), [], 'the raw log is gone');
   return text;
 };
 
-test('only the masked copy stays, for its owner alone; without a log, or with a link, another name of a file or a pipe in its place, there is no copy', (t) => {
+test('without a log, or with a link, another name of a file or a pipe in its place, there is no text and nothing is touched', (t) => {
   assert.equal(mask(makeTempDir(t)), null);
   const outside = join(makeTempDir(t), 'secret.txt');
   writeFileSync(outside, 'outside content');
@@ -45,7 +44,38 @@ test('only the masked copy stays, for its owner alone; without a log, or with a 
   const run = makeTempDir(t);
   writeFileSync(join(run, 'agy.log'), `settings: /Users/fixture-user/.gemini\naccount ${ADDRESS} signed in\n`);
   assert.equal(mask(run, '/Users/fixture-user'), 'settings: ~/.gemini\naccount [REDACTED:email_address] signed in\n');
-  if (process.platform !== 'win32') assert.equal(statSync(join(run, 'agy-log.txt')).mode & 0o777, 0o600);
+});
+
+test('no text of the task stands whole in a log, in none of the spellings of a program that quotes it', () => {
+  const HOME = '/Users/fixture-user';
+  const signs = 'abc xyz <>&"\\\t/{}äß中\u{1f600}\n';
+  // As it is, in quotes, in quotes as Go writes them, and cut off after its beginning.
+  const quoted = (text) => JSON.stringify(text);
+  const spellings = [(text) => text, quoted, (text) => quoted(text).replaceAll('<', String.raw`\u003c`).replaceAll('>', String.raw`\u003e`).replaceAll('&', String.raw`\u0026`)];
+  forAll(400, 4711, (random) => {
+    const texts = Array.from({ length: 3 }, () => randomString(random, signs, 200).toWellFormed());
+    const [spell, repeated] = [spellings[Math.floor(random() * spellings.length)], texts[Math.floor(random() * texts.length)]];
+    if (repeated.trim() === '') return;
+    const log = `I1 begin 0123456789\nI1 prompt=${spell(repeated)}\nI1 0123456789 end\n`;
+    const kept = withoutTexts(log, [...texts, null, undefined, ''], HOME);
+    for (const one of spellings) assert.ok(!kept.includes(one(repeated.trim())), kept);
+    const own = ['I1 begin 0123456789', 'I1 0123456789 end'].filter((line) => !texts.some((text) => text.trim() !== '' && text.trim().length < 8 && line.includes(text.trim())));
+    if (texts.every((text) => text.split('\n').some((line) => line.trim().length >= 8))) for (const line of own) assert.ok(kept.includes(`${line}\n`), kept);
+  });
+  const log = `I1 start\nI1 text "Read ${HOME}/notes and tell me what is in them, please, all of i...\nI1 token [REDACTED:service_token] used\nI1 }\nI1 end`;
+  const task = `Read ${HOME}/notes and tell me what is in them, please, all of it, in one sentence.\n{\n}\nUse ghp_${'Q'.repeat(40)}.`;
+  assert.equal(withoutTexts(log.replaceAll(HOME, '~'), [task], HOME), 'I1 start\nI1 token [REDACTED:service_token] used\nI1 }\nI1 end\n[1 lines that repeat the task or the answer are not kept]\n');
+  assert.equal(withoutTexts('I1 start\n', ['Say hello.', 'Hello!'], null), 'I1 start\n', 'a log that repeats nothing stays as it is');
+  assert.equal(withoutTexts('I1 start\nI1 said: ok\n', ['Say hello.', 'ok'], null), 'I1 start\n[1 lines that repeat the task or the answer are not kept]\n', 'a short answer counts too');
+});
+
+test('a long log and long texts are compared in bounded time', () => {
+  const line = (index) => `line ${index} of a text that is as long as many lines are, ${'x'.repeat(40)}`;
+  const text = Array.from({ length: 50_000 }, (_, index) => line(index)).join('\n');
+  const log = Array.from({ length: 1000 }, (_, index) => `I1 ${index} ${'y'.repeat(100)}`).join('\n');
+  const begun = performance.now();
+  assert.equal(withoutTexts(log, [text, text, text], null), log);
+  assert.ok(performance.now() - begun < 5000);
 });
 
 test('a log of any size is masked at once, and one beyond the limit keeps its beginning alone', (t) => {

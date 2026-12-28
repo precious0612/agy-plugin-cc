@@ -8,8 +8,9 @@ import { createExecutor } from './executor.mjs';
 import { onDisk } from './private-folder.mjs';
 import { copyAgain } from './project-view.mjs';
 import { redact } from './redact.mjs';
-import { commandsFileOf } from './task-answer.mjs';
-import { addObject, areaFolder, sealContent, sealObject } from './task-objects.mjs';
+import { addObject, sealContent, sealObject } from './task-objects.mjs';
+import { areaFolder, batchOf, resultsOf } from './task-places.mjs';
+import { emptyCopy } from './view-copy.mjs';
 
 const MIB = 1024 * 1024;
 const SECOND = 1000;
@@ -17,7 +18,7 @@ const SECOND = 1000;
 /** How long all commands of an attempt may take together, in seconds. */
 export const BATCH_SECONDS = 600;
 
-const RESULTS = Object.freeze({ area: 'state', class: 'exchange', shape: 'file', bytes: MIB, entries: 1 });
+const RESULTS_ROOM = Object.freeze({ bytes: MIB, entries: 1 });
 // What the commands may add to their copy, as far as the space of the installation is concerned.
 const ROOM = Object.freeze({ bytes: 16 * MIB, entries: 500 });
 const OUTPUT_BYTES = MIB;
@@ -30,6 +31,14 @@ const ASK_MS = 250;
  *
  * @typedef {{command: string} & (import('./executor.mjs').NotStarted | import('./executor.mjs').Ran)} CommandResult
  */
+
+/**
+ * Tells whether every program of some commands is known to have ended.
+ *
+ * @param {readonly CommandResult[]} results - What became of the commands.
+ * @returns {boolean} True also when none was started.
+ */
+export const haveEnded = (results) => results.every(({ started, writers }) => !started || writers === 'stopped');
 
 const notStarted = (commands, { code, reason }) => commands.map((command) => ({ command, started: false, code, reason }));
 
@@ -66,9 +75,9 @@ const runInOrder = async (commands, { executor, copy, scratch, checks, ask, seco
   return results;
 };
 
-const runInCopy = async ({ commands, task }, { from, manifest }, { state, journal, tools, home, ask, now, confinement, seconds = BATCH_SECONDS }) => {
+const runInCopy = async ({ commands, task }, { from, manifest }, { state, journal, tools, home, agentHasEnded, ask, now, confinement, seconds = BATCH_SECONDS }) => {
   const bytes = manifest.files.reduce((sum, file) => sum + file.bytes, 0);
-  const folder = addObject(state, journal, { area: 'work', class: 'copy', shape: 'tree', path: `commands-${task.attempt}`, bytes: ROOM.bytes + bytes, entries: ROOM.entries + 2 * manifest.files.length }, { now });
+  const folder = addObject(state, journal, { ...batchOf(task.attempt), bytes: ROOM.bytes + bytes, entries: ROOM.entries + 2 * manifest.files.length }, { now });
   if (!folder.ok) return notStarted(commands, folder);
   const [copy, scratch] = ['project', 'home'].map((name) => join(folder.path, name));
   const checks = commands.map((_, index) => join(folder.path, `check-${index + 1}`));
@@ -77,7 +86,10 @@ const runInCopy = async ({ commands, task }, { from, manifest }, { state, journa
   const executor = createExecutor({ home, dataRoot: dirname(state.folder), stateFolder: state.folder, workFolder: areaFolder(state, task.key, 'work'), ...tools }, confinement);
   const results = ready.ok ? await runInOrder(commands, { executor, copy, scratch, checks, ask, seconds }) : notStarted(commands, ready);
   // WHY: a folder in which something may still write has no final content, so it stays open.
-  if (results.every(({ started, writers }) => !started || writers === 'stopped')) sealObject(state, journal, folder.object, { now });
+  if (haveEnded(results)) {
+    if (agentHasEnded) emptyCopy(copy, manifest.files.map(({ path }) => path));
+    sealObject(state, journal, folder.object, { now });
+  }
   return results;
 };
 
@@ -86,15 +98,17 @@ const runInCopy = async ({ commands, task }, { from, manifest }, { state, journa
  *
  * WHY: a command can change files, and neither the project nor what agy was shown may change with it.
  * So the commands share a copy of their own, and it is built only from files that still are what agy
- * was given.
+ * was given. Once all programs of the attempt have ended, these files go again; whatever a command
+ * added stays.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form, with at least one command.
- * @param {{from: string, manifest: import('./project-view.mjs').ViewManifest}} shown - The copy that agy read, with what was put into it.
+ * @param {{from: string, manifest: import('./project-view.mjs').ViewManifest, answer: string}} shown - The copy that agy read, with what was put into it, and the object of the answer, without which the results mean nothing.
  * @param {object} port - What surrounds the commands.
  * @param {import('./state-root.mjs').OpenState} port.state - The open state.
  * @param {import('./journal.mjs').Journal} port.journal - The journal of the task.
  * @param {import('./instance.mjs').Instance['commandTools']} port.tools - The tools that the installation declares.
  * @param {string} port.home - The stored home folder of the user, which no command can read.
+ * @param {boolean} port.agentHasEnded - Whether every program of agy is known to have ended.
  * @param {() => 'go' | 'cancel' | 'lost'} port.ask - Tells whether the attempt may go on.
  * @param {() => number} port.now - The clock in milliseconds.
  * @param {Parameters<typeof createExecutor>[1]} [port.confinement] - The confinement of the commands with its self-check; the one of the system by default.
@@ -104,7 +118,7 @@ const runInCopy = async ({ commands, task }, { from, manifest }, { state, journa
 export const runBatch = async (form, shown, port) => {
   const { state, journal, now } = port;
   // WHY: without a place for the results nobody could say later what the commands did.
-  const file = addObject(state, journal, { ...RESULTS, path: commandsFileOf(form.task.attempt) }, { now });
+  const file = addObject(state, journal, { ...resultsOf(form.task.attempt), ...RESULTS_ROOM, needs: [shown.answer] }, { now });
   if (!file.ok) return null;
   const results = await runInCopy(form, shown, port);
   sealContent(state, journal, file, results, { now });

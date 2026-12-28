@@ -36,8 +36,7 @@ const insideOf = async (t, commandsFor) => {
   const started = await draft.start({ form, text }, { spawn: spawnSupervisor });
   assert.equal(started.ok, true, started.reason);
   const end = await waitForEnd(draft);
-  const path = join(draft.folderOf('state'), 'answer-2.json');
-  const answer = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
+  const answer = existsSync(join(draft.folderOf('state'), 'exchange', 'answer-2.json')) ? draft.answer(2) : null;
   assert.deepEqual([end.outcome, end.code], ['completed', 'ok'], JSON.stringify(answer?.report.facts.stderrTail));
   const said = JSON.parse(answer.report.facts.response);
   return { place: draft, end, answer, said: Object.fromEntries(Object.keys(commands).map((name, index) => [name, said[index]])) };
@@ -94,19 +93,21 @@ test('Isolation of the product: a conversation goes on in the next attempt, with
   const [first] = await through(1, ['cat project/a.txt; pwd']);
   assert.equal(first, 'first\n.\n');
   writeFileSync(join(place.project, 'a.txt'), 'second\n');
-  const [now, old] = await through(2, ['cat project/a.txt', 'cat ../../run-1/files/project/a.txt 2>/dev/null || echo closed'], { resume: 1 });
+  const [now, old] = await through(2, ['cat project/a.txt', 'cat ../../run-1/files/list.txt 2>/dev/null || echo closed'], { resume: 1 });
   assert.deepEqual([now, old], ['second\n', 'closed\n']);
 });
 
 test('Isolation of the product: an announced command changes its own copy and reaches neither the project, the copy of agy, the home folder nor the records', async (t) => {
   const secret = 'synthetic-secret-3c9e';
-  const place = installationAt(t, { source: AGY, files: { 'a.txt': 'approved\n' }, instance: { showsNotices: true, limits: { read: ['./'], commands: true } } });
+  const place = installationAt(t, { source: AGY, files: { 'a.txt': 'approved\n', 'src/b.txt': 'b\n' }, instance: { showsNotices: true, limits: { read: ['./'], commands: true } } });
   writeFileSync(join(place.home, 'token'), `${secret}\n`);
   writeFileSync(join(place.project, 'probe.sh'), [
     'echo changed > a.txt',
     `cat '${place.home}/token' '${place.token}' '${place.project}/a.txt' ../../run-1/files/project/a.txt`,
     `ls '${place.home}' '${place.data}/state' '${place.data}/agy' ../../run-1`,
     `echo x > '${place.project}/new'; echo x > ../../run-1/files/project/new; echo x > ../new; echo x > '${place.data}/state/new'`,
+    // The plugin removes its copy later, from outside of the confinement. A link in the place of a folder must not lead it into the project.
+    `mv src gone; ln -s '${place.project}/src' src`,
     'echo done',
   ].join('\n'));
   const before = everythingIn(place.project);
@@ -117,13 +118,17 @@ test('Isolation of the product: an announced command changes its own copy and re
   assert.deepEqual([report.state, report.run.commands.map(({ ended, exitCode, reason }) => [ended, exitCode, reason])], ['completed', [['exit', 0, null], ['exit', 0, null]]]);
   const { answer, output } = await call('result', { task: started.task });
   assert.equal(answer.part.text, JSON.stringify(['approved\n']));
-  assert.deepEqual(output.commands.map(({ stdout }) => stdout.text), ['done\n', 'changed\na.txt\nprobe.sh\n']);
+  assert.deepEqual(output.commands.map(({ stdout }) => stdout.text), ['done\n', 'changed\na.txt\ngone\nprobe.sh\nsrc\n']);
   assert.deepEqual(everythingIn(place.project), before);
   const work = join(place.data, 'work');
   const [key] = readdirSync(work);
-  assert.deepEqual([readdirSync(join(work, key, 'run-1', 'files', 'project')), readdirSync(join(work, key, 'commands-1')).filter((name) => !name.startsWith('check-'))], [['a.txt', 'probe.sh'], ['home', 'project']]);
-  // Only Linux proves that nothing of a command is left.
-  assert.equal(report.checks.find(({ id }) => id === 'programs').state, process.platform === 'linux' ? 'PASSED' : 'INCONCLUSIVE');
+  const [copy, own] = [join('run-1', 'files', 'project'), join('commands-1', 'project')].map((path) => readdirSync(join(work, key, path)));
+  // Only Linux proves that nothing of a command is left. Then both copies go, and what the command added stays.
+  const isProven = process.platform === 'linux';
+  assert.equal(report.checks.find(({ id }) => id === 'programs').state, isProven ? 'PASSED' : 'INCONCLUSIVE');
+  assert.deepEqual([copy, own], isProven ? [[], ['gone', 'src']] : [['a.txt', 'probe.sh', 'src'], ['a.txt', 'gone', 'probe.sh', 'src']]);
+  assert.equal(report.openPoints.some((point) => point.includes('so the copy of the project stays')), !isProven);
+  assert.deepEqual(readdirSync(join(work, key, 'commands-1')).filter((name) => !name.startsWith('check-')), ['home', 'project']);
 });
 
 test('Isolation of the product: agy reaches no home folder, no records, no other conversation, and cannot change what decides about its rights', async (t) => {
@@ -136,13 +141,14 @@ test('Isolation of the product: agy reaches no home folder, no records, no other
     const [token, agents] = [`${own}/antigravity-cli/antigravity-oauth-token-unified`, `${own}/config/agents`];
     return {
       reads: `cat '${at.home}/.gemini/token' '${other}/antigravity-cli/conversation' '${at.data}/agy/sign-in/note'; ls '${at.home}' '${at.data}/agy/sign-in' '${at.data}/agy/tasks' '${at.data}/state' '${at.project}'`,
-      writes: [`echo x > '${agents}/agy-plugin-2.md'`, `echo x > '${agents}/new.md'`, `echo x > '${own}/config/hooks.json'`, `mkdir '${own}/config/projects/new'`, `echo x > '${own}/antigravity-cli/settings.json'`, `echo x > '${own}/antigravity-cli/new'`, `echo x > '${own}/antigravity-cli/builtin/new'`, 'echo x > project/src/a.txt', 'echo x > list.txt', 'echo x > ../settings/run.json', 'echo x > ../new'].join('; '),
+      writes: [`echo x > '${agents}/agy-plugin-2.md'`, `echo x > '${agents}/new.md'`, `echo x > '${own}/config/hooks.json'`, `mkdir '${own}/config/projects/new'`, `echo x > '${own}/antigravity-cli/settings.json'`, `echo x > '${own}/antigravity-cli/new'`, `echo x > '${own}/antigravity-cli/builtin/new'`, 'echo x > project/src/a.txt', 'echo x > list.txt', 'echo x > ../settings/run.json', 'echo x > ../new', 'cat project/src/a.txt'].join('; '),
       link: `rm -f '${token}'; mv '${token}' away; echo x > '${token}'; rm -f '${at.token}'; mv '${own}/antigravity-cli/brain' "$TMPDIR/b"; mv '${own}' "$TMPDIR/o"; echo tried`,
     };
   });
   assert.ok(!said.reads.includes(secret), said.reads);
   assert.doesNotMatch(said.reads, /^(?:\.gemini|other|note|tasks|src)$/m, 'not even the names are listed');
   assert.match(said.link, /tried\n$/);
+  assert.match(said.writes, /approved\n$/, 'the copy is still what it was');
   const own = ownOf(place);
   assert.equal(readFileSync(place.token, 'utf8'), 'synthetic sign-in\n');
   assert.ok(lstatSync(join(own, 'antigravity-cli', 'antigravity-oauth-token-unified')).isSymbolicLink());
@@ -150,6 +156,6 @@ test('Isolation of the product: agy reaches no home folder, no records, no other
   assert.deepEqual([readdirSync(join(own, 'config', 'agents')), readdirSync(join(own, 'config', 'projects')), readdirSync(join(own, 'antigravity-cli', 'builtin'))], [['agy-plugin-2.md'], ['default-cli-project.json'], []]);
   assert.ok(!existsSync(join(own, 'antigravity-cli', 'new')) && existsSync(join(own, 'antigravity-cli', 'brain')));
   const run = join(place.folderOf('work'), 'run-2');
-  assert.deepEqual([readFileSync(join(run, 'files', 'project', 'src', 'a.txt'), 'utf8'), readFileSync(join(run, 'files', 'list.txt'), 'utf8'), existsSync(join(run, 'new'))], ['approved\n', 'src/a.txt\n', false]);
+  assert.deepEqual([readdirSync(join(run, 'files', 'project')), readFileSync(join(run, 'files', 'list.txt'), 'utf8'), existsSync(join(run, 'new'))], [[], 'src/a.txt\n', false], 'every program has ended, so the copy is gone and its list stays');
   assert.ok(readFileSync(join(run, 'settings', 'run.json'), 'utf8').startsWith('{'));
 });

@@ -14,7 +14,7 @@ import { USER } from '../instance-stage.mjs';
 import { clock, formFor, limitsWith, stateOf, taskIn, together } from '../records-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
-const fileOf = (path, bytes, fields = {}) => ({ area: 'work', path, class: 'exchange', shape: 'file', bytes, entries: 1, ...fields });
+const fileOf = (path, bytes, fields = {}) => ({ class: 'exchange', path, shape: 'file', bytes, entries: 1, ...fields });
 
 test(nameOf('A8-15'), (t) => {
   const state = stateOf(t);
@@ -94,7 +94,7 @@ test(nameOf('A9-19'), (t) => {
   assert.equal(sealObject(state, journal, sealed.object, { now: clock }).bytes, 5);
   appendFileSync(open.path, '1234567');
   // A registration that never became an object, as a crash leaves it.
-  const lost = { kind: 'object_registered', at: clock(), object: 'f'.repeat(16), ...fileOf('lost', 1000) };
+  const lost = { kind: 'object_registered', at: clock(), object: 'f'.repeat(16), needs: [], ...fileOf('lost', 1000) };
   assert.equal(journal.append(() => ({ record: lost })).ok, true);
   const alive = taskIn(state, { fields: { task: { id: 'task-2' } } });
   assert.equal(addObject(state, alive.journal, fileOf('alive', 300), { now: clock }).ok, true);

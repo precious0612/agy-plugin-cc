@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Says in one form how an attempt stands: its state with reason and remedy, what it really did, what was checked, and what stays open. */
 
-import { partsAfter, placeOf } from './diagnosis.mjs';
+import { hasAgentEnded, partsAfter, placeOf } from './diagnosis.mjs';
 import { stageOf } from './progress.mjs';
 import { REMEDIES } from './refusal.mjs';
 import { settledState } from './settlement.mjs';
@@ -108,7 +108,7 @@ const checksOf = ({ notice, release, received, ended }, { left, isVerified }, co
     check('text', received === undefined ? orElse(isLetOut, 'INCONCLUSIVE') : 'PASSED', 'agy confirmed the unchanged text with its first step.'),
     check('tools', ran ? orElse(report.foreign === null, 'PASSED', 'FAILED') : 'NOT_RUN', 'Every step stayed within the rights.'),
     ...(commands.length === 0 ? [] : [check('commands', stateOfCommands(commands, ended !== undefined), 'Every announced command ran once and to its own end, confined and in a copy of the project.')]),
-    check('programs', ran ? orElse([report, ...commands.filter(({ started }) => started !== false)].every(({ writers }) => writers === 'stopped'), 'PASSED', 'INCONCLUSIVE') : 'NOT_RUN', 'Every program of the run has ended.'),
+    check('programs', (report?.reached ?? 'nothing') === 'nothing' ? 'NOT_RUN' : orElse(hasAgentEnded(report) && commands.every(({ started, writers }) => started === false || writers === 'stopped'), 'PASSED', 'INCONCLUSIVE'), 'Every program of the run has ended.'),
     check('answer', answer, 'The stored answer is what was sealed at the end.'),
     check('records', orElse(isVerified, 'PASSED', 'INCONCLUSIVE'), 'Nobody but the component could have changed the records.'),
   ];
@@ -157,7 +157,7 @@ const openPointsOf = (checks, { form, left }, { commands, reached, isOver }) => 
     [commands.some(({ started }) => started === null) && isOver && reached !== 'no', 'What became of the announced commands is not known.'],
     [stopped.length > 0, `${stopped.length} of ${commands.length} announced commands were stopped before their own end.`],
     [missed.length > 0, `${missed.length} of ${commands.length} announced commands did not run: ${missed[0]?.reason}.`],
-    [failed('programs'), 'Whether every program of the run has ended could not be proven.'],
+    [failed('programs'), `Whether every program of the run has ended could not be proven${given?.project ? ', so the copy of the project stays' : ''}.`],
     [failed('answer'), 'The stored answer is missing or was changed.'],
     [failed('records'), 'Another program of the same user could have changed the records of this task.'],
     [form.omitted.length > 0, `The task ran without a part of these rights: ${form.omitted.join(', ')}.`],
@@ -178,7 +178,7 @@ const runOf = ({ form, left }, commands) => {
     isolation: given?.isolation?.provider ?? null,
     network: 'the model service of agy',
     commands: commands.length === 0 ? 'none' : commands.map(({ command, started, ended = null, exitCode = null, reason = null }) => ({ command, started, ended, exitCode, reason })),
-    log: facts === undefined ? null : 'A masked log of agy is kept with the task.',
+    log: left.hasLog ? 'A masked log of agy is kept with the task.' : null,
   };
 };
 

@@ -11,6 +11,7 @@ import { keepForm } from '../plugins/agy/scripts/lib/prepared-form.mjs';
 import { EMPTY_HEAD, headOf } from '../plugins/agy/scripts/lib/record-chain.mjs';
 import { mayRelease } from '../plugins/agy/scripts/lib/release-rule.mjs';
 import { isSealedForm } from '../plugins/agy/scripts/lib/submission.mjs';
+import { CLASSES, areaFolder, journalFolder, objectPlace } from '../plugins/agy/scripts/lib/task-places.mjs';
 import { CLOSING_BYTES, emptyView, follow, hasRoom, isTaskRecord, owed } from '../plugins/agy/scripts/lib/task-records.mjs';
 import { NOW, approvalOf, cancelOf, momentOf, noticeFor, startOf } from './authorization-stage.mjs';
 import { forAll } from './generators.mjs';
@@ -20,7 +21,7 @@ const folderOf = (state, key) => join(state.folder, 'tasks', key, 'journal');
 const receipt = (form, action, at = NOW) => ({ kind: 'receipt', form: form.digest, action, at });
 const add = (journal, record) => journal.append(() => ({ record }));
 const entry = (previous, record, version = 1) => `${canonicalJson({ version, previous, record })}\n`;
-const registered = (object, path, fields = {}) => ({ kind: 'object_registered', at: NOW, object, area: 'work', path, class: 'run', shape: 'file', bytes: 10, entries: 1, ...fields });
+const registered = (object, path, fields = {}) => ({ kind: 'object_registered', at: NOW, object, class: 'run', path, shape: 'file', bytes: 10, entries: 1, needs: [], ...fields });
 const idOf = (number) => number.toString(16).padStart(16, '0');
 
 // Writes a record as another program of the same user could: in the right form and with the right link.
@@ -282,14 +283,24 @@ test('an object goes one way: registered, created, sealed; or withdrawn before i
   }
 });
 
-test('two objects never share a place, and none lies among the records', (t) => {
+test('two objects never share a place, and the kind of an object decides its folder', (t) => {
   const state = stateOf(t);
   const { journal } = taskIn(state);
   assert.equal(add(journal, registered(idOf(1), 'run/a')).ok, true);
   for (const path of ['run/a', 'run', 'run/a/b']) assert.equal(add(journal, registered(idOf(2), path)).code, 'record_conflict', path);
   assert.equal(add(journal, registered(idOf(1), 'other')).code, 'record_conflict', 'the id is taken');
-  for (const path of ['journal', 'journal/x']) assert.equal(add(journal, registered(idOf(2), path, { area: 'state' })).code, 'record_conflict', path);
-  for (const [index, fields] of [['run/ab', {}], ['run/a', { area: 'state' }], ['journal', {}]].entries()) assert.equal(add(journal, registered(idOf(index + 3), fields[0], fields[1])).ok, true, fields[0]);
+  assert.equal(add(journal, registered(idOf(2), 'run/a', { class: 'copy' })).code, 'record_conflict', 'two kinds that share a folder');
+  for (const [index, fields] of [['run/ab', {}], ['run/a', { class: 'exchange' }], ['journal', {}]].entries()) assert.equal(add(journal, registered(idOf(index + 3), fields[0], fields[1])).ok, true, fields[0]);
+  // No kind leads among the records of the task or out of its two folders.
+  const own = [areaFolder(state, journal.key, 'state'), areaFolder(state, journal.key, 'work')];
+  for (const kind of CLASSES) {
+    const place = objectPlace(state, journal.key, { class: kind, path: 'journal/x' });
+    assert.ok(own.some((folder) => place.startsWith(`${folder}/`)) && !place.startsWith(`${journalFolder(state, journal.key)}/`), place);
+  }
+  // What an object cannot do without must be there.
+  assert.equal(add(journal, registered(idOf(6), 'needy', { needs: [idOf(3), idOf(4)] })).ok, true);
+  assert.equal(add(journal, registered(idOf(7), 'lost', { needs: [idOf(8)] })).code, 'record_conflict');
+  for (const needs of [undefined, 'x', [7], [idOf(1), idOf(1)], Array.from({ length: 17 }, (_, index) => idOf(index))]) assert.equal(isTaskRecord(registered(idOf(1), 'a', { needs })), false, JSON.stringify(needs));
   assert.equal(add(journal, { kind: 'object_withdrawn', at: NOW, object: idOf(1) }).ok, true);
   assert.equal(add(journal, registered(idOf(9), 'run/a')).ok, true, 'a withdrawn object leaves its place');
   for (const path of ['', '/a', 'a/', 'a//b', '../a', 'a/..', '.a', 'a/.b', 'A', 'a b', 'ä', 'a/b/c/d/e', 'a\n', 'a\\b', 'a.', `a/${'x'.repeat(65)}`]) assert.equal(isTaskRecord(registered(idOf(1), path)), false, JSON.stringify(path));

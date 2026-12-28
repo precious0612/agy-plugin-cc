@@ -123,6 +123,7 @@ test('a project that never comes to rest gives no view, and the component goes o
   };
   checkRefusal(await whileDisk('openSync', busy, () => takeView(root, ALL, { target, env })), base, 'source_unsettled', /did not come to rest/);
   assert.ok(writes >= 2 && counter.turns > 5, `${writes} writes, ${counter.turns} turns`);
+  assert.deepEqual([filesBelow(target), foldersBelow(target)], [[], []], 'what was copied until then is gone again');
 });
 
 test('a part of the project that vanishes under a look does not end the work', async (t) => {

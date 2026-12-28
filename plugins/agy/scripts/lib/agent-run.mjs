@@ -6,12 +6,11 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { askAgent, versionIn } from './agent-questions.mjs';
 import { agyEnv } from './agy-env.mjs';
-import { toLogFacts } from './agy-events.mjs';
 import { binaryIdentity, sameIdentity } from './agy-install.mjs';
 import { billingFacts, startupFacts } from './agy-signatures.mjs';
 import { toolPath } from './agy-tools.mjs';
 import { start } from './backend-print.mjs';
-import { maskLog } from './redact-logs.mjs';
+import { takeLog } from './redact-logs.mjs';
 import { Refused } from './refusal.mjs';
 import { isAsOrdered, isForeign, isSupported, rulesArgs, rulesFault, runArgs, settingsFor, versionArgs } from './run-rules.mjs';
 import { createExclusive } from './state.mjs';
@@ -30,6 +29,7 @@ const MOST_PROCESSES = 1000;
  * @property {string} settings - The settings of the run.
  * @property {string} out - What agy may write, apart from its own folder.
  * @property {string} temp - The folder for temporary files, inside `out`.
+ * @property {string} log - The place for the raw log of agy, inside `out`.
  * @property {string} check - An empty folder for the self-check of the isolation.
  */
 
@@ -43,7 +43,7 @@ export const layOut = (folder) => {
   const at = Object.fromEntries(['files', 'settings', 'out', 'check'].map((name) => [name, join(folder, name)]));
   const temp = join(at.out, 'tmp');
   for (const path of [...Object.values(at), temp]) mkdirSync(path, { mode: 0o700 });
-  return { folder, ...at, temp };
+  return { folder, ...at, temp, log: join(at.out, 'agy.log') };
 };
 
 /**
@@ -63,9 +63,10 @@ export const layOut = (folder) => {
  *
  * `reached` tells how far agy came before that, in the words of `REACHED`. After a run, `foreign`
  * names the first tool with which it went beyond its rights, or is null; `writers` tells whether
- * every program of it is known to have ended, and `processes` names the ones that were met.
+ * every program of it is known to have ended, and `processes` names the ones that were met. `log` is
+ * the masked log of agy, or null when it wrote none; the raw one is gone.
  *
- * @typedef {{state: 'refused' | 'cancelled' | 'lost', code: string, reached: import('./diagnosis.mjs').Reached} | {state: 'ran', reached: 'task', version: string, facts: object, stop: object | null, foreign: string | null, writers: 'stopped' | 'unproven', processes: object[], startup: object, billing: object}} RunReport
+ * @typedef {{state: 'refused' | 'cancelled' | 'lost', code: string, reached: import('./diagnosis.mjs').Reached, log: string | null} | {state: 'ran', log: string | null, reached: 'task', version: string, facts: object, stop: object | null, foreign: string | null, writers: 'stopped' | 'unproven', processes: object[], startup: object, billing: object}} RunReport
  */
 
 /**
@@ -172,9 +173,9 @@ const refused = (code) => ({ state: 'refused', code });
 /**
  * Asks agy for its version and for the rules that hold for this run. No model is asked, and no word of the task leaves.
  *
- * @returns {Promise<{version: string} | {refusal: RunReport}>} The version, or why the run must not start and how far agy came.
+ * @returns {Promise<{version: string} | {refusal: Omit<RunReport, 'log'>}>} The version, or why the run must not start and how far agy came.
  */
-const questioned = async ({ program, folders, home, settings, limits, log }, { isolation, env, ask }) => {
+const questioned = async ({ program, folders, home, settings, limits }, { isolation, env, ask }) => {
   const endedAt = (reached, report) => ({ refusal: { ...report, reached } });
   const isUnchanged = () => sameIdentity(program.identity, binaryIdentity(program.path));
   const put = (launch, args, limitMs) => askAgent(program.path, args, { launch, env, cwd: folders.files, limitMs });
@@ -189,7 +190,7 @@ const questioned = async ({ program, folders, home, settings, limits, log }, { i
   const path = join(folders.settings, 'rules.json');
   // The command that lists the rules is a slash command, which every run switches off.
   createExclusive(path, { ...settings, disableSlashCommands: false });
-  const answer = await put(isolation.setup, rulesArgs({ home: home.folder, settings: path, log }), limits.startup.boundMs);
+  const answer = await put(isolation.setup, rulesArgs({ home: home.folder, settings: path, log: folders.log }), limits.startup.boundMs);
   if (!answer.ok || rulesFault(answer.text, settings) !== null) return endedAt('version', refused(startupFacts(version, linesOf(answer.errors, 'stderr')).matches[0]?.failureClass ?? 'rights_unconfirmed'));
   const after = obstacle();
   return after ? endedAt('rules', after) : { version };
@@ -219,13 +220,10 @@ export const runAgent = async ({ program, text, folders, home, agent, tools, ear
   const env = agyEnv(surrounding, folders.temp);
   const settings = settingsFor([home.folder, home.signIn]);
   const homePrefix = surrounding.HOME ?? null;
-  const paths = { settings: join(folders.settings, 'run.json'), log: join(folders.out, 'agy.log') };
-  const keepLog = () => maskLog(paths.log, join(folders.folder, 'agy-log.txt'), homePrefix);
-  const { version, refusal } = await questioned({ program, folders, home, settings, limits, log: paths.log }, { isolation, env, ask });
-  if (refusal) {
-    keepLog();
-    return refusal;
-  }
+  const paths = { settings: join(folders.settings, 'run.json'), log: folders.log };
+  const withLog = (report) => ({ ...report, log: takeLog(folders.log, homePrefix) });
+  const { version, refusal } = await questioned({ program, folders, home, settings, limits }, { isolation, env, ask });
+  if (refusal) return withLog(refusal);
 
   const heard = { notices: '', processes: [], foreign: null, look: () => {} };
   const listen = (event) => {
@@ -245,18 +243,19 @@ export const runAgent = async ({ program, text, folders, home, agent, tools, ear
     if (error instanceof Refused) return { problem: error.refusal.code };
     throw error;
   });
-  if (started.problem) return { ...refused(started.problem), reached: 'rules' };
+  if (started.problem) return withLog({ ...refused(started.problem), reached: 'rules' });
 
   const watch = watched(started, limits, { ask, cwd: folders.files, foreign: () => heard.foreign });
   heard.look = watch.look;
   const facts = await started.facts.finally(() => watch.end());
   const stop = await watch.end();
-  const log = keepLog();
+  const log = takeLog(folders.log, homePrefix);
   return {
     state: 'ran',
     reached: 'task',
+    log,
     version: facts.agyVersion,
-    facts: { ...facts, logFacts: log === null ? null : toLogFacts(log, facts.agyVersion) },
+    facts,
     stop,
     foreign: heard.foreign,
     writers: writersAfter(facts.drain),

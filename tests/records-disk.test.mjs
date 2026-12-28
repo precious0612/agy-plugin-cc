@@ -15,12 +15,13 @@ import { onDisk } from '../plugins/agy/scripts/lib/private-folder.mjs';
 import { mayRelease } from '../plugins/agy/scripts/lib/release-rule.mjs';
 import { giveBack, note, reservationsIn as presentIn, reserve, spaceOf } from '../plugins/agy/scripts/lib/space.mjs';
 import { usageOf } from '../plugins/agy/scripts/lib/space-rule.mjs';
-import { addObject, areaFolder, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { addObject, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { areaFolder } from '../plugins/agy/scripts/lib/task-places.mjs';
 import { NOW, momentOf, noticeFor, startOf } from './authorization-stage.mjs';
 import { makeTempDir } from './helpers.mjs';
 import { atFirst, clock, failing, formFor, limitsWith, reservationsIn, stateOf, taskIn, withDisk } from './records-stage.mjs';
 
-const planOf = (path, fields = {}) => ({ area: 'work', path, class: 'run', shape: 'file', bytes: 100, entries: 1, ...fields });
+const planOf = (path, fields = {}) => ({ class: 'run', path, shape: 'file', bytes: 100, entries: 1, ...fields });
 const isIn = (part) => (path) => String(path).includes(part);
 const receipt = (form, action) => ({ kind: 'receipt', form: form.digest, action, at: NOW });
 const statesIn = (journal) => journal.look().view.objects.map(({ state }) => state);
@@ -235,7 +236,7 @@ test('a rebuild and a seal at the same moment end with the noted size, whichever
 test('a rebuild that saw an object just before it was withdrawn takes its reservation back', (t) => {
   const state = stateOf(t);
   const { journal } = taskIn(state);
-  journal.append(() => ({ record: { kind: 'object_registered', at: NOW, object: 'a'.repeat(16), ...planOf('a') } }));
+  journal.append(() => ({ record: { kind: 'object_registered', at: NOW, object: 'a'.repeat(16), needs: [], ...planOf('a') } }));
   const withdraw = () => journal.append(() => ({ record: { kind: 'object_withdrawn', at: NOW, object: 'a'.repeat(16) } }));
   const answer = withDisk('writeFileSync', atFirst(isIn('/space/'), (call) => {
     assert.equal(withdraw().ok, true);

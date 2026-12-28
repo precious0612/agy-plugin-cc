@@ -458,7 +458,7 @@ test(nameOf('A1-03'), async (t) => {
   await refused.through({ task: { id: 'mine' } });
   assert.equal(await codeOf('mine', refused.call), 'resume_unavailable');
   const state = join(place.data, 'state', 'tasks');
-  const file = join(state, readdirSync(state)[0], 'answer-1.json');
+  const file = join(state, readdirSync(state)[0], 'exchange', 'answer-1.json');
   const kept = readFileSync(file, 'utf8');
   writeFileSync(file, kept.replace('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'));
   assert.equal(await codeOf('mine'), 'resume_unavailable');
@@ -511,7 +511,7 @@ test(nameOf('A8-13'), async (t) => {
   for (const wrong of [[], [one], [one, two], [one, three], [two, one, three], [one, one, three], [one, two, three, three], [one, withText(two, two.part.text.slice(1)), three], [one, withText(two, `X${two.part.text.slice(1)}`), three], [one, forged, three]]) assert.throws(() => joined(wrong), /missing or was changed|do not make the whole/);
   // An answer that was changed where it is kept is not given out at all.
   const state = join(place.data, 'state', 'tasks');
-  const file = join(state, readdirSync(state)[0], 'answer-1.json');
+  const file = join(state, readdirSync(state)[0], 'exchange', 'answer-1.json');
   writeFileSync(file, readFileSync(file, 'utf8').replace('abcdefgh', 'ABCDEFGH'));
   const damaged = await place.call('result', { task });
   assert.deepEqual([damaged.answer, damaged.state, checkOf(damaged, 'answer')], [null, 'failed', 'FAILED']);

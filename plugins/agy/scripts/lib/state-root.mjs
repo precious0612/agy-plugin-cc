@@ -11,7 +11,7 @@ import { isBeyond, isInside, isSafeWay, isShared, storedOrNull, wayTo } from './
 import { createPrivateFolder, isPrivateFolder } from './private-folder.mjs';
 import { refuse } from './refusal.mjs';
 import { createExclusive, readChecked } from './state.mjs';
-import { taskKey } from './task-identity.mjs';
+import { tasksFolder } from './task-places.mjs';
 
 const MARKER = 'instance.json';
 const MARKER_BYTES = 8 * 1024;
@@ -92,7 +92,7 @@ const opened = (instance, { workspaces, create, user = process.getuid?.(), stats
     if (!isPrivateFolder(found, user)) return unbound('The state folder is not a private folder of the component.', 'Make the state folder private again (chmod 700), or move it aside to start empty.');
     if (!hasMarker(folder)) {
       // WHY: tasks without a marker come from a folder whose marker was taken away, so nobody knows whose they are.
-      if (existsSync(join(folder, 'tasks'))) return refuse('instance_mismatch', 'The state folder holds tasks but does not say whose they are.', START_EMPTY);
+      if (existsSync(tasksFolder({ folder }))) return refuse('instance_mismatch', 'The state folder holds tasks but does not say whose they are.', START_EMPTY);
       if (!create) return stateWith(false, way);
       createExclusive(join(folder, MARKER), marker);
     }
@@ -146,12 +146,3 @@ export const probeState = async (state, announce) => {
   }
   return existsSync(path) ? refuse('state_unavailable', 'A probe file could not be removed.') : { ok: true };
 };
-
-/**
- * Names the folder of a task. Equal ids of other callers or installations lead to other folders.
- *
- * @param {OpenState} state - The open state.
- * @param {{caller: string, id: string}} task - The caller and the checked id.
- * @returns {string} The folder, which need not exist.
- */
-export const taskFolder = ({ folder, instance }, { caller, id }) => join(folder, 'tasks', taskKey({ instance, caller, id }));

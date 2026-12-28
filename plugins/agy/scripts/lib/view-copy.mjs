@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Holds the private copy of a view, so that its folder contains exactly the files that were taken into it. */
 
-import { closeSync, fchmodSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { onDisk, removeEmpty } from './private-folder.mjs';
 
 /** An error of the copy, so that nobody takes it for one of the project. Its cause is the error of the system. */
 export class CopyError extends Error {
@@ -30,10 +31,41 @@ const inCopy = (act) => {
  * @typedef {object} Copy
  * @property {(path: string) => {write: (chunk: Buffer) => void, finish: (executable: boolean) => void, close: () => void}} begin - Creates a file. `finish` sets who may use it, and `close` must follow in any case.
  * @property {(path: string) => void} discard - Removes a file, if it was begun, and the folders that are empty then.
+ * @property {() => void} clear - Removes everything that was begun, as far as the disk allows it.
  */
 
 /** A copy that keeps nothing, for a view that is only read. */
-export const NO_COPY = Object.freeze({ begin: () => ({ write: () => {}, finish: () => {}, close: () => {} }), discard: () => {} });
+export const NO_COPY = Object.freeze({ begin: () => ({ write: () => {}, finish: () => {}, close: () => {} }), discard: () => {}, clear: () => {} });
+
+const statsAt = (path) => lstatSync(path, { throwIfNoEntry: false });
+
+/**
+ * Removes the files that were copied into a folder, and the folders in it that are empty then.
+ *
+ * Whatever else lies there stays, and so does the folder itself. A place that the disk does not give
+ * free stays as well, and the others go. No program may work in the copy any more.
+ *
+ * SAFETY: a command could put a link in the place of a folder, and below it lie files of somebody
+ * else. So each folder is looked at from the top down, and nothing goes below one that is not a folder.
+ *
+ * @param {string} target - The folder of the copy.
+ * @param {Iterable<string>} paths - The paths of the files that were copied into it.
+ * @returns {void}
+ */
+export const emptyCopy = (target, paths) => {
+  const folders = new Map([['.', statsAt(target)?.isDirectory() === true]]);
+  const isFolder = (folder) => {
+    if (!folders.has(folder)) folders.set(folder, isFolder(dirname(folder)) && statsAt(join(target, folder))?.isDirectory() === true);
+    return folders.get(folder);
+  };
+  for (const path of paths) {
+    onDisk(() => {
+      if (isFolder(dirname(path)) && statsAt(join(target, path))?.isFile()) unlinkSync(join(target, path));
+    });
+  }
+  const deepestFirst = Array.from(folders.keys()).filter((folder) => folder !== '.' && isFolder(folder)).sort((one, other) => other.length - one.length);
+  for (const folder of deepestFirst) onDisk(() => removeEmpty(join(target, folder)));
+};
 
 /**
  * Opens a folder for the copy of a view.
@@ -81,5 +113,6 @@ export const copyInto = (target) => {
       unlinkSync(join(target, path));
       takeFrom(dirname(path));
     }),
+    clear: () => emptyCopy(target, files),
   };
 };

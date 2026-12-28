@@ -7,7 +7,9 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { authorize } from '../../plugins/agy/scripts/lib/authorize.mjs';
 import { parseRequest } from '../../plugins/agy/scripts/lib/request.mjs';
-import { probeState, taskFolder } from '../../plugins/agy/scripts/lib/state-root.mjs';
+import { probeState } from '../../plugins/agy/scripts/lib/state-root.mjs';
+import { taskKey } from '../../plugins/agy/scripts/lib/task-identity.mjs';
+import { areaFolder } from '../../plugins/agy/scripts/lib/task-places.mjs';
 import { circumstances, limitsOf } from '../authorization-stage.mjs';
 import { stageOf } from '../instance-stage.mjs';
 import { nameOf } from './requirements.mjs';
@@ -61,10 +63,10 @@ test(nameOf('A8-09'), (t) => {
   const { host, open } = stageOf(t);
   const [one, two] = [open(host('home-a')).state, open(host('home-b')).state];
   const task = { caller: 'user-1', id: 'task-1' };
-  const folder = taskFolder(one, task);
-  mkdirSync(folder, { recursive: true });
-  assert.equal(existsSync(taskFolder(one, { ...task, id: 'TASK-1' })), true);
-  for (const other of [taskFolder(one, { ...task, caller: 'user-2' }), taskFolder(two, task), taskFolder({ ...one, instance: two.instance }, task)]) assert.equal(existsSync(other), false, other);
+  const folderOf = (state, { caller, id }) => areaFolder(state, taskKey({ instance: state.instance, caller, id }), 'state');
+  mkdirSync(folderOf(one, task), { recursive: true });
+  assert.equal(existsSync(folderOf(one, { ...task, id: 'TASK-1' })), true);
+  for (const other of [folderOf(one, { ...task, caller: 'user-2' }), folderOf(two, task), folderOf({ ...one, instance: two.instance }, task)]) assert.equal(existsSync(other), false, other);
 });
 
 test(nameOf('A8-17'), (t) => {

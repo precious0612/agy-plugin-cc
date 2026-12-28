@@ -17,7 +17,7 @@ const attemptWith = ({ facts = {}, report = {}, given = {}, form = {}, ...more }
   records: COMPLETED,
   isAlive: false,
   isVerified: true,
-  left: { status: 'valid', content: { given: { isolation: { provider: 'p' }, ...given }, report: { state: 'ran', reached: 'task', version: '1.6.4', foreign: null, writers: 'stopped', facts: { ...FACTS, ...facts }, ...report } } },
+  left: { status: 'valid', hasLog: true, content: { given: { isolation: { provider: 'p' }, ...given }, report: { state: 'ran', reached: 'task', version: '1.6.4', foreign: null, writers: 'stopped', facts: { ...FACTS, ...facts }, ...report } } },
   shown: (text) => text.replaceAll('/private/', ''),
   timeOf: (ms) => `time ${ms}`,
   ...more,

@@ -48,7 +48,7 @@ test('a program that was exchanged or taken away gets no text, whenever that hap
     };
     return { report: (await runHere(place, { port })).report, seen: countsOf(place) };
   };
-  const refusedAt = (reached) => ({ state: 'refused', code: 'binary_changed', reached });
+  const refusedAt = (reached) => ({ state: 'refused', code: 'binary_changed', reached, log: null });
   assert.deepEqual(await exchanged(1), { report: refusedAt('version'), seen: [1, 0, 0, []] });
   assert.deepEqual(await exchanged(2), { report: refusedAt('rules'), seen: [1, 1, 0, []] });
   for (const at of [3, 'after the start']) {
@@ -80,12 +80,12 @@ test('an answer counts only when agy ended by itself, in time and without an err
 test('a program without a plain version, with one that is too old, or that does not start is never run', async (t) => {
   for (const [version, code] of [['1.6.4 (beta)', 'version_unknown'], ['', 'version_unknown'], ['1.6.0', 'version_too_old'], ['1.5.32', 'version_too_old']]) {
     const place = placeOf(t, { extra: { FAKE_AGY_VERSION: version } });
-    assert.deepEqual([(await runHere(place)).report, countsOf(place)], [{ state: 'refused', code, reached: 'question' }, [1, 0, 0, []]], version);
+    assert.deepEqual([(await runHere(place)).report, countsOf(place)], [{ state: 'refused', code, reached: 'question', log: null }, [1, 0, 0, []]], version);
   }
   const without = (isMissing) => ({ ...OPEN, run: (command, args, options) => spawnDetached(isMissing(args) ? '/nothing' : command, args, options) });
   for (const [isMissing, code, reached] of [[() => true, 'version_unknown', 'question'], [(args) => !args.includes('--version'), 'agy_start_failed', 'rules']]) {
     const place = placeOf(t);
-    assert.deepEqual([(await runHere(place, { port: { isolation: without(isMissing) } })).report, countsOf(place).slice(2)], [{ state: 'refused', code, reached }, [0, []]]);
+    assert.deepEqual([(await runHere(place, { port: { isolation: without(isMissing) } })).report, countsOf(place).slice(2)], [{ state: 'refused', code, reached, log: null }, [0, []]]);
   }
 });
 
@@ -95,7 +95,7 @@ test('no text leaves unless agy itself lists exactly the rules of the run', asyn
   for (const extra of [...rules.map((more) => ({ FAKE_AGY_RULES: JSON.stringify(more) })), ...envelopes.map((fields) => ({ FAKE_AGY_ENVELOPE: JSON.stringify(fields) }))]) {
     const place = placeOf(t, { extra });
     const { report, told } = await runHere(place);
-    assert.deepEqual([report, told, countsOf(place)], [{ state: 'refused', code: 'rights_unconfirmed', reached: 'version' }, [], [1, 1, 0, []]], JSON.stringify(extra));
+    assert.deepEqual([report, told, countsOf(place)], [{ state: 'refused', code: 'rights_unconfirmed', reached: 'version', log: null }, [], [1, 1, 0, []]], JSON.stringify(extra));
   }
   // Rules that close more than the run asked for harm nobody.
   const stricter = placeOf(t, { extra: { FAKE_AGY_RULES: '{"shared":{"deny":["command(rm)"],"ask":["mcp(*)"]}}', FAKE_AGY_BUSINESS_ACCOUNT: '1' } });
@@ -107,7 +107,7 @@ test('an agy that cannot list its rules, for want of a sign-in, of time or of an
   for (const [code, expected] of cases) {
     const place = placeOf(t, { script: answering('', `if (argv.includes('/permissions')) { ${code} }`) });
     const { report, told } = await runHere(place, { shorter: { 'startup.boundMs': 1500 } });
-    assert.deepEqual([report, told], [{ state: 'refused', code: expected, reached: 'version' }, []]);
+    assert.deepEqual([report, told], [{ state: 'refused', code: expected, reached: 'version', log: null }, []]);
   }
 });
 
@@ -155,7 +155,7 @@ test('a cancel or lost records before the text end the run without it, and nothi
       const place = placeOf(t);
       let asked = 0;
       const { report, told } = await runHere(place, { port: { ask: () => { asked += 1; return asked >= after ? answer : 'go'; } } });
-      assert.deepEqual([report, told, countsOf(place)], [{ ...codes[answer], reached }, [], [probes, lists, 0, []]]);
+      assert.deepEqual([report, told, countsOf(place)], [{ ...codes[answer], reached, log: null }, [], [probes, lists, 0, []]]);
     }
   }
 });
@@ -286,20 +286,19 @@ test('what agy says about its start, its quota and its log reaches the report', 
   };
   const signedOut = await runWith('Error: authentication required\n');
   assert.equal(signedOut.startup.matches[0].failureClass, 'auth_required');
-  assert.ok(signedOut.facts.logFacts !== null && Object.values(signedOut.facts.marks).every((mark) => Number.isFinite(Date.parse(mark))));
+  assert.ok(signedOut.log !== null && Object.values(signedOut.facts.marks).every((mark) => Number.isFinite(Date.parse(mark))));
   const exhausted = await runWith('AGY_ERROR {"status":"RESOURCE_EXHAUSTED","code":429,"retryable":false,"message":"quota exceeded"}\n');
   assert.deepEqual([signedOut.billing.failureClass, exhausted.billing.failureClass], ['auth_required', 'quota_exhausted']);
   const silent = (await runHere(placeOf(t))).report;
-  assert.deepEqual([silent.facts.logFacts, silent.startup.matches, silent.billing.failureClass], [null, [], null]);
+  assert.deepEqual([silent.log, silent.startup.matches, silent.billing.failureClass], [null, [], null]);
 });
 
-test('the log of agy stays only as a masked copy where agy cannot write, also when the run was refused', async (t) => {
-  for (const extra of [{}, { FAKE_AGY_RULES: '{"shared":{"allow":["command(*)"]}}' }]) {
+test('the log of agy is handed over masked, and the raw one is gone, also when the run was refused or held back', async (t) => {
+  for (const [extra, port] of [[{}, {}], [{ FAKE_AGY_RULES: '{"shared":{"allow":["command(*)"]}}' }, {}], [{}, { whenSpawned: () => false }]]) {
     const place = placeOf(t, { mode: 'F-log-writer', extra });
-    const { folders } = await runHere(place);
-    assert.deepEqual([readdirSync(place.folder).sort(), readdirSync(folders.out)], [['agy-log.txt', 'check', 'files', 'out', 'settings'], ['tmp']]);
-    const kept = readFileSync(join(place.folder, 'agy-log.txt'), 'utf8');
-    assert.ok(kept.includes('signed in') && !kept.includes('fixture.person') && !kept.includes(place.home), kept);
+    const { folders, report } = await runHere(place, { port });
+    assert.deepEqual([readdirSync(place.folder).sort(), readdirSync(folders.out)], [['check', 'files', 'out', 'settings'], ['tmp']]);
+    assert.ok(report.log.includes('signed in') && !report.log.includes('fixture.person') && !report.log.includes(place.home), report.log);
   }
 });
 

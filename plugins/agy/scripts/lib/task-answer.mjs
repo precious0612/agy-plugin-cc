@@ -1,39 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Reads what an attempt left, only while it still is what was sealed, and hands out the answer of agy in ordered parts. */
 
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { textDigest } from './canonical.mjs';
 import { fingerprintOf } from './measure.mjs';
 import { LIMITS } from './space-rule.mjs';
 import { readChecked } from './state.mjs';
-import { areaFolder } from './task-objects.mjs';
+import { answerOf, areaFolder, logOf, objectAt, objectPlace, resultsOf } from './task-places.mjs';
 
 /** The most bytes of one part of an answer. */
 export const PART_BYTES = 32 * 1024;
-
-/**
- * Names the file in which an attempt leaves its answer, inside the records of its task.
- *
- * @param {number} attempt - The attempt.
- * @returns {string} The name.
- */
-export const answerFileOf = (attempt) => `answer-${attempt}.json`;
-
-/**
- * Names the file in which an attempt leaves what became of its commands, inside the records of its task.
- *
- * @param {number} attempt - The attempt.
- * @returns {string} The name.
- */
-export const commandsFileOf = (attempt) => `commands-${attempt}.json`;
-
-/**
- * Names the folder in which an attempt runs, inside the material of its task.
- *
- * @param {number} attempt - The attempt.
- * @returns {string} The name.
- */
-export const runFolderOf = (attempt) => `run-${attempt}`;
 
 /**
  * What an attempt left: how it ended, what agy was given, and the report of the run.
@@ -52,10 +28,10 @@ const isUnchanged = (path, { sealed }) => {
   }
 };
 
-const sealedIn = (state, view, name, validate) => {
-  const entry = view.objects.find(({ area, path }) => area === 'state' && path === name);
+const readSealed = (state, view, place, validate) => {
+  const entry = objectAt(view, place);
   if (entry?.state !== 'sealed') return { status: 'missing', content: null };
-  const path = join(areaFolder(state, view.key, 'state'), entry.path);
+  const path = objectPlace(state, view.key, entry);
   const read = isUnchanged(path, entry) ? readChecked(path, { maxBytes: LIMITS.task.bytes, validate }) : null;
   return read?.status === 'valid' ? { status: 'valid', content: read.value } : { status: 'changed', content: null };
 };
@@ -66,11 +42,12 @@ const sealedIn = (state, view, name, validate) => {
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./task-records.mjs').TaskView} view - What the records of the task say.
  * @param {number} attempt - The attempt.
- * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands, or null when nothing says it.
+ * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null, hasLog: boolean}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands, or null when nothing says it, and whether a log of agy is kept.
  */
 export const leftBy = (state, view, attempt) => ({
-  ...sealedIn(state, view, answerFileOf(attempt), isLeft),
-  commands: sealedIn(state, view, commandsFileOf(attempt), Array.isArray).content,
+  ...readSealed(state, view, answerOf(attempt), isLeft),
+  commands: readSealed(state, view, resultsOf(attempt), Array.isArray).content,
+  hasLog: objectAt(view, logOf(attempt))?.state === 'sealed',
 });
 
 const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);

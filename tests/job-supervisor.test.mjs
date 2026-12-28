@@ -11,10 +11,13 @@ import { spawnSupervisor } from '../plugins/agy/scripts/lib/job-start.mjs';
 import { boundsOf, endOf, supervise } from '../plugins/agy/scripts/lib/job-supervisor.mjs';
 import { refuse } from '../plugins/agy/scripts/lib/refusal.mjs';
 import { bounds } from '../plugins/agy/scripts/lib/supervision.mjs';
-import { addObject, areaFolder } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { addObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { answerOf, objectPlace, resultsOf, runOf } from '../plugins/agy/scripts/lib/task-places.mjs';
+import { STAND_IN } from './executor-stage.mjs';
 import { alive, makeTempDir, runNode, waitFor } from './helpers.mjs';
-import { FAST, OPEN, seenBy } from './run-stage.mjs';
+import { FAST, NEEDS_LIST, OPEN, seenBy } from './run-stage.mjs';
 import { installed, situationOf } from './start-stage.mjs';
+import { filesBelow } from './view-stage.mjs';
 
 // Claims a start and keeps the grant, so that a supervisor of the test can use it inside this process.
 const claimed = async (place, job = {}, port = {}) => {
@@ -73,7 +76,7 @@ test('what this version cannot do, and what does not fit any more, is refused be
 test('a completed run leaves its whole answer as a sealed object, and its folder stays open while something may still write', async (t) => {
   const place = installed(t);
   assert.deepEqual(await use(place, await claimed(place)), { isUsed: true, outcome: 'completed', code: 'ok' });
-  const { version, end, given, report } = JSON.parse(readFileSync(join(areaFolder(place.state, place.form.task.key, 'state'), 'answer-1.json'), 'utf8'));
+  const { version, end, given, report } = place.answer();
   assert.deepEqual([version, end, report.state, report.version, report.stop], [1, { outcome: 'completed', code: 'ok' }, 'ran', '1.6.4', null]);
   assert.match(report.facts.response, /The loop condition/);
   assert.deepEqual([given.text, given.tools, given.project, given.isolation], [place.form.input.text, ['read_file'], null, { provider: 'none', limits: [] }]);
@@ -90,11 +93,36 @@ test('a run that never happened leaves an answer that says so, with the reason, 
   assert.deepEqual(unproven.answer(), { version: 1, end: { outcome: 'refused', code: refusal.code }, given: null, report: { state: 'refused', code: refusal.code, reason: refusal.reason, remedy: 'r' } });
 });
 
+test('a copy of the project that no program works in goes, unless the answer with its list could not be kept', async (t) => {
+  const refusal = { ok: false, code: 'confinement_unavailable', reason: 'r', remedy: 'r' };
+  const options = { files: { 'src/a.txt': 'x', 'b.txt': 'y' }, fields: { rights: { read: ['./'] } } };
+  const copyOf = (place) => { const files = join(objectPlace(place.state, place.form.task.key, runOf(1)), 'files'); return [filesBelow(join(files, 'project')), readFileSync(join(files, 'list.txt'), 'utf8')]; };
+  const list = 'b.txt\nsrc/a.txt\n';
+  const refused = installed(t, options);
+  assert.equal((await use(refused, await claimed(refused), { isolate: async () => refusal })).code, refusal.code);
+  assert.deepEqual([copyOf(refused), objectsOf(refused)], [[[], list], { 'run-1': 'sealed', 'answer-1.json': 'sealed' }]);
+  const unkept = installed(t, options);
+  const isolate = async () => { chmodSync(objectPlace(unkept.state, unkept.form.task.key, answerOf(1)), 0o400); return refusal; };
+  if (process.getuid() !== 0) {
+    assert.equal((await use(unkept, await claimed(unkept), { isolate })).code, 'answer_not_kept');
+    assert.deepEqual([copyOf(unkept), objectsOf(unkept)], [[['b.txt', 'src/a.txt'], list], { 'run-1': 'sealed', 'answer-1.json': 'created' }]);
+  }
+});
+
+test('the announced commands have room beside a project with many files', NEEDS_LIST, async (t) => {
+  const files = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`f${index}.txt`, 'x']));
+  const place = installed(t, { files, instance: { limits: { read: ['./'], commands: true } }, fields: { rights: { read: ['./'], commands: true }, commands: ['ls | wc -l'] } });
+  assert.equal(place.journal.append(() => ({ record: { kind: 'approval', form: place.form.digest, source: 'native_prompt', at: Date.now() } })).ok, true);
+  assert.equal((await use(place, await claimed(place), { batch: { confinement: STAND_IN } })).code, 'ok');
+  const [result] = JSON.parse(readFileSync(objectPlace(place.state, place.form.task.key, resultsOf(1)), 'utf8'));
+  assert.deepEqual([result.started, result.stdout?.text.trim()], [true, '1000'], result.reason);
+});
+
 test('a lack of space refuses the start and never costs an answer that the model already gave', async (t) => {
   const place = installed(t);
   // The room was there when the server looked, and somebody else takes it before the supervisor comes.
   const grant = await claimed(place);
-  const taken = addObject(place.state, place.journal, { area: 'work', path: 'earlier', class: 'run', shape: 'tree', bytes: 200 * 1024 * 1024, entries: 1 }, { now: Date.now });
+  const taken = addObject(place.state, place.journal, { class: 'run', path: 'earlier', shape: 'tree', bytes: 200 * 1024 * 1024, entries: 1 }, { now: Date.now });
   assert.equal(taken.ok, true);
   assert.deepEqual([(await use(place, grant)).code, countsOf(place)], ['quota_exceeded', [0, 0, 0, []]]);
 });
@@ -140,10 +168,10 @@ test('what changes after the right to start was given still refuses before agy s
 });
 
 test('whatever goes wrong around a run is noted as its end', async (t) => {
-  const taken = (path, area, shape) => (place) => addObject(place.state, place.journal, { area, path, class: 'run', shape, bytes: 1, entries: 1 }, { now: Date.now });
+  const taken = (one) => (place) => addObject(place.state, place.journal, { ...one, bytes: 1, entries: 1 }, { now: Date.now });
   const cases = [
-    [taken('run-1', 'work', 'tree'), 'refused', 'record_conflict', 0],
-    [taken('answer-1.json', 'state', 'file'), 'refused', 'record_conflict', 0],
+    [taken(runOf(1)), 'refused', 'record_conflict', 0],
+    [taken(answerOf(1)), 'refused', 'record_conflict', 0],
   ];
   for (const [prepare, outcome, code, runs] of cases) {
     const place = installed(t);
@@ -151,7 +179,7 @@ test('whatever goes wrong around a run is noted as its end', async (t) => {
     assert.deepEqual([await use(place, await claimed(place)), seenBy(place).runs], [{ isUsed: true, outcome, code }, runs]);
   }
   const closed = installed(t);
-  const isolate = async () => { chmodSync(join(closed.folderOf('state'), 'answer-1.json'), 0o400); return OPEN; };
+  const isolate = async () => { chmodSync(objectPlace(closed.state, closed.form.task.key, answerOf(1)), 0o400); return OPEN; };
   if (process.getuid() !== 0) assert.deepEqual([await use(closed, await claimed(closed), { isolate }), seenBy(closed).runs], [{ isUsed: true, outcome: 'failed', code: 'answer_not_kept' }, 1]);
   const place = installed(t);
   const grant = await claimed(place);

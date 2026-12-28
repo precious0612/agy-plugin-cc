@@ -12,7 +12,9 @@ import { MOST_DEPTH, MOST_ENTRIES, fingerprintOf, sizeOf } from '../plugins/agy/
 import { USES, basisOf, mayUse } from '../plugins/agy/scripts/lib/record-trust.mjs';
 import { correct, giveBack, note, reservationsIn as presentIn, reserve, spaceOf, wouldFit } from '../plugins/agy/scripts/lib/space.mjs';
 import { LIMITS, MOST, counted, hintsOf, judge, nameOf, reservationOf, usageOf } from '../plugins/agy/scripts/lib/space-rule.mjs';
-import { addObject, areaFolder, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { addObject, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { areaFolder, journalFolder, objectPlace } from '../plugins/agy/scripts/lib/task-places.mjs';
+import { filesBelow } from './view-stage.mjs';
 import { NOW } from './authorization-stage.mjs';
 import { forAll } from './generators.mjs';
 import { makeTempDir } from './helpers.mjs';
@@ -23,7 +25,7 @@ const KEYS = ['a', 'b', 'c'].map((letter) => letter.repeat(64));
 const idOf = (number) => number.toString(16).padStart(16, '0');
 const STAGES = ['reserved', 'measured', 'sealed'];
 const reservation = (fields = {}) => ({ task: KEYS[0], object: idOf(1), bytes: 10, entries: 1, stage: 'reserved', ...fields });
-const planOf = (path, fields = {}) => ({ area: 'work', path, class: 'run', shape: 'file', bytes: 100, entries: 1, ...fields });
+const planOf = (path, fields = {}) => ({ class: 'run', path, shape: 'file', bytes: 100, entries: 1, ...fields });
 const treeOf = (path, fields = {}) => planOf(path, { shape: 'tree', bytes: 1000, entries: 20, ...fields });
 
 test('a reservation is a name and nothing else is one', () => {
@@ -188,11 +190,11 @@ test('a pipe is counted and never opened, and what cannot be read gives an error
   assert.equal(MOST_ENTRIES, 100_000);
 });
 
-test('an object is a new private file or folder in its area, and is noted with its identity', (t) => {
+test('an object is a new private file or folder in the folder of its kind, and is noted with its identity', (t) => {
   const state = stateOf(t);
   const { journal, key } = taskIn(state);
   const file = addObject(state, journal, planOf('one/a.txt'), { now: clock });
-  const tree = addObject(state, journal, treeOf('snapshots/s1', { area: 'state', class: 'snapshot' }), { now: clock });
+  const tree = addObject(state, journal, treeOf('s1', { class: 'snapshot' }), { now: clock });
   assert.deepEqual([file.path, tree.path], [join(dirname(state.folder), 'work', key, 'one', 'a.txt'), join(state.folder, 'tasks', key, 'snapshots', 's1')]);
   assert.deepEqual([areaFolder(state, key, 'work'), areaFolder(state, key, 'state')], [join(dirname(state.folder), 'work', key), join(state.folder, 'tasks', key)]);
   assert.deepEqual([statSync(file.path).mode & 0o777, statSync(file.path).size, statSync(tree.path).mode & 0o777, statSync(dirname(file.path)).mode & 0o777], [0o600, 0, 0o700, 0o700]);
@@ -267,12 +269,12 @@ test('wherever a program stops, the records are whole, name everything on the di
     });
     const look = openJournal(state, key).look();
     assert.equal(look.ok, true, `step ${step}: ${look.reason}`);
-    const work = areaFolder(state, key, 'work');
-    const named = look.view.objects.filter((one) => one.state !== 'withdrawn' && existsSync(join(work, one.path)));
-    const found = existsSync(work) ? readdirSync(work, { recursive: true }).map(String) : [];
-    assert.deepEqual(found.filter((name) => name !== 'deep' && !named.some(({ path }) => name === path || name.startsWith(`${path}/`))), [], `step ${step}: files without a record`);
+    const named = look.view.objects.filter(({ state: reached }) => reached !== 'withdrawn').map((one) => objectPlace(state, key, one)).filter((path) => existsSync(path));
+    const found = ['state', 'work'].map((area) => areaFolder(state, key, area)).flatMap((own) => (existsSync(own) ? filesBelow(own).map((name) => join(own, name)) : []));
+    const isKnown = (path) => named.some((place) => path === place || path.startsWith(`${place}/`)) || path.startsWith(`${journalFolder(state, key)}/`);
+    assert.deepEqual(found.filter((path) => !isKnown(path)), [], `step ${step}: files without a record`);
     assert.equal(rebuild().ok, true);
-    const sizes = named.map(({ path }) => sizeOf(join(work, path)));
+    const sizes = named.map((path) => sizeOf(path));
     const real = { bytes: sizes.reduce((sum, { taken }) => sum + taken, 0), entries: sizes.reduce((sum, { entries }) => sum + entries, 0) };
     assert.deepEqual(spaceOf(state, key).task, real, `step ${step}`);
     assert.deepEqual(rebuild(), { ok: true, corrected: 0, unmeasured: [], unproven: [] }, `step ${step}`);

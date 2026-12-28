@@ -188,7 +188,7 @@ const refusalFor = (error) => {
  * @param {string} from - The stored path of the earlier copy.
  * @param {ViewManifest} manifest - What was put into it.
  * @param {string} target - An empty private folder.
- * @returns {Promise<{ok: true} | import('./refusal.mjs').Refusal>} That the target holds exactly the same files; or the refusal, when one of them is not what it was. The target can hold a part of them then.
+ * @returns {Promise<{ok: true} | import('./refusal.mjs').Refusal>} That the target holds exactly the same files; or the refusal, when one of them is not what it was. Nothing is left in the target then.
  */
 export const copyAgain = async (from, { files }, target) => {
   const [breathe, copy] = [pacer(), copyInto(target)];
@@ -199,6 +199,7 @@ export const copyAgain = async (from, { files }, target) => {
     }
     return { ok: true };
   } catch (error) {
+    copy.clear();
     return refusalFor(error);
   }
 };
@@ -221,17 +222,20 @@ export const copyAgain = async (from, { files }, target) => {
  * @param {boolean} [call.withoutGaps] - Whether to refuse a view with the coverage `partial`, for work whose result is wrong when a part is missing.
  * @param {Partial<typeof VIEW_LIMITS>} [call.limits] - The limits that differ from the usual ones.
  * @param {Record<string, string | undefined>} [call.env] - The environment for git.
- * @returns {Promise<{ok: true, manifest: ViewManifest} | import('./refusal.mjs').Refusal>} The manifest, or the refusal. After a refusal the target can hold a part of the files.
+ * @returns {Promise<{ok: true, manifest: ViewManifest} | import('./refusal.mjs').Refusal>} The manifest, or the refusal. After a refusal nothing is left in the target.
  */
 export const takeView = async (workspace, approved, { target, withoutGaps = false, limits = {}, env = process.env }) => {
+  let copy = NO_COPY;
   try {
     const root = storedOrNull(workspace);
     const place = target === null ? undefined : storedOrNull(target);
     checkPlaces(root, place);
-    const manifest = await fillView(root, approved, { copy: place === undefined ? NO_COPY : copyInto(place), limits: { ...VIEW_LIMITS, ...limits }, env });
+    if (place !== undefined) copy = copyInto(place);
+    const manifest = await fillView(root, approved, { copy, limits: { ...VIEW_LIMITS, ...limits }, env });
     if (withoutGaps) checkCoverage(manifest);
     return { ok: true, manifest };
   } catch (error) {
+    copy.clear();
     return refusalFor(error);
   }
 };

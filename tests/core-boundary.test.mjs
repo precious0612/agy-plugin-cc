@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the import rule of the functional core: core modules import only core modules and touch no effectful global. */
+/** @file Checks the import rule of the functional core: core modules import only core modules and touch no effectful global. Checks also which modules write and delete files. */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { PLUGIN_ROOT } from './helpers.mjs';
@@ -34,6 +34,7 @@ const PURE_MODULES = [
   'instance',
   'release-rule',
   'settlement',
+  'task-places',
   'task-records',
   'space-rule',
   'record-trust',
@@ -58,6 +59,7 @@ const PURE_PARTS = {
   precondition: { 'node:crypto': ['createPublicKey', 'verify'] },
   'confine-rules': { 'node:path': ['posix'] },
   'run-rules': { 'node:path': ['posix'] },
+  'task-places': { 'node:path': ['dirname', 'join'] },
 };
 const FORBIDDEN = [
   ['process', /\bprocess\b/],
@@ -138,6 +140,37 @@ test('no pure module references process, Date, Math.random, timers, fetch or a d
     const code = withoutStringText(withoutComments(readFileSync(join(LIB, `${name}.mjs`), 'utf8')));
     for (const [label, pattern] of FORBIDDEN) assert.doesNotMatch(code, pattern, `${name}.mjs references ${label}`);
   }
+});
+
+// WHY: nothing of a task goes without a release. So whoever can delete stands here with all that it takes away, and nobody joins this list by accident.
+const DELETERS = {
+  'agent-isolation': 'the decoys of its own self-check',
+  'agy-home': 'whatever lies in the place of a file that is written anew for agy',
+  'import-changes': 'its own files for an import, and what the import itself removes from the project',
+  'private-folder': 'a new file or folder that cannot be finished, and an empty folder',
+  'project-changes': 'its own files for a comparison',
+  'redact-logs': 'the raw log, once it was read',
+  space: 'notes on space that do not hold any more',
+  state: 'its own temporary files',
+  'state-root': 'its own probe file',
+  'task-objects': 'a new object that cannot be finished',
+  'view-copy': 'the files that were copied out of the project',
+};
+// Whoever writes, apart from these.
+const WRITERS = ['agent-run', 'changeset-file', 'command-batch', 'confine-check', 'job-supervisor', 'steps-file'];
+const DELETES = /^(?:rm|rmdir|unlink)(?:Sync)?$/;
+const WRITES = /^(?:write|writev|writeFile|appendFile|mkdir|mkdtemp|rename|copyFile|cp|symlink|link|chmod|fchmod|lchmod|chown|fchown|lchown|truncate|ftruncate|utimes|futimes|lutimes|createWriteStream)(?:Sync)?$/;
+
+test('only the listed modules write files, and only the listed ones delete any', () => {
+  const root = join(PLUGIN_ROOT, 'scripts');
+  const modules = readdirSync(root, { recursive: true }).map(String).filter((path) => path.endsWith('.mjs'));
+  const namesIn = (path) => [...readFileSync(join(root, path), 'utf8').matchAll(/^import ([^'"]*) from 'node:fs(?:\/promises)?';/gm)].flatMap(([, names]) => {
+    assert.match(names, /^\{[^}]*\}$/, `${path} takes the file system as a whole`);
+    return names.match(/\w+/g);
+  });
+  const those = (pattern) => modules.filter((path) => namesIn(path).some((name) => pattern.test(name))).map((path) => path.replace(/^lib\/|\.mjs$/g, '')).sort();
+  assert.deepEqual(those(DELETES), Object.keys(DELETERS).sort());
+  assert.deepEqual(those(WRITES).filter((name) => !Object.hasOwn(DELETERS, name)), WRITERS);
 });
 
 test('the literal filter keeps template expressions and drops only literal text', () => {

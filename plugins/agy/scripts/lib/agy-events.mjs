@@ -51,7 +51,6 @@ import { redact } from './redact.mjs';
  * @property {{status: string | null, code: string | null, retryable: boolean | null} | null} [agyErrorPayload] - The canonical status, the HTTP or gRPC code and the retryability of the AGY_ERROR line.
  * @property {{kind: string, options: string[], answer: string, rule: string}[]} [requests] - The permission requests and their answers of a run over ACP.
  * @property {string} [transport] - The transport of the run: print, or acp for a verified transport-table entry.
- * @property {LogFacts | null} [logFacts] - The diagnostic facts of the agy log, read after the drain.
  * @property {boolean} [printTimeoutLine] - Whether stderr carried the print-timeout line of agy.
  * @property {string | null} [resultError] - The `error` value of the result line as text, such as the startup error of an ERROR envelope.
  * @property {boolean} [conversationNotFound] - Whether stderr reported that the conversation of a follow-up is unknown.
@@ -70,23 +69,6 @@ import { redact } from './redact.mjs';
  * @property {string | null} tool - The canonical tool name.
  * @property {string | null} target - The target of the refused call.
  * @property {string} text - The words of agy, or an empty text.
- */
-
-/**
- * The diagnostic facts of one agy log, `agy.log` or `probe.log` of the job folder.
- *
- * The facts serve diagnosis and the choice among startup failure classes only; they never change a job state.
- * Every line is masked before it enters the facts.
- *
- * @typedef {object} LogFacts
- * @property {string | null} effectiveSettings - The masked effective-settings line, or null when the log holds none.
- * @property {string | null} workspace - The masked workspace line, or null.
- * @property {number | null} hooksFiles - The count of loaded hooks.json files that the hooks line names, or null.
- * @property {{started: boolean, succeeded: boolean}} signIn - Whether a silent sign-in started and whether it succeeded.
- * @property {string[]} lines - The masked diagnostic lines that the facts came from, bounded.
- * @property {string | null} [version] - The agy version whose line forms applied.
- * @property {boolean} [effectiveSettingsSeen] - Whether the log holds an effective-settings line.
- * @property {boolean} [workspaceSeen] - Whether the log holds a workspace line.
  */
 
 const STEP_STATES = { ACTIVE: 'active', DONE: 'done', ERROR: 'error' };
@@ -294,43 +276,6 @@ export const toPermissionFacts = (envelopeText) => {
     return { readable: false, rules: [], status: null, numTurns: null, conversationId: null };
   }
   return { readable: true, rules: rulesOf(permissions), status: text(envelope.status), numTurns: number(envelope.num_turns), conversationId: text(envelope.conversation_id) };
-};
-
-// WHY: the agy log format is undocumented, so these forms only feed diagnostics and never a job state.
-const LOG_FORMS = Object.freeze({
-  effectiveSettings: /effective settings/i,
-  workspace: /\bworkspace\b/i,
-  hooks: /(\d+)\s+hooks\.json/i,
-  signInStarted: /sign[- ]?in|silent auth/i,
-  signInSucceeded: /\bsigned in\b|\b(?:sign-?in|auth)\w{0,12} (?:succeeded|completed?|ok)\b/i,
-});
-
-/**
- * Extracts the diagnostic facts of an agy log.
- *
- * The log can hold the account address, and the masking table is not available to this module, so
- * the facts keep counts and flags only: the line fields stay null and `lines` stays empty.
- *
- * @param {string} logText - The bounded text of `agy.log` or `probe.log`.
- * @param {string} version - The agy version of the run, which selects the line forms.
- * @returns {LogFacts} The log facts.
- */
-export const toLogFacts = (logText, version) => {
-  const lines = String(logText ?? '').split('\n');
-  const hooksLine = lines.map((line) => LOG_FORMS.hooks.exec(line)).find(Boolean);
-  return {
-    effectiveSettings: null,
-    workspace: null,
-    hooksFiles: hooksLine ? Number(hooksLine[1]) : null,
-    signIn: {
-      started: lines.some((line) => LOG_FORMS.signInStarted.test(line)),
-      succeeded: lines.some((line) => LOG_FORMS.signInSucceeded.test(line)),
-    },
-    lines: [],
-    version: version ?? null,
-    effectiveSettingsSeen: lines.some((line) => LOG_FORMS.effectiveSettings.test(line)),
-    workspaceSeen: lines.some((line) => LOG_FORMS.workspace.test(line)),
-  };
 };
 
 const stepDenials = (events, steps) => {

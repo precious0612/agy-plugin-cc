@@ -222,7 +222,7 @@ test('a declaration that cannot be read or written lets nothing start', (t) => {
 test('the open objects of a task at work count with their upper size, because its supervisor still writes', (t) => {
   const state = stateOf(t);
   const { journal, form } = taskIn(state);
-  const added = addObject(state, journal, { area: 'work', path: 'run-1', class: 'run', shape: 'tree', bytes: 5000, entries: 5 }, { now: clock });
+  const added = addObject(state, journal, { class: 'run', path: 'run-1', shape: 'tree', bytes: 5000, entries: 5 }, { now: clock });
   assert.equal(added.ok, true);
   journal.append(() => ({ record: startOf(form) }));
   const isStopped = () => !isAtWork(journal.look().view);

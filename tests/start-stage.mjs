@@ -11,7 +11,7 @@ import { openJournal } from '../plugins/agy/scripts/lib/journal.mjs';
 import { situationAt } from '../plugins/agy/scripts/lib/server-start.mjs';
 import { openState } from '../plugins/agy/scripts/lib/state-root.mjs';
 import { seal } from '../plugins/agy/scripts/lib/submission.mjs';
-import { areaFolder } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { answerOf, areaFolder, objectPlace } from '../plugins/agy/scripts/lib/task-places.mjs';
 import { CHANNELS, circumstances, requestOf } from './authorization-stage.mjs';
 import { PLUGIN_ROOT, waitFor } from './helpers.mjs';
 import { USER } from './instance-stage.mjs';
@@ -80,7 +80,7 @@ export const installed = (t, { text = 'Say hello.', fields = {}, announced = tru
   const kinds = () => records().map(({ kind }) => kind).filter((kind) => !kind.startsWith('object_'));
   const endedOf = (attempt = 1) => records().find((record) => record.kind === 'ended' && record.attempt === attempt);
   const folderOf = (area) => areaFolder(state, form.task.key, area);
-  const answer = () => JSON.parse(readFileSync(join(folderOf('state'), 'answer-1.json'), 'utf8'));
+  const answer = (attempt = 1) => JSON.parse(readFileSync(objectPlace(state, form.task.key, answerOf(attempt)), 'utf8'));
   // Starts the task, waits for its end and gives the last record.
   const finish = async (more, port) => {
     const started = await start(more, port);

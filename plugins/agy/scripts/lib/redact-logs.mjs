@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Replaces the raw log of a run by a bounded, masked copy. */
+/** @file Turns the raw log of a run into a bounded, masked text that repeats nothing of the task. */
 
 import { closeSync, fstatSync, openSync, readSync, unlinkSync } from 'node:fs';
 import { READ_ONLY } from './read-whole.mjs';
 import { openKeyBlock, redact } from './redact.mjs';
-import { createExclusive } from './state.mjs';
 
 // WHY: the head holds the startup and settings lines and the tail holds the end of the run; diagnosis needs both and no more.
 const HEAD_BYTES = 64 * 1024;
@@ -149,23 +148,53 @@ const maskedCopyOf = (path, homePrefix) => {
 };
 
 /**
- * Replaces the raw log of a run by its masked copy.
+ * Reads the raw log of a run once, masked, and removes it.
  *
- * The copy keeps a bounded head and tail of the log, masked with the redaction table, because a raw
+ * The text holds a bounded head and tail of the log, masked with the redaction table, because a raw
  * log can hold the account address. The head and the tail hold whole lines only, and a key block that
- * is open where the tail starts stays masked, so no cut leaves part of a masked value readable. The
- * raw log leaves only once the copy exists.
+ * is open where the tail starts stays masked, so no cut leaves part of a masked value readable.
  *
  * @param {string} raw - The raw log, which lies where agy can write.
- * @param {string} copy - The place of the copy, where agy cannot write.
  * @param {string | null} homePrefix - The home folder that the mask shows as `~`.
- * @returns {string | null} The text of the copy, or null without a log.
- * @throws {Error} When the log cannot be read or the copy cannot be written.
+ * @returns {string | null} The masked text, or null without a log.
+ * @throws {Error} When the log cannot be read or removed.
  */
-export const maskLog = (raw, copy, homePrefix) => {
+export const takeLog = (raw, homePrefix) => {
   const text = maskedCopyOf(raw, homePrefix);
-  if (text === null) return null;
-  createExclusive(copy, text);
-  unlinkSync(raw);
+  if (text !== null) unlinkSync(raw);
   return text;
+};
+
+// WHY: a program can shorten or quote what it repeats, so a line counts as repeated by its beginning, in each of its spellings.
+const PIECE = 40;
+const SHORTEST_PIECE = 8;
+const MOST_PIECES = 500;
+
+// As it is, as it reads inside of quotes, and as a program in Go quotes it, which spells three signs as numbers.
+const spellingsOf = (piece) => {
+  const quoted = JSON.stringify(piece).slice(1, -1);
+  return [piece, quoted, quoted.replaceAll(/[<>&]/g, (sign) => String.raw`\u00${sign.charCodeAt(0).toString(16)}`)];
+};
+
+const piecesOf = (text, homePrefix) => {
+  const lines = redact(text, homePrefix).split('\n').map((line) => line.trim()).filter((line) => line !== '').sort((one, other) => other.length - one.length);
+  // A short line, such as a bracket, says nothing about where it comes from. Only a text that has no longer one is known by it.
+  const telling = lines.filter((line, at) => at === 0 || line.length >= SHORTEST_PIECE).slice(0, MOST_PIECES);
+  return telling.flatMap((line) => spellingsOf(line.slice(0, PIECE)));
+};
+
+/**
+ * Leaves the lines out of a log that repeat a text of the task.
+ *
+ * @param {string} log - The masked log.
+ * @param {readonly (string | null | undefined)[]} texts - What agy was given and what it answered.
+ * @param {string | null} homePrefix - The home folder, as `takeLog` took it.
+ * @returns {string} The other lines, with a note on how many are missing. No text stands whole in them.
+ */
+export const withoutTexts = (log, texts, homePrefix) => {
+  const repeated = Array.from(new Set(texts.flatMap((text) => piecesOf(text ?? '', homePrefix)))).filter((piece) => log.includes(piece));
+  const lines = log.split('\n');
+  const kept = lines.filter((line) => !repeated.some((piece) => line.includes(piece)));
+  const missing = lines.length - kept.length;
+  return missing === 0 ? log : `${endingWithLineFeed(kept.join('\n'))}[${missing} lines that repeat the task or the answer are not kept]\n`;
 };

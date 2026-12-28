@@ -3,7 +3,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { lstatSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { openJournal, taskKeysIn } from './journal.mjs';
 import { fingerprintOf, sizeOf } from './measure.mjs';
 import { createNewFile, createNewFolder, ofDisk, onDisk, privateFolder } from './private-folder.mjs';
@@ -11,29 +11,16 @@ import { refuse } from './refusal.mjs';
 import { correct, giveBack, note, reservationsIn, reserve } from './space.mjs';
 import { LIMITS, counted, isAbove } from './space-rule.mjs';
 import { flushFolder } from './state.mjs';
+import { objectPlace } from './task-places.mjs';
 
 // WHY: an answer and a recovery copy cannot be made again, so they must not be lost with the power once they are sealed. For the other classes the digest shows a loss.
 // PERF: each file of these classes is flushed on its own, which takes some milliseconds; whoever writes them packs many small files into one.
 const LASTING = Object.freeze(['exchange', 'recovery']);
 
-const dataFolder = (state) => dirname(state.folder);
-
-/**
- * Names the folder of a task in one of the two areas. The control records lie in the state folder; whatever a run may write lies beside it.
- *
- * @param {import('./state-root.mjs').OpenState} state - The open state.
- * @param {string} key - The key of the task.
- * @param {'state' | 'work'} area - The area.
- * @returns {string} The folder, which need not exist.
- */
-export const areaFolder = (state, key, area) => (area === 'work' ? join(dataFolder(state), 'work', key) : join(state.folder, 'tasks', key));
-
-const placeOf = (state, key, { area, path }) => join(areaFolder(state, key, area), path);
-
-const createParents = (state, key, { area, path }) => {
-  if (area === 'work') privateFolder(join(dataFolder(state), 'work'));
-  const folders = path.split('/').slice(0, -1);
-  folders.reduce((above, name) => privateFolder(join(above, name)), privateFolder(areaFolder(state, key, area)));
+// Names the folders from the one of a place up to the data folder, which is there before the first task.
+const waysUp = (state, place) => {
+  const above = dirname(place);
+  return above === dirname(state.folder) ? [] : [above, ...waysUp(state, above)];
 };
 
 /**
@@ -41,15 +28,15 @@ const createParents = (state, key, { area, path }) => {
  *
  * @returns {{refusal: import('./refusal.mjs').Refusal | null, isLeft: boolean}} The refusal, if any, and whether something of the object lies in the place now.
  */
-const createPlace = (state, key, plan) => {
+const createPlace = (state, place, shape) => {
   try {
-    createParents(state, key, plan);
+    for (const folder of waysUp(state, place).reverse()) privateFolder(folder);
   } catch (error) {
     return { refusal: ofDisk(error), isLeft: false };
   }
   try {
-    const create = plan.shape === 'tree' ? createNewFolder : createNewFile;
-    create(placeOf(state, key, plan));
+    const create = shape === 'tree' ? createNewFolder : createNewFile;
+    create(place);
     return { refusal: null, isLeft: true };
   } catch (error) {
     if (error.code === 'EEXIST') return { refusal: refuse('record_conflict', 'Something that is not registered lies in the place of the object.'), isLeft: false };
@@ -73,7 +60,7 @@ const withdraw = (state, journal, object, now) => {
  *
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./journal.mjs').Journal} journal - The journal of the task.
- * @param {{area: 'state' | 'work', path: string, class: string, shape: 'file' | 'tree', bytes: number, entries: number}} plan - Its place, kind and upper size.
+ * @param {{class: string, path: string, shape: 'file' | 'tree', bytes: number, entries: number, needs?: string[]}} plan - Its kind, its path in the folder of that kind, its upper size, and the objects of the task that it cannot do without.
  * @param {object} call - The circumstances of the call.
  * @param {import('./space-rule.mjs').Limits} [call.limits] - The limits of the installation.
  * @param {() => number} call.now - The clock, in milliseconds.
@@ -83,8 +70,8 @@ const withdraw = (state, journal, object, now) => {
 export const addObject = (state, journal, plan, { limits = LIMITS, now, freeOf }) => onDisk(() => {
   const object = randomBytes(8).toString('hex');
   const task = journal.key;
-  const { area, path, class: kind, shape, bytes, entries } = plan;
-  const place = placeOf(state, task, plan);
+  const { class: kind, path, shape, bytes, entries, needs = [] } = plan;
+  const place = objectPlace(state, task, plan);
   const remove = shape === 'tree' ? rmdirSync : unlinkSync;
   const undone = ({ code, reason, remedy }, isLeft) => {
     onDisk(() => {
@@ -94,11 +81,11 @@ export const addObject = (state, journal, plan, { limits = LIMITS, now, freeOf }
     });
     return refuse(code, reason, remedy);
   };
-  const registered = journal.append(() => ({ record: { kind: 'object_registered', at: now(), object, area, path, class: kind, shape, bytes, entries } }));
+  const registered = journal.append(() => ({ record: { kind: 'object_registered', at: now(), object, class: kind, path, shape, bytes, entries, needs } }));
   if (!registered.ok) return undone(registered, false);
   const reserved = onDisk(() => reserve(state, { task, object, bytes, entries }, { limits, freeOf }));
   if (!reserved.ok) return undone(reserved, false);
-  const { refusal, isLeft } = createPlace(state, task, plan);
+  const { refusal, isLeft } = createPlace(state, place, shape);
   if (refusal) return undone(refusal, isLeft);
   const noted = onDisk(() => {
     const { identity } = sizeOf(place);
@@ -133,18 +120,39 @@ const realSize = (place, entry, limits) => {
   }
 };
 
+/**
+ * Notes what an object without writers really takes, so that the rest of its reservation is free again.
+ *
+ * @param {import('./state-root.mjs').OpenState} state - The open state.
+ * @param {import('./journal.mjs').Journal} journal - The journal of the task.
+ * @param {string} object - The id of an object that was created and not sealed.
+ * @param {{limits?: import('./space-rule.mjs').Limits}} [call] - The limits of the installation.
+ * @returns {{ok: true, entry: import('./task-records.mjs').TaskObject, place: string} | import('./refusal.mjs').Refusal} The object with its place, or the refusal when it cannot be measured or takes more than a whole task may.
+ */
+export const measureObject = (state, journal, object, { limits = LIMITS } = {}) => onDisk(() => {
+  const seen = journal.look();
+  if (!seen.ok) return seen;
+  const entry = seen.view.objects.find((one) => one.object === object);
+  if (entry?.state !== 'created') return refuse('record_conflict', 'This object is not open.');
+  const place = objectPlace(state, journal.key, entry);
+  const size = realSize(place, entry, limits);
+  if (size === null) return refuse('object_unproven', 'The object is gone.');
+  // WHY: the real size counts from now on, also when a seal fails or a crash follows.
+  note(state, { task: journal.key, object, bytes: size.bytes, entries: size.entries, stage: 'measured' });
+  if (size.problem) return refuse('object_unproven', size.problem);
+  return isAbove(size, limits.task) ? refuse('object_unproven', 'The object is larger than a whole task may be.') : { ok: true, entry, place };
+});
+
 const TYPES = Object.freeze({ file: 'file', tree: 'folder' });
 
 const isSame = (found, { shape, identity }) => found.type === TYPES[shape] && found.identity.dev === identity.dev && found.identity.ino === identity.ino;
-
-const waysUp = (folder, top) => (folder === top ? [folder] : [folder, ...waysUp(dirname(folder), top)]);
 
 // Reads the whole object; for lasting material it also makes everything durable that leads to it.
 const fingerprinted = (state, place, entry, limits) => {
   try {
     const flush = LASTING.includes(entry.class);
     const found = fingerprintOf(place, { most: limits.task.entries, flush });
-    if (flush) waysUp(dirname(place), dataFolder(state)).forEach((folder) => flushFolder(folder));
+    if (flush) for (const folder of [...waysUp(state, place), dirname(state.folder)]) flushFolder(folder);
     return found;
   } catch (error) {
     return { problem: `The object cannot be read (${error.code}).` };
@@ -167,20 +175,14 @@ const answerFor = ({ bytes, entries, sealed }) => ({ ok: true, bytes: sealed.byt
 export const sealObject = (state, journal, object, { limits = LIMITS, now }) => onDisk(() => {
   const seen = journal.look();
   if (!seen.ok) return seen;
-  const task = journal.key;
-  const entry = seen.view.objects.find((one) => one.object === object);
-  if (entry?.state === 'sealed') {
+  const before = seen.view.objects.find((one) => one.object === object);
+  if (before?.state === 'sealed') {
     const confirmed = journal.confirm();
-    return confirmed.ok ? answerFor(entry) : confirmed;
+    return confirmed.ok ? answerFor(before) : confirmed;
   }
-  if (entry?.state !== 'created') return refuse('record_conflict', 'This object is not open.');
-  const place = placeOf(state, task, entry);
-  const size = realSize(place, entry, limits);
-  if (size === null) return refuse('object_unproven', 'The object is gone.');
-  // WHY: the real size counts from now on, also when the seal fails or a crash follows.
-  note(state, { task, object, bytes: size.bytes, entries: size.entries, stage: 'measured' });
-  if (size.problem) return refuse('object_unproven', size.problem);
-  if (isAbove(size, limits.task)) return refuse('object_unproven', 'The object is larger than a whole task may be.');
+  const measured = measureObject(state, journal, object, { limits });
+  if (!measured.ok) return measured;
+  const { entry, place } = measured;
   const found = fingerprinted(state, place, entry, limits);
   if (found.problem) return refuse('object_unproven', found.problem);
   if (!isSame(found, entry)) return refuse('object_unproven', 'Something else lies in the place of the object.');
@@ -188,23 +190,23 @@ export const sealObject = (state, journal, object, { limits = LIMITS, now }) => 
   const noted = journal.append(() => ({ record: { kind: 'object_sealed', at: now(), object, ...sealed } }));
   if (!noted.ok) return noted;
   // WHY: the seal holds even if this note fails; the measured size counts until a rebuild notes it again.
-  onDisk(() => note(state, { task, object, bytes: found.taken, entries: found.entries, stage: 'sealed' }));
+  onDisk(() => note(state, { task: journal.key, object, bytes: found.taken, entries: found.entries, stage: 'sealed' }));
   return answerFor({ ...entry, sealed });
 });
 
 /**
- * Writes the content of a JSON file that was just created, and seals it.
+ * Writes the content of a file that was just created, and seals it.
  *
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./journal.mjs').Journal} journal - The journal of the task.
  * @param {{object: string, path: string}} file - The file, as `addObject` gave it.
- * @param {unknown} content - The content.
- * @param {Parameters<typeof sealObject>[3]} call - The circumstances of the call.
+ * @param {unknown} content - The content: a text, or a value that is kept as JSON.
+* @param {Parameters<typeof sealObject>[3]} call - The circumstances of the call.
  * @returns {ReturnType<typeof sealObject>} The noted facts, or the refusal.
  */
 export const sealContent = (state, journal, { object, path }, content, call) => {
   const written = onDisk(() => {
-    writeFileSync(path, `${JSON.stringify(content)}\n`);
+    writeFileSync(path, typeof content === 'string' ? content : `${JSON.stringify(content)}\n`);
     return { ok: true };
   });
   return written.ok ? sealObject(state, journal, object, call) : written;
@@ -220,7 +222,7 @@ const dueFor = (state, key, present, { stopped, limits }) => (entry) => {
   if (entry.state === 'withdrawn') return [];
   if (entry.state === 'sealed') return as({ bytes: entry.sealed.taken, entries: entry.sealed.entries }, 'sealed');
   if (stopped) {
-    const size = realSize(placeOf(state, key, entry), entry, limits);
+    const size = realSize(objectPlace(state, key, entry), entry, limits);
     return size === null ? [] : as(size, 'measured', size.problem);
   }
   const noted = counted(present).find(({ object, stage }) => object === entry.object && stage === 'measured');
