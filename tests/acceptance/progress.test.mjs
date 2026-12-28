@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { textDigest } from '../../plugins/agy/scripts/lib/canonical.mjs';
 import { MOST_COLUMNS, columnsOf } from '../../plugins/agy/scripts/lib/notice-text.mjs';
-import { progressLine, stepsAfter } from '../../plugins/agy/scripts/lib/progress.mjs';
+import { isSteps, progressLine, stageOf, stepsAfter } from '../../plugins/agy/scripts/lib/progress.mjs';
 import { projectFileOf } from '../../plugins/agy/scripts/lib/run-rules.mjs';
 import { waitFor } from '../helpers.mjs';
 import { asked, served } from '../operations-stage.mjs';
@@ -39,7 +39,9 @@ test(nameOf('A7-03'), async (t) => {
   // Whoever looks in between and whoever waits gets the same.
   const [looked, waited] = [await place.call('status', { task }), await place.call('wait', { task, seconds: 1 })];
   assert.deepEqual([looked.progress, waited.progress], Array(2).fill({ stage: 'working', steps: 1, tool: 'read_file', target: 'src/a.txt' }));
-  assert.equal(place.told.at(-1), 'Task mine.1, 0 min: agy works, step 1: read_file src/a.txt');
+  assert.deepEqual(place.told, ['Task mine.1, 0 min: agy works, step 1: read_file src/a.txt'], 'while nothing changes, nothing is said again');
+  await place.open({ now: () => Date.now() + 3 * 60_000 })('wait', { task, seconds: 1 });
+  assert.equal(place.told.at(-1), 'Task mine.1, 3 min: agy works, step 1: read_file src/a.txt');
   letGo(place);
   const report = await place.call('wait', { task, seconds: 60 });
   assert.deepEqual([report.state, report.progress], ['completed', null], 'an end says nothing about the last step');
@@ -59,7 +61,7 @@ test(nameOf('A7-04'), async (t) => {
   assert.deepEqual([kindsIn(place), before.filter((kind) => kind === 'notice').length, place.said.length], [before, 1, 1], 'a line about the progress leaves no record and is no notice');
   // A caller that asked for no messages gets none, and one that takes none does not hold the call.
   const told = place.told.length;
-  await place.call('wait', { task, seconds: 0 }, { say: null });
+  assert.equal((await place.call('wait', { task, seconds: 1 }, { say: null })).state, 'running');
   const begun = Date.now();
   await place.call('wait', { task, seconds: 1 }, { say: () => new Promise(() => {}) });
   assert.ok(Date.now() - begun < 10_000 && place.told.length === told);
@@ -69,6 +71,15 @@ test(nameOf('A7-04'), async (t) => {
   assert.deepEqual((await place.call('status', { task })).progress, { stage: 'working', steps: null, tool: null, target: null });
   letGo(place);
   assert.equal((await place.call('wait', { task, seconds: 60 })).state, 'completed');
+});
+
+test('the stage follows from the records, and a file of steps counts only in its exact form', () => {
+  const [none, spawned, received] = [{}, { spawned: {} }, { spawned: {}, received: {} }];
+  const stages = [[none, false, true], [spawned, false, true], [received, false, true], [received, true, true], [received, true, false]].map(([own, hasAnswer, hasCommands]) => stageOf(own, { hasAnswer, hasCommands }));
+  assert.deepEqual(stages, ['preparing', 'starting', 'working', 'commands', 'ending']);
+  const whole = { count: 1, index: 0, tool: 'read_file', target: null };
+  assert.deepEqual([whole, { ...whole, target: 'a.txt' }].map((value) => isSteps(value)), [true, true]);
+  for (const value of [null, 'text', { ...whole, count: -1 }, { ...whole, count: 1.5 }, { ...whole, index: '0' }, { ...whole, tool: 7 }, { ...whole, target: 7 }]) assert.equal(isSteps(value), false, JSON.stringify(value));
 });
 
 test('a line about the progress names the last step, fits, and cannot be read as a sentence of the plugin', () => {
