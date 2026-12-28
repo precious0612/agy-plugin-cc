@@ -93,6 +93,23 @@ test('what became of the project is claimed only from a finished check, and a ch
   assert.ok(!reportOf(attemptWith()).checks.some(({ id }) => id === 'project'));
 });
 
+test('the changes of a task may be offered only from a sealed set without a problem', () => {
+  const nothing = { count: 0, first: [] };
+  const same = { verdict: 'unchanged', isWhole: true, added: nothing, removed: nothing, changed: nothing };
+  const withSet = (changes) => ({ version: 1, isFinal: true, written: nothing, before: null, after: null, ordinary: same, protected: same, changes });
+  const sealed = { refusal: null, object: 'o', digest: 'd', files: nothing, problems: nothing, patch: null };
+  const about = (check, { write = ['src/'], ...more } = {}) => {
+    const attempt = attemptWith({ form: { effective: { read: ['./'], write } }, ...more });
+    return reportOf({ ...attempt, left: { ...attempt.left, check } }).checks.find(({ id }) => id === 'changes')?.state;
+  };
+  assert.equal(about(withSet(sealed)), 'PASSED');
+  assert.equal(about(withSet(sealed), { isAlive: true }), 'PASSED', 'the end is noted, and only the program is still there');
+  assert.equal(about(withSet({ ...sealed, problems: { count: 1, first: [] } })), 'FAILED');
+  for (const check of [null, withSet(null), withSet({ ...sealed, refusal: { code: 'c', reason: 'r' } })]) assert.equal(about(check), 'INCONCLUSIVE');
+  assert.deepEqual([about(null, { records: without('ended'), isAlive: true }), about(null, { records: without('ended') })], ['NOT_RUN', 'INCONCLUSIVE']);
+  assert.equal(about(withSet(null), { write: [] }), undefined);
+});
+
 test('a run is judged only when it was started and is over, and never better than what was kept about it', () => {
   const nothing = { count: 0, first: [] };
   const quiet = { verdict: 'unchanged', isWhole: true, added: nothing, removed: nothing, changed: nothing };

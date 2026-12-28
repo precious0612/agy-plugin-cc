@@ -12,7 +12,7 @@ import { chunksOf } from './read-whole.mjs';
 const contentAt = (path, { bytes, sha256 }) => {
   try {
     const stats = lstatSync(path, { bigint: true });
-    if (!stats.isFile() || stats.size !== BigInt(bytes)) return undefined;
+    if (stats.size !== BigInt(bytes)) return undefined;
     const content = Buffer.concat(Array.from(chunksOf(path, stats), (part) => Buffer.from(part)));
     return textDigest(content) === sha256 ? content : undefined;
   } catch (error) {

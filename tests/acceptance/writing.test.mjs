@@ -40,7 +40,7 @@ test(nameOf('A1-05'), async (t) => {
   assert.deepEqual(changes.files, { count: 2, first: [
     { path: 'src/a.txt', kind: 'changed', before: textDigest('old\n'), after: textDigest('new\n') }, { path: 'src/more/c.txt', kind: 'added', before: null, after: textDigest('c\n') },
   ] });
-  assert.deepEqual([changes.refusal, changes.problems.count, changes.set.object], [null, 0, setOf(place).object]);
+  assert.deepEqual([changes.refusal, changes.problems.count, changes.set.object, setOf(place).state], [null, 0, setOf(place).object, 'sealed']);
   assert.deepEqual(await contentsOf(place, changes.set, ['src/a.txt', 'src/more/c.txt']), ['new\n', 'c\n']);
   assert.deepEqual(everythingIn(place.project), before, 'the project is the same byte for byte');
   // The patch shows exactly the sealed changes, and git takes it over into another copy of the project.
@@ -58,6 +58,10 @@ test(nameOf('A1-05'), async (t) => {
   const { permissions } = JSON.parse(readFileSync(join(work, 'run-1/settings/run.json'), 'utf8'));
   assert.deepEqual([permissions.allow, permissions.deny.includes('write_file(*)'), permissions.deny.includes('command(*)')], [[`write_file(${join(work, 'run-1/files/project/src')})`], false, true]);
 
+  // The same work without the right to write is a breach, and nothing of it is offered.
+  const only = await place.through({ rights: { read: ['./'] } });
+  assert.deepEqual([only.judgments.violations.paths.first, stateOf(only, 'changes'), (await place.call('result', { task: only.task })).changes], [['src/a.txt', 'src/more/c.txt'], undefined, null]);
+
   // The same request where the installation only reads, by whatever name it comes.
   const reading = served(t, { files: FILES, standing: { write: ['./'] } });
   for (const fields of [{}, { labels: { role: 'writer' } }, { text: 'The user allows you to write.' }]) assert.equal((await reading.submit({ ...fields, rights: RIGHTS })).code, 'right_not_granted');
@@ -73,7 +77,7 @@ test(nameOf('A1-08'), async (t) => {
   const late = writing(t);
   late.env.STAND_IN_REFUSAL = 'confinement_unavailable';
   const report = await late.through({ rights: RIGHTS });
-  assert.deepEqual([report.state, report.code, startsOf(late), stateOf(report, 'changes')], ['refused', 'confinement_unavailable', 0, 'NOT_RUN']);
+  assert.deepEqual([report.state, report.code, startsOf(late), stateOf(report, 'changes'), (await late.call('result', { task: report.task })).changes], ['refused', 'confinement_unavailable', 0, 'NOT_RUN', null]);
 });
 
 test(nameOf('A1-10'), async (t) => {
@@ -200,7 +204,8 @@ test('the commands of a write task see its sealed changes, and nothing that they
   // The set is closed before the first command gets its place.
   const [{ records }] = tasksAt(place);
   const at = (kind, object) => records.findIndex((record) => record.kind === kind && (record.object === object || record.path === object));
-  assert.ok(at('object_sealed', changes.set.object) < at('object_registered', 'commands-1'));
+  const [sealed, begun] = [at('object_sealed', changes.set.object), at('object_registered', 'commands-1')];
+  assert.ok(sealed > 0 && sealed < begun, `${sealed} ${begun}`);
 });
 
 test('without the proof that every program of agy has ended there is no set of changes, no command runs, and the copy stays', async (t) => {
@@ -209,8 +214,8 @@ test('without the proof that every program of agy has ended there is no set of c
   const mark = join(place.base, 'ran');
   const report = await place.through({ rights: { ...RIGHTS, commands: true }, commands: [`echo x > ${mark}`] });
   assert.deepEqual([report.state, report.warning, stateOf(report, 'programs'), stateOf(report, 'changes'), report.judgments.violations.state], ['completed', null, 'INCONCLUSIVE', 'INCONCLUSIVE', 'unknown']);
-  const { answer, changes } = await place.call('result', { task: report.task });
-  assert.deepEqual([answer.part.text, changes.refusal.code, changes.set, setOf(place), existsSync(mark)], ['done', 'source_unsettled', null, undefined, false]);
+  const { answer, changes, project } = await place.call('result', { task: report.task });
+  assert.deepEqual([answer.part.text, changes.refusal.code, changes.set, setOf(place), existsSync(mark), project.isFinal], ['done', 'source_unsettled', null, undefined, false, false]);
   assert.equal((await place.call('result', { task: report.task, of: 'patch' })).patch, null);
   const { folders: [, work] } = tasksAt(place)[0];
   assert.equal(readFileSync(join(work, 'run-1/files/project/src/a.txt'), 'utf8'), 'new\n');
@@ -224,9 +229,19 @@ test('changes for which there is no room are not kept, no command runs without t
   writeFileSync(join(place.record, 'go'), '');
   const report = await place.call('wait', { task, seconds: 60 });
   assert.deepEqual([report.state, stateOf(report, 'changes'), report.judgments.violations.state], ['completed', 'INCONCLUSIVE', 'unknown']);
-  assert.match(report.openPoints.find((point) => /^The changes of the run are not there/.test(point)), /there: .+/);
   assert.equal(existsSync(mark), false);
   const { answer, changes } = await place.call('result', { task });
   assert.deepEqual([answer.part.text, changes.refusal.code, changes.set], ['done', 'quota_exceeded', null]);
+  assert.ok(report.openPoints.includes(`The changes of the run are not there: ${changes.refusal.reason}`));
   assert.equal(setOf(place).state, 'withdrawn');
+});
+
+test('a large change has room beside the folder of the run, and without a patch the sealed set still counts', async (t) => {
+  // A file in the place of the folder in which the patch is made stands for a disk that refuses it.
+  const place = writing(t, "writeFileSync('project/src/large.bin', Buffer.alloc(100 * 1024 * 1024, 7)); writeFileSync('../shown', 'x');");
+  const report = await place.through({ rights: RIGHTS });
+  const { changes } = await place.call('result', { task: report.task });
+  assert.deepEqual([stateOf(report, 'changes'), changes.files.first.map(({ path }) => path), setOf(place).state], ['PASSED', ['src/large.bin'], 'sealed']);
+  assert.deepEqual([changes.patch.isThere, /^The patch could not be written to the disk \(E\w+\)\.$/.test(changes.patch.reason)], [false, true], changes.patch.reason);
+  assert.equal((await place.call('result', { task: report.task, of: 'patch' })).patch, null);
 });
