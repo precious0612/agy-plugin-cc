@@ -259,8 +259,8 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
     const answer = addObject(state, journal, { ...objects.answer, needs }, { now });
     if (!answer.ok) return ended('refused', answer.code);
     const logFile = addObject(state, journal, objects.log, { now });
-    if (!logFile.ok) return ended('refused', logFile.code);
-    const folder = addObject(state, journal, objects.folder, { now });
+    // WHY: from here on a refusal goes into the answer, which also closes it. An open one would keep its room for good.
+    const folder = logFile.ok ? addObject(state, journal, objects.folder, { now }) : logFile;
     const ready = folder.ok ? await prepareRun({ form, texts, program, conversation }, folder.path, { state, isolate, env }) : folder;
     const { log = null, ...report } = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {
       isolation: ready.isolation,
@@ -272,7 +272,7 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
     }) : { state: 'refused', code: ready.code, reason: ready.reason, remedy: ready.remedy };
     const end = endOf(report, texts.outputSchema === null ? null : JSON.parse(texts.outputSchema));
     const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
-    sealContent(state, journal, logFile, withoutTexts(log ?? '', textsIn(texts, report), env.HOME ?? null), { now });
+    if (logFile.ok) sealContent(state, journal, logFile, withoutTexts(log ?? '', textsIn(texts, report), env.HOME ?? null), { now });
     if (folder.ok) {
       const port = { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch };
       await closeFolder(folder, { form, report, end, isKept: kept.ok, answer: answer.object, manifest: ready.manifest }, port);

@@ -187,6 +187,9 @@ test('whatever goes wrong around a run is noted as its end', async (t) => {
     const place = installed(t);
     assert.equal(prepare(place).ok, true);
     assert.deepEqual([await use(place, await claimed(place)), seenBy(place).runs], [{ isUsed: true, outcome, code }, runs]);
+    // Whatever the attempt itself had begun is closed again, so that nothing keeps the room of a whole run.
+    const [begun, ...own] = place.journal.look().view.objects;
+    assert.deepEqual([begun.state, own.map((one) => one.state)], ['created', own.map(() => 'sealed')], begun.path);
   }
   const closed = installed(t);
   const isolate = async () => { chmodSync(objectPlace(closed.state, closed.form.task.key, answerOf(1)), 0o400); return OPEN; };
