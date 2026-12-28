@@ -6,6 +6,7 @@ import { closeSync, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, rmd
 import { dirname, join } from 'node:path';
 import { inOrder } from './canonical.mjs';
 import { onDisk, removeEmpty } from './private-folder.mjs';
+import { isOfFinder } from './protected-rule.mjs';
 import { chunksOf } from './read-whole.mjs';
 
 /** An error of the copy, so that nobody takes it for one of the project. Its cause is the error of the system. */
@@ -49,7 +50,7 @@ const holds = (path, stats, sha256) => {
 };
 
 /**
- * Names what is not as it was copied into a folder any more: a file with another content or another right to be executed, one that is missing, and whatever was added. No link is followed.
+ * Names what is not as it was copied into a folder any more: a file with another content or another right to be executed, one that is missing, and whatever was added, an empty folder included. The file of Finder does not count, and no link is followed.
  *
  * @param {string} target - The folder of the copy.
  * @param {readonly {path: string, sha256: string, executable: boolean}[]} files - The files that were copied into it.
@@ -61,13 +62,18 @@ export const differencesIn = (target, files) => {
     const stats = statsAt(join(target, path));
     return file !== undefined && stats?.isFile() === true && Boolean(stats.mode & 0o100n) === file.executable && holds(join(target, path), stats, file.sha256);
   };
-  const visit = (folder) => readdirSync(join(target, folder), { withFileTypes: true }).flatMap((entry) => {
-    const path = folder === '' ? entry.name : `${folder}/${entry.name}`;
-    if (entry.isDirectory()) return visit(path);
-    const file = due.get(path);
-    due.delete(path);
-    return isAsCopied(path, file) ? [] : [path];
-  });
+  const visit = (folder) => {
+    const entries = readdirSync(join(target, folder), { withFileTypes: true });
+    // A folder is copied only for a file in it.
+    if (entries.length === 0 && folder !== '') return [folder];
+    return entries.flatMap((entry) => {
+      const path = `${folder}${entry.name}`;
+      if (entry.isDirectory()) return visit(`${path}/`);
+      const file = due.get(path);
+      due.delete(path);
+      return isOfFinder(entry.name) || isAsCopied(path, file) ? [] : [path];
+    });
+  };
   const found = onDisk(() => visit(''));
   return Array.isArray(found) ? inOrder([...found, ...due.keys()]) : null;
 };

@@ -21,6 +21,14 @@ const SIDE_FILE = /-(?:wal|journal)$/;
 const endingOf = (name) => name.slice(Math.max(0, name.lastIndexOf('.')));
 
 /**
+ * Tells whether a file is the one that Finder writes into every folder that the user opens there. It never holds data, and it proves nothing about a run.
+ *
+ * @param {string} name - The name of the file.
+ * @returns {boolean} True for that one.
+ */
+export const isOfFinder = (name) => folded(name) === '.ds_store';
+
+/**
  * Tells whether a file or link of a project is protected.
  *
  * What git ignores plays no part here, because data often lies in ignored places. A task or the
@@ -41,8 +49,7 @@ export const isProtected = (path, added) => {
   const isOfGit = segments.some((name, index) => name === GIT && (index === segments.length - 1 || PROTECTED_IN_GIT.has(segments[index + 1])));
   const owner = plain.replace(SIDE_FILE, '');
   const isAdded = (entry) => pathCovers(entry, plain) || pathCovers(entry, owner) || entry.startsWith(`${plain}/`);
-  // WHY: Finder writes this file into every folder that the user opens there, and it never holds data.
-  const isData = segments.some((name) => DATA_FOLDERS.has(name)) && segments.at(-1) !== '.ds_store';
+  const isData = segments.some((name) => DATA_FOLDERS.has(name)) && !isOfFinder(segments.at(-1));
   return isOfGit || isData || ENDINGS.has(endingOf(owner)) || added.some((entry) => isAdded(folded(entry)));
 };
 

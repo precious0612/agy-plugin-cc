@@ -115,9 +115,9 @@ test('a run is judged only when it was started and is over, and never better tha
     // What agy did before the end counts, however it ended.
     ...['failed', 'stopped', 'cancelled'].map((outcome) => [about(check({ written: { count: 1, first: ['a'] } }), { records: ending(outcome) }), [outcome, outcome === 'cancelled' ? outcome : 'failed', 'proven', null, 'rejected']]),
     // Refused or cancelled before agy was asked anything; and refused after that.
-    ...['refused', 'cancelled'].map((outcome) => [about(null, { records: ending(outcome), report: never, now: null }), [outcome, outcome === 'cancelled' ? outcome : 'failed', 'none', 'current', 'open']]),
+    ...['refused', 'cancelled'].map((outcome) => [about(null, { records: ending(outcome), report: never }), [outcome, outcome === 'cancelled' ? outcome : 'failed', 'none', null, 'open']]),
     [about(null, { records: ending('refused'), report: { ...never, reached: 'version' } }), ['refused', 'failed', 'unknown', null, 'blocked']],
-    [about(null, { records: without('ended'), left: NOTHING_LEFT, now: null }), ['unknown', 'unknown', 'unknown', 'unknown', 'blocked']],
+    [about(null, { records: without('ended'), left: NOTHING_LEFT }), ['unknown', 'unknown', 'unknown', null, 'blocked']],
     // Nothing to judge: it goes on, waits, or was cancelled while it waited.
     [about(null, { records: without('ended'), isAlive: true }), null],
     [about(null, { records: COMPLETED.slice(0, 1), left: NOTHING_LEFT }), null],

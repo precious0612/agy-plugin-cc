@@ -81,10 +81,10 @@ export const readGrant = (bytes) => {
 const reach = ({ limits }, remembered) => (remembered === null ? limits : meetRights(limits, remembered));
 
 /**
- * Decides whether a claimed start still agrees with the installation as it is now.
+ * Decides whether a sealed form still agrees with the installation as it is now.
  *
  * The server asks this before it claims, and the supervisor asks it again before it does anything,
- * because the installation can change between the two.
+ * because the installation can change between the two. A later look at the project asks it as well.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @param {object} present - What the program found out by itself, not from the grant.

@@ -54,11 +54,23 @@ test(nameOf('J4-02'), async (t) => {
   rmSync(at('src/new.txt'));
   writeFileSync(at('src/a.txt'), 'a');
   assert.equal((await result()).judgments.applicability.state, 'current');
+  const isUnseen = async (call) => {
+    const unseen = await call('result', { task });
+    assert.deepEqual([unseen.state, unseen.judgments.applicability.state, unseen.judgments.applicability.stale, unseen.openPoints.filter(isAboutFiles), unseen.answer.whole.bytes], ['completed', 'unknown', NONE, ['Whether the files that agy was given are still the same is not known.'], 40_000]);
+  };
+  // An earlier task opens no project to a server that does not serve it, or not with this right any more. What changed there is not told.
+  writeFileSync(at('src/secret-name.txt'), 'n');
+  const other = `${place.project}-other`;
+  mkdirSync(other);
+  await isUnseen(place.open({ situation: { workspaces: [other] } }));
+  place.declare({ limits: { read: ['other/'] } });
+  await isUnseen(place.open());
+  place.declare();
+  rmSync(at('src/secret-name.txt'));
   // Without the user's own rules of agy nobody knows what the task may see now.
   mkdirSync(join(place.home, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(join(place.home, '.gemini', 'antigravity-cli', 'settings.json'), 'broken');
-  const unseen = await result();
-  assert.deepEqual([unseen.state, unseen.judgments.applicability.state, unseen.openPoints.filter(isAboutFiles), unseen.answer.whole.bytes], ['completed', 'unknown', ['Whether the files that agy was given are still the same is not known.'], 40_000]);
+  await isUnseen(place.call);
 
   // Only `out` is open for a write of agy, so a change in its copy is a breach. The project itself did not change.
   const breaking = served(t, { files: FILES, script: replying("'done'", "writeFileSync('project/src/a.txt', 'X'); writeFileSync('project/more', 'm');") });
@@ -69,11 +81,13 @@ test(nameOf('J4-02'), async (t) => {
   assert.deepEqual([(await breaking.call('result', { task: broken.task })).judgments.applicability.state, readFileSync(join(breaking.project, 'src/a.txt'), 'utf8')], ['current', 'a']);
 });
 
-test('nobody can judge a run whose end nobody saw, and one that never began has nothing against it', async (t) => {
-  const { place, report } = await ended(t, 'unknown');
-  const { applicability, ...others } = (await place.call('result', { task: report.task })).judgments;
-  assert.deepEqual([others.execution, others.violations.state, applicability.state, others.acceptance.state, others.acceptance.reasons.length], ['unknown', 'unknown', 'unknown', 'blocked', 2]);
-  const refused = await ended(t, 'refused');
-  const { judgments } = await refused.place.call('result', { task: refused.report.task });
-  assert.deepEqual([judgments.execution, judgments.violations.state, judgments.acceptance], ['failed', 'none', OPEN]);
+test('nobody can judge a run whose end nobody saw, one that never began has nothing against it, and without an answer nothing can stop fitting', async (t) => {
+  const judgedAfter = async (name) => {
+    const { place, report } = await ended(t, name);
+    writeFileSync(join(place.project, 'src/a.txt'), 'edited');
+    const { answer, judgments, openPoints } = await place.call('result', { task: report.task });
+    assert.deepEqual([answer, judgments.applicability, openPoints.filter(isAboutFiles)], [null, null, []], name);
+    return [judgments.execution, judgments.violations.state, judgments.acceptance.state, judgments.acceptance.reasons.length];
+  };
+  assert.deepEqual([await judgedAfter('unknown'), await judgedAfter('refused'), await judgedAfter('failed')], [['unknown', 'unknown', 'blocked', 2], ['failed', 'none', 'open', 0], ['failed', 'none', 'open', 0]]);
 });

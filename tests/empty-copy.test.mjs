@@ -41,6 +41,8 @@ test('each file that is not as it was copied is named once and in order, and an 
     'a right to be executed': [({ copy }) => { chmodSync(join(copy, 'a.txt'), 0o755); chmodSync(join(copy, 'z.sh'), 0o644); }, ['a.txt', 'z.sh']],
     'a missing folder': [({ copy }) => rmSync(join(copy, 'src'), { recursive: true }), ['src/b.txt', 'src/deep/c.txt']],
     'more files': [({ copy }) => fill(copy, ['new/x', 'src/.hidden']), ['new/x', 'src/.hidden']],
+    'empty folders': [({ copy }) => mkdirSync(join(copy, 'src/new/deeper'), { recursive: true }), ['src/new/deeper/']],
+    'what Finder writes': [({ copy }) => fill(copy, ['.DS_Store', 'src/.DS_Store']), []],
     'a link to the same content': [({ copy, project }) => { unlinkSync(join(copy, 'a.txt')); symlinkSync(join(project, 'a.txt'), join(copy, 'a.txt')); }, ['a.txt']],
     'a link to a folder': [({ copy, project }) => { rmSync(join(copy, 'src'), { recursive: true }); symlinkSync(join(project, 'src'), join(copy, 'src')); }, ['src', 'src/b.txt', 'src/deep/c.txt']],
     'a folder for a file': [({ copy }) => { unlinkSync(join(copy, 'a.txt')); fill(copy, ['a.txt/inner']); }, ['a.txt', 'a.txt/inner']],

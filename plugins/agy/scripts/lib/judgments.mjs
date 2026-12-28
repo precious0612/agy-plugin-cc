@@ -2,6 +2,7 @@
 /** @file Judges a finished run in three ways that never mix: whether it succeeded, whether it broke its rights, and whether its result still fits the project. */
 
 import { changesBetween } from './changeset.mjs';
+import { pathCovers } from './rights.mjs';
 import { GAPS } from './view-rule.mjs';
 
 /**
@@ -14,27 +15,35 @@ import { GAPS } from './view-rule.mjs';
  * @property {{state: 'open' | 'rejected' | 'blocked', reasons: string[]}} acceptance - `open` means that nothing stands against it; it is no acceptance.
  */
 
-const gapsOf = ({ leftOut }) => leftOut.filter(({ reason }) => GAPS.includes(reason)).map(({ path }) => path);
+// With these reasons nothing is there any more, or something that is no file. All others only hide what is there.
+const GONE = Object.freeze(['missing', 'link', 'special']);
+
+const placesLeftOut = ({ leftOut }, isMeant) => leftOut.filter(({ reason }) => isMeant(reason)).map(({ path }) => path);
+const gapsOf = (view) => placesLeftOut(view, (reason) => GAPS.includes(reason));
 
 /**
  * Judges whether a result still fits the project.
  *
  * A place that the run could not see either says nothing about its result. One that only the later
- * look could not see can hold a change that belongs to it.
+ * look could not see can hold a change that belongs to it, and proves none.
  *
- * @param {import('./project-view.mjs').ViewManifest | null | undefined} saw - What the run saw, null for no file at all, or nothing when nobody knows.
+ * @param {import('./project-view.mjs').ViewManifest | null} saw - What the run saw, or null for no file at all.
  * @param {import('./project-view.mjs').ViewManifest | null | undefined} now - The same view taken now, null when it could not be taken, or nothing when nobody looked.
  * @returns {Judgments['applicability']} The judgment.
  */
 const applicabilityOf = (saw, now) => {
   if (now === undefined) return null;
   // What saw no file cannot become outdated by one.
-  if (!saw) return { state: saw === null ? 'current' : 'unknown', version: null, stale: [] };
+  if (saw === null) return { state: 'current', version: null, stale: [] };
   if (now === null) return { state: 'unknown', version: saw.digest, stale: [] };
-  const stale = changesBetween(saw.files, now.files).map(({ path }) => path);
+  const hiding = placesLeftOut(now, (reason) => !GONE.includes(reason));
+  const isHidden = ({ path, after }) => after === null && hiding.some((place) => pathCovers(place, path));
+  const changes = changesBetween(saw.files, now.files);
+  const stale = changes.filter((change) => !isHidden(change)).map(({ path }) => path);
   if (stale.length > 0) return { state: 'recheck', version: saw.digest, stale };
   const known = new Set(gapsOf(saw));
-  return { state: gapsOf(now).every((path) => known.has(path)) ? 'current' : 'unknown', version: saw.digest, stale };
+  const isWhole = changes.length === 0 && gapsOf(now).every((path) => known.has(path));
+  return { state: isWhole ? 'current' : 'unknown', version: saw.digest, stale };
 };
 
 const violationsOf = ({ isObserved, paths }) => {
@@ -48,7 +57,7 @@ const violationsOf = ({ isObserved, paths }) => {
  * @param {object} facts - What is known.
  * @param {'succeeded' | 'failed' | 'cancelled' | 'unknown'} facts.execution - How the run ended.
  * @param {{isObserved: boolean, paths: string[]}} facts.writes - Whether the confinement of the run was in force and watched from start to end, and the writes outside of its right that are proven to be its own.
- * @param {import('./project-view.mjs').ViewManifest | null} [facts.saw] - The manifest of the view on which the run worked, null for a run without files, or nothing when nobody knows.
+ * @param {import('./project-view.mjs').ViewManifest | null} facts.saw - The manifest of the view on which the run worked, or null for none.
  * @param {import('./project-view.mjs').ViewManifest | null} [facts.now] - The same view taken now, null when it could not be taken, or nothing when nobody looked.
  * @param {{verdict: 'unchanged' | 'changed' | 'unknown', isWhole: boolean}} facts.guarded - What the comparison of the protected files from before and after the run says.
  * @returns {Judgments} The judgments.

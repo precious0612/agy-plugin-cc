@@ -63,7 +63,7 @@ const BEFORE_END = Object.freeze({
  * @property {ReturnType<typeof import('./task-answer.mjs').leftBy>} left - What the attempt left.
  * @property {import('./progress.mjs').Steps | null} steps - How far agy has come; it matters only for a run that goes on.
  * @property {boolean} isVerified - Whether nobody but the component could have changed the records.
- * @property {import('./project-view.mjs').ViewManifest | null} [now] - What the task would get to see of the project now; null when that cannot be told, and nothing when nobody looked.
+ * @property {import('./project-view.mjs').ViewManifest | null} [now] - What the task would get to see of the project now; null when that cannot be told, and nothing when nobody looked, as for an attempt without an answer.
  * @property {(text: string) => string} shown - Changes the places in a text of agy.
  * @property {(ms: number) => string} timeOf - Writes a time in milliseconds for the reader.
  */
@@ -184,7 +184,7 @@ const judgmentsOf = ({ release, ended }, { form, left, now }, { state, isOver })
   const { violations, applicability, ...others } = judge({
     execution: EXECUTIONS[state] ?? 'failed',
     writes: { isObserved: neverRan || (Boolean(given?.isolation) && (hasNoProject || written !== null)), paths: written?.first ?? [] },
-    saw: hasNoProject ? null : given?.project,
+    saw: given?.project ?? null,
     now,
     guarded: hasNoProject ? NOTHING_CHANGED : guarded,
   });

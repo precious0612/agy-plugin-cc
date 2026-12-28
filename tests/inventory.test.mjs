@@ -315,11 +315,16 @@ test('whether a result still fits depends on the covered files alone, and a new 
     [viewOf([file('a'), file('b', 's', true)]), 'recheck', ['b']],
     [viewOf([file('b'), file('c')], [{ path: 'other/', reason: 'unknown' }]), 'recheck', ['a', 'c']],
     [null, 'unknown', []],
+    // Hidden is not changed, whatever hides it. Gone, or no file any more, is.
+    ...['unreadable', 'unknown', 'closed', 'ignored', 'repository'].map((reason) => [viewOf([file('b')], [{ path: 'a', reason }]), 'unknown', []]),
+    ...['missing', 'link', 'special'].map((reason) => [viewOf([file('b')], [{ path: 'a', reason }]), 'recheck', ['a']]),
+    [viewOf([file('b', 'other')], [{ path: 'a', reason: 'closed' }]), 'recheck', ['b']],
   ];
-  // Nobody looked, nothing was seen that could change, or nobody knows what was seen.
-  const about = (facts) => judged(facts).applicability;
-  const nothing = { version: null, stale: [] };
-  assert.deepEqual([about({ now: undefined }), about({ saw: null, now: undefined }), about({ saw: null, now: null }), about({ saw: undefined })], [null, null, { state: 'current', ...nothing }, { state: 'unknown', ...nothing }]);
+  // Nobody looked, or nothing was seen that could change.
+  assert.deepEqual([{ now: undefined }, { saw: null, now: undefined }, { saw: null, now: null }].map((facts) => judged(facts).applicability), [null, null, { state: 'current', version: null, stale: [] }]);
+  // A folder hides everything in it, and nothing beside it.
+  const inFolders = viewOf([file('src/deep/a'), file('src/deeper')]);
+  assert.deepEqual(judged({ saw: inFolders, now: viewOf([], [{ path: 'src/deep/', reason: 'unreadable' }]) }).applicability.stale, ['src/deeper']);
   for (const [now, state, stale] of cases) assert.deepEqual(judged({ now }), { execution: 'succeeded', violations: { state: 'none', paths: [] }, applicability: { state, version: SAW.digest, stale }, acceptance: { state: 'open', reasons: [] } });
 });
 
