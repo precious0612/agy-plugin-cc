@@ -61,7 +61,8 @@ export const gitEnv = (home) => ({ PATH: process.env.PATH, HOME: home, GIT_CONFI
  * @returns {string} The output.
  */
 export const git = (folder, args, env) => {
-  const { status, stdout, stderr } = spawnSync(GIT, args, { cwd: folder, env, encoding: 'utf8' });
+  // WHY: a commit otherwise leaves a program of git at work in the repository, while the test already changes its folders.
+  const { status, stdout, stderr } = spawnSync(GIT, ['-c', 'maintenance.auto=false', ...args], { cwd: folder, env, encoding: 'utf8' });
   if (status !== 0) throw new Error(`git ${args[0]} of the test failed: ${stderr}`);
   return stdout;
 };
