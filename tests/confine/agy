@@ -41,7 +41,7 @@ if (exists $after{'/permissions'}) {
   open(my $out, '>', $project) or die "the project cannot be created: $!\n";
   print $out "{}\n";
   close $out;
-  say_json({ status => 'SUCCESS', num_turns => 0, conversation_id => '', command => { data => { permissions => [{ scope => 'global', deny => $settings->{permissions}{deny} }] } } });
+  say_json({ status => 'SUCCESS', num_turns => 0, conversation_id => '', command => { data => { permissions => [{ scope => 'global', allow => $settings->{permissions}{allow}, deny => $settings->{permissions}{deny} }] } } });
   exit 0;
 }
 

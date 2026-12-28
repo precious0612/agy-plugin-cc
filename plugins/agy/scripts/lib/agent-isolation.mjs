@@ -26,6 +26,7 @@ import { startConfined } from './confine-start.mjs';
  * @typedef {object} RunPlaces
  * @property {string} program - The program of agy.
  * @property {import('./agent-run.mjs').RunFolders} folders - The folders of the run.
+ * @property {string | null} [copy] - The copy of the project for a task that may change it, or null.
  * @property {import('./agy-home.mjs').AgyHome} home - The folder of agy.
  * @property {string} stateFolder - The folder of the control records.
  * @property {string[]} reserved - The folders that no grant may contain: the home folder of the user and the data folder.
@@ -40,8 +41,8 @@ import { startConfined } from './confine-start.mjs';
  * @param {RunPlaces} places - The places of the run.
  * @returns {Promise<Isolation>} The launchers, or the refusal, after which nothing may start.
  */
-export const isolate = async ({ program, folders, home, stateFolder, reserved }) => {
-  const rulesWith = (write) => agyRules({ program, view: folders.files, work: folders.out, stateFolder, backend: { read: [folders.settings, home.folder, home.signIn], write, keep: [] } });
+export const isolate = async ({ program, folders, copy = null, home, stateFolder, reserved }) => {
+  const rulesWith = (write) => agyRules({ program, view: folders.files, work: folders.out, stateFolder, backend: { read: [folders.settings, home.folder, home.signIn], write: [...write, ...(copy === null ? [] : [copy])], keep: [] } });
   const [setup, run] = [rulesWith([...home.work, ...home.setup]), rulesWith(home.work)];
   const provider = (rules, line) => confine(rules, line, reserved);
   const proof = await checkConfinement(provider, setup, folders.check);

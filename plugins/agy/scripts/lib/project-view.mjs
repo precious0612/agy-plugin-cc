@@ -186,11 +186,11 @@ const refusalFor = (error) => {
  * Copies the files of an earlier view once more, out of its copy and never out of the project.
  *
  * @param {string} from - The stored path of the earlier copy.
- * @param {ViewManifest} manifest - What was put into it.
+ * @param {(import('./changeset.mjs').FileState & {path: string})[]} files - What it must hold.
  * @param {string} target - An empty private folder.
- * @returns {Promise<{ok: true} | import('./refusal.mjs').Refusal>} That the target holds exactly the same files; or the refusal, when one of them is not what it was. Nothing is left in the target then.
+ * @returns {Promise<{ok: true} | import('./refusal.mjs').Refusal>} That the target holds exactly these files; or the refusal, when one of them is not what it must be. Nothing is left in the target then.
  */
-export const copyAgain = async (from, { files }, target) => {
+export const copyAgain = async (from, files, target) => {
   const [breathe, copy] = [pacer(), copyInto(target)];
   try {
     for (const { git, ...file } of files) {

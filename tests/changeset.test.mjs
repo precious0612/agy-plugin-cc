@@ -13,7 +13,7 @@ import { digestOf, textDigest } from '../plugins/agy/scripts/lib/canonical.mjs';
 import { importChanges } from '../plugins/agy/scripts/lib/import-changes.mjs';
 import { takeView } from '../plugins/agy/scripts/lib/project-view.mjs';
 import { COPY_LIMITS, takeChanges } from '../plugins/agy/scripts/lib/take-changes.mjs';
-import { emptyFile, runIn } from './import-stage.mjs';
+import { emptyFile, opening, runIn } from './import-stage.mjs';
 import { atFirst, failing } from './records-stage.mjs';
 import { ALL, everythingIn, fill, git, projectOf, turnsOf, whileDisk } from './view-stage.mjs';
 
@@ -76,7 +76,7 @@ test('what belongs to another repository, or to a submodule that is not there, t
   git(root, ['update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},module`], env);
   const { manifest } = await takeView(root, ALL, { target: copy, env });
   fill(copy, { 'remote.git/hooks/post-receive': { run: 'x' }, 'nested/new': 'n', 'module/new': 'm', new: 'fine' });
-  const { problems } = await takeChanges(copy, manifest, { write: ['./'], place: emptyFile(base, 'changes') });
+  const { problems } = await takeChanges(copy, manifest, { write: ['./'], open: opening(emptyFile(base, 'changes')) });
   assert.deepEqual(problems, ['module/new', 'nested/new', 'remote.git/hooks/post-receive'].map((path) => ({ path, problem: 'foreign' })));
 });
 
@@ -86,7 +86,9 @@ test('a new file in a folder that git ignores belongs to the project', async (t)
   assert.deepEqual(manifest.leftOut.map(({ path }) => path), ['.git/', 'dist/']);
   fill(copy, { 'dist/new': 'n' });
   const place = emptyFile(base, 'changes');
-  const { digest, problems } = await takeChanges(copy, manifest, { write: ['./'], place });
+  const asked = [];
+  const { digest, problems } = await takeChanges(copy, manifest, { write: ['./'], open: opening(place, asked) });
+  assert.deepEqual(asked, [lstatSync(place).size], 'the room is known before, and it is exactly what the set takes');
   const report = await importChanges(root, { place, digest }, { recovery: emptyFile(base, 'recovery') });
   assert.deepEqual([problems, report.ok, readFileSync(join(root, 'dist/new'), 'utf8'), readFileSync(join(root, 'dist/old'), 'utf8')], [[], true, 'n', 'o']);
 });
@@ -126,7 +128,7 @@ test('names that are no text are named and stop the import', async (t) => {
   const present = (call, path) => (Buffer.isBuffer(path) && path.at(-1) === 0xff ? lstatSync(join(copy, 'one'), { bigint: true }) : call());
   const place = join(dirname(copy), 'strange');
   writeFileSync(place, '');
-  const odd = await strange(() => whileDisk('lstatSync', present, () => takeChanges(copy, NO_VIEW, { write: ['./'], place })));
+  const odd = await strange(() => whileDisk('lstatSync', present, () => takeChanges(copy, NO_VIEW, { write: ['./'], open: opening(place) })));
   assert.ok(odd.problems.some(({ path, problem }) => path === 'b\uFFFD' && problem === 'kind'), JSON.stringify(odd.problems));
 });
 
@@ -136,7 +138,7 @@ test('a copy in which something is still at work, or that is too large, gives no
     working.at = (call, path) => (String(path) === original || String(path).endsWith('/one') ? act(place, call) : call());
   }).then(async ({ copy }) => {
     const place = emptyFile(dirname(copy), `late-${step}`);
-    return whileDisk(step, working.at, () => takeChanges(copy, NO_VIEW, { write: ['./'], place }));
+    return whileDisk(step, working.at, () => takeChanges(copy, NO_VIEW, { write: ['./'], open: opening(place) }));
   });
   const grows = await working('openSync', (place, call) => { appendFileSync(join(place, 'one'), 'more'); return call(); });
   const vanishes = await working('openSync', (place, call) => { rmSync(join(place, 'one'), { force: true }); return call(); });

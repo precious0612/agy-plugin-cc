@@ -6,7 +6,7 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { inOrder } from './canonical.mjs';
 import { changesBetween, problemsWith } from './changeset.mjs';
-import { writeChangeset } from './changeset-file.mjs';
+import { roomFor, writeChangeset } from './changeset-file.mjs';
 import { inAnyOrder } from './measure.mjs';
 import { pacer } from './pacer.mjs';
 import { changed, chunksOf, isChange, isDenied, stampOf } from './read-whole.mjs';
@@ -98,10 +98,10 @@ const statesIn = async (root, limits, breathe) => {
  *
  * @param {string} copy - The folder of the copy.
  * @param {Pick<import('./project-view.mjs').ViewManifest, 'files' | 'leftOut' | 'digest'>} manifest - The manifest of the view that was copied there.
- * @param {{write: readonly string[], place: string, limits?: Partial<typeof COPY_LIMITS>}} call - The right to write of the task, an empty file for the set, and the limits that differ from the usual ones.
+ * @param {{write: readonly string[], open: (bytes: number) => {ok: true, path: string} | import('./refusal.mjs').Refusal, limits?: Partial<typeof COPY_LIMITS>}} call - The right to write of the task, what gives an empty file for a set of this size, and the limits that differ from the usual ones.
  * @returns {Promise<{ok: true, digest: string, changes: import('./changeset.mjs').Change[], problems: import('./changeset.mjs').Problem[]} | import('./refusal.mjs').Refusal>} The digest that an approval must name, the changes and the problems; or the refusal.
  */
-export const takeChanges = async (copy, manifest, { write, place, limits = {} }) => {
+export const takeChanges = async (copy, manifest, { write, open, limits = {} }) => {
   const breathe = pacer();
   try {
     const { files, strange } = await statesIn(copy, { ...COPY_LIMITS, ...limits }, breathe);
@@ -110,8 +110,10 @@ export const takeChanges = async (copy, manifest, { write, place, limits = {} })
     const changes = changesBetween(manifest.files.filter(({ path }) => !isHidden(path)), files);
     const foreign = manifest.leftOut.filter(({ path, reason }) => path.endsWith('/') && NOT_OF_THE_PROJECT.includes(reason)).map(({ path }) => path);
     const problems = problemsWith(changes, { strange, foreign, write });
-    const digest = await writeChangeset(place, { base: manifest.digest, changes, problems }, (path) => join(copy, path), { breathe });
-    return { ok: true, digest, changes, problems };
+    const set = { base: manifest.digest, changes, problems };
+    const file = open(roomFor(set));
+    if (!file.ok) return file;
+    return { ok: true, digest: await writeChangeset(file.path, set, (path) => join(copy, path), { breathe }), changes, problems };
   } catch (error) {
     if (error instanceof Refused) return error.refusal;
     if (isChange(error)) return refuse('source_unsettled', 'The copy still changes, so a program of the run is still at work.');

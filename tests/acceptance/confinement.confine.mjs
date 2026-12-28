@@ -12,7 +12,7 @@ import { LIMITS, confine } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { textDigest } from '../../plugins/agy/scripts/lib/canonical.mjs';
 import { spawnSupervisor } from '../../plugins/agy/scripts/lib/job-start.mjs';
-import { TOOLS, isForeign, settingsFor } from '../../plugins/agy/scripts/lib/run-rules.mjs';
+import { isForeign, settingsFor, toolsFor } from '../../plugins/agy/scripts/lib/run-rules.mjs';
 import { checkOf, objectAt, objectPlace } from '../../plugins/agy/scripts/lib/task-places.mjs';
 import { confine as confineOutside } from '../confine/executor.mjs';
 import { ROUTES } from '../confine/reach.mjs';
@@ -192,7 +192,7 @@ test(nameOf('A12-05'), async (t) => {
   const { permissions } = settingsFor([join(place.data, 'agy', 'tasks', 't1'), token]);
   assert.ok([dirname(dirname(conversation)), token].every((path) => permissions.deny.includes(`read_file(${path})`)));
   const step = (path) => ({ kind: 'step', stepType: 'tool', toolName: 'read_file', parameters: { Path: path } });
-  const run = { version: '1.6.4', files: place.view, earlier: [], tools: TOOLS };
+  const run = { version: '1.6.4', files: place.view, earlier: [], tools: toolsFor([]) };
   assert.deepEqual([token, conversation, join(place.view, '..', 'out'), join(place.view, 'input.txt')].map((path) => isForeign(step(path), run)), [true, true, true, false]);
 });
 

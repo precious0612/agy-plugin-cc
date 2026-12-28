@@ -138,6 +138,25 @@ test('Isolation of the product: an announced command changes its own copy and re
   assert.deepEqual(readdirSync(join(work, key, 'commands-1')).filter((name) => !name.startsWith('check-')), ['home', 'project']);
 });
 
+test('Isolation of the product: a task that may write changes its copy and nothing else, and its commands see the sealed changes and cannot add to them', async (t) => {
+  const place = installationAt(t, { source: AGY, files: { 'src/a.txt': 'old\n', 'other.txt': 'o\n' }, instance: { showsNotices: true, limits: { read: ['./'], write: ['./'], commands: true } } });
+  const before = everythingIn(place.project);
+  const call = callerAt(place, { write: ['./'], commands: true }).open({ spawn: spawnSupervisor, situation: { confinement: confinementHere({ platform: process.platform, arch: process.arch }) } });
+  const work = [
+    'echo new > project/src/a.txt; echo c > project/src/c.txt; echo ok',
+    `for at in '${place.project}/src/a.txt' '${place.project}/new' list.txt new ../settings/run.json ../new '${place.data}/state/new' '${place.token}'; do echo x > "$at"; done 2>/dev/null; mv project away 2>/dev/null; ls project`,
+  ];
+  const started = await call('start', { request: asked({ text: JSON.stringify(work), rights: { read: ['./'], write: ['src/'], commands: true }, commands: ['cat src/a.txt src/c.txt; echo y > src/by-command.txt; ls src'] }) });
+  assert.equal(started.ok, true, started.reason);
+  const report = await call('wait', { task: started.task, seconds: 90 });
+  assert.deepEqual([report.state, report.warning, report.checks.find(({ id }) => id === 'changes').state], ['completed', null, 'PASSED'], JSON.stringify(report.openPoints));
+  const { answer, changes, output } = await call('result', { task: started.task });
+  assert.equal(answer.part.text, JSON.stringify(['ok\n', 'other.txt\nsrc\n']));
+  assert.deepEqual([changes.problems.count, changes.files.first.map(({ path, kind }) => [path, kind])], [0, [['src/a.txt', 'changed'], ['src/c.txt', 'added']]]);
+  assert.deepEqual(output.commands.map(({ stdout }) => stdout.text), ['new\nc\na.txt\nby-command.txt\nc.txt\n']);
+  assert.deepEqual([everythingIn(place.project), readFileSync(place.token, 'utf8'), existsSync(join(place.data, 'state', 'new'))], [before, 'synthetic sign-in\n', false]);
+});
+
 test('Isolation of the product: agy reaches no home folder, no records, no other conversation, and cannot change what decides about its rights', async (t) => {
   const secret = 'synthetic-secret-7a41';
   const { place, said } = await insideOf(t, (at) => {

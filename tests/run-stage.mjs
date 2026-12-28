@@ -10,7 +10,7 @@ import { layOut, runAgent } from '../plugins/agy/scripts/lib/agent-run.mjs';
 import { openHome } from '../plugins/agy/scripts/lib/agy-home.mjs';
 import { binaryIdentity } from '../plugins/agy/scripts/lib/agy-install.mjs';
 import { spawnDetached } from '../plugins/agy/scripts/lib/process.mjs';
-import { TOOLS, agentOf } from '../plugins/agy/scripts/lib/run-rules.mjs';
+import { agentOf, toolsFor } from '../plugins/agy/scripts/lib/run-rules.mjs';
 import { bounds } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { neutralEnv } from './env.mjs';
 import { alive, installFakeAgy, makeTempDir, parseNdjson, waitFor } from './helpers.mjs';
@@ -48,7 +48,7 @@ const emit = (event) => console.log(JSON.stringify(event));
 const first = () => emit({ event: 'init', conversation_id: 'c', init: { cwd: process.cwd(), agent: after('--agent'), permission_mode: 'request-review' } });
 ${always}
 if (argv.includes('--version')) console.log('1.6.4');
-else if (argv.includes('/permissions')) emit({ status: 'SUCCESS', num_turns: 0, conversation_id: '', command: { data: { permissions: [{ scope: 'global', deny: JSON.parse(readFileSync(after('--settings'), 'utf8')).permissions.deny }] } } });
+else if (argv.includes('/permissions')) emit({ status: 'SUCCESS', num_turns: 0, conversation_id: '', command: { data: { permissions: [{ scope: 'global', ...JSON.parse(readFileSync(after('--settings'), 'utf8')).permissions }] } } });
 else { ${rest} }
 `;
 
@@ -146,7 +146,7 @@ export const placeOf = (t, { fixture = '1.5.20/R-response-only-sp07', mode, extr
  * @param {object} [options.port] - Parts of the port.
  * @returns {Promise<{report: object, told: string[], folders: object, home: object}>} What became of the run, what the port was told in its order, and the folders.
  */
-export const runHere = async (place, { text = 'Say hello.', shorter = {}, program = programAt(place.program), tools = TOOLS, port = {} } = {}) => {
+export const runHere = async (place, { text = 'Say hello.', shorter = {}, program = programAt(place.program), tools = toolsFor([]), port = {} } = {}) => {
   const told = [];
   mkdirSync(place.folder, { mode: 0o700 });
   const folders = layOut(place.folder);

@@ -10,6 +10,7 @@ import { abilitiesFor } from '../../plugins/agy/scripts/lib/abilities.mjs';
 import { checkConfinement } from '../../plugins/agy/scripts/lib/confine-check.mjs';
 import { readGrant } from '../../plugins/agy/scripts/lib/grant.mjs';
 import { supervise } from '../../plugins/agy/scripts/lib/job-supervisor.mjs';
+import { agentOf } from '../../plugins/agy/scripts/lib/run-rules.mjs';
 import { replying } from '../operations-stage.mjs';
 import { answering, seenBy } from '../run-stage.mjs';
 import { installed, situationOf } from '../start-stage.mjs';
@@ -176,10 +177,12 @@ test(nameOf('A4-03'), async (t) => {
 test(nameOf('A7-07'), async (t) => {
   const place = installed(t, { files: { 'a.txt': 'x' } });
   const { effective } = place.form;
-  for (const [right, value] of Object.entries({ commands: true, webSearch: true, connectors: true, subagents: true, extensions: true, write: ['./'] })) assert.equal(await refusedWith(place, { ...place.form, effective: { ...effective, [right]: value } }), 'capability_unavailable', right);
+  for (const [right, value] of Object.entries({ commands: true, webSearch: true, connectors: true, subagents: true, extensions: true })) assert.equal(await refusedWith(place, { ...place.form, effective: { ...effective, [right]: value } }), 'capability_unavailable', right);
+  assert.equal(await refusedWith(place, { ...place.form, effective: { ...effective, read: ['./'], write: ['./'] } }), 'right_not_granted', 'an installation that only reads');
   assert.equal((await place.finish()).code, 'ok');
-  const tools = /^tools: \[(.*)\]$/m.exec(place.answer().given.instructions)[1];
-  assert.equal(tools, 'read_file', 'the only tool that is left reads what was announced as a whole');
+  const toolsIn = (text) => /^tools: \[(.*)\]$/m.exec(text)[1];
+  assert.equal(toolsIn(place.answer().given.instructions), 'read_file', 'the only tool that is left reads what was announced as a whole');
+  assert.equal(toolsIn(agentOf({ conversation: 1, files: '/f', hasProject: true, hasContext: false, write: ['src/'] }).text), 'read_file, edit_file, write_file', 'and so do the ones that change the announced copy');
   const calls = installed(t, { script: answering("process.stdin.resume(); first(); emit({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'invoke_subagent' } }); setInterval(() => {}, 1000);") });
   const { outcome, code } = await calls.finish();
   assert.deepEqual([outcome, code], ['stopped', 'foreign_step']);

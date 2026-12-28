@@ -4,11 +4,13 @@
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename } from 'node:path';
+import process from 'node:process';
 import { BACKEND_RIGHTS, GUARANTEES, OPTIONS } from './abilities.mjs';
 import { attemptProblem, conversationFor } from './attempt-rule.mjs';
 import { authorize } from './authorize.mjs';
 import { readyFor } from './job-start.mjs';
 import { channelsOf } from './notice-channels.mjs';
+import { basisOf, mayUse } from './record-trust.mjs';
 import { refuse } from './refusal.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
 import { parseRequest } from './request.mjs';
@@ -126,6 +128,10 @@ export const planTask = (situation, { request: raw, verdict = null }, { env, now
   const { workspace, from, conversation } = origin;
   const decision = decisionOn(request, situation, remembered.limits, from);
   if (!decision.ok) return against(decision);
+  // WHY: the records tell what the earlier attempt was allowed to change. Whoever could have changed them could give the next one more.
+  const isGoingOn = request.resume !== null && decision.effective.write.length > 0;
+  const use = isGoingOn ? mayUse('resume_write', basisOf({ look, held: null, protectedSince: state.protectedSince, user: process.getuid(), now: now() })) : { ok: true };
+  if (!use.ok) return against(use);
 
   const form = seal({ instance: state.instance, caller: instance.caller, workspace }, { ...request, task: { ...request.task, id } }, decision, conversation);
   const { attempt } = form.task;

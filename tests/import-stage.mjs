@@ -17,6 +17,12 @@ export const emptyFile = (base, name) => {
   return place;
 };
 
+/** Gives a file that is there already as the place of a set, and notes the room that was asked for. */
+export const opening = (path, asked = []) => (bytes) => {
+  asked.push(bytes);
+  return { ok: true, path };
+};
+
 /**
  * Lets a run work in a copy of a project and seals its changes.
  *
@@ -32,7 +38,7 @@ export const runIn = async (t, files, work, { write = ['./'], limits } = {}) => 
   assert.equal(view.ok, true, view.reason);
   work(copy);
   const place = emptyFile(base, 'changes');
-  const sealed = await takeChanges(copy, view.manifest, { write, place, limits });
+  const sealed = await takeChanges(copy, view.manifest, { write, open: opening(place), limits });
   const set = { place, digest: sealed.digest };
   const bring = (name = 'recovery', other = set) => importChanges(root, other, { recovery: emptyFile(base, name) });
   return { base, root, copy, sealed, set, bring };

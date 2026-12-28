@@ -62,6 +62,12 @@ const named = (entries) => ({ count: entries.length, first: entries.slice(0, MOS
 const UNKNOWN = Object.freeze({ verdict: 'unknown', isWhole: false, added: named([]), removed: named([]), changed: named([]) });
 
 /**
+ * The changes of a task that may write, once they are sealed.
+ *
+ * @typedef {{ok: true, object: string, digest: string, changes: import('./changeset.mjs').Change[], problems: import('./changeset.mjs').Problem[]}} SealedWork
+ */
+
+/**
  * What a check says about one part of the project. `first` names the first thousand of the `count` places; for a protected file with the digests of its content, as far as they are known.
  *
  * @typedef {{verdict: 'unchanged' | 'changed' | 'unknown', isWhole: boolean, added: {count: number, first: object[]}, removed: {count: number, first: object[]}, changed: {count: number, first: object[]}}} PartOfCheck
@@ -73,22 +79,34 @@ const UNKNOWN = Object.freeze({ verdict: 'unknown', isWhole: false, added: named
  * @typedef {object} ProjectCheck
  * @property {1} version - The form of this record.
  * @property {boolean} isFinal - Whether every program of the attempt had provably ended before the second look.
- * @property {{count: number, first: string[]} | null} written - What became different in the copy that agy could only read; null when nobody can tell.
+ * @property {{count: number, first: string[]} | null} written - What agy changed in its copy without the right to do so; null when nobody can tell.
+ * @property {{refusal: {code: string, reason: string} | null, object: string | null, digest: string | null, files: {count: number, first: object[]}, problems: {count: number, first: object[]}} | null} changes - The sealed set of what a task with the right to write changed in its copy, by the object and the digest that name it, or why there is none; null for a task that only reads, and for one in which agy never worked.
  * @property {{sha256: string, coverage: ReturnType<typeof reportOn>} | null} before - The digest of the baseline, and what it has seen; null when the attempt ended before anybody had looked.
  * @property {{coverage: ReturnType<typeof reportOn>} | null} after - What the second look has seen; null when the project could not be read any more.
  * @property {PartOfCheck} ordinary - The ordinary files, folders and links.
  * @property {PartOfCheck} protected - The protected files.
  */
 
+const kindOf = ({ before, after }) => {
+  if (before === null) return 'added';
+  return after === null ? 'deleted' : 'changed';
+};
+
+const accountOf = (work) => {
+  if (!work.ok) return { refusal: { code: work.code, reason: work.reason }, object: null, digest: null, files: named([]), problems: named([]) };
+  const files = work.changes.map((change) => ({ path: change.path, kind: kindOf(change), before: change.before?.sha256 ?? null, after: change.after?.sha256 ?? null }));
+  return { refusal: null, object: work.object, digest: work.digest, files: named(files), problems: named(work.problems) };
+};
+
 /**
  * Lists the project again and compares it with the baseline.
  *
  * @param {Baseline | import('./refusal.mjs').Refusal | null} baseline - The baseline, if there is one.
- * @param {{isFinal: boolean, written: string[] | null}} facts - Whether every program of the attempt has provably ended, and what became different in the copy of agy.
+ * @param {{isFinal: boolean, written: string[] | null, work: SealedWork | import('./refusal.mjs').Refusal | null}} facts - Whether every program of the attempt has provably ended; what agy changed in its copy without the right to do so, or null when nobody can tell; and the sealed changes of a task that may write, why there are none, or null for any other task.
  * @returns {Promise<ProjectCheck>} What changed. For the project it names no cause, because the user works there too.
  */
-export const checkProject = async (baseline, { isFinal, written }) => {
-  const facts = { version: 1, isFinal, written: written && named(written) };
+export const checkProject = async (baseline, { isFinal, written, work }) => {
+  const facts = { version: 1, isFinal, written: written && named(written), changes: work && accountOf(work) };
   if (!baseline?.ok) return { ...facts, before: null, after: null, ordinary: UNKNOWN, protected: UNKNOWN };
   const { root, listing: before, sha256 } = baseline;
   const after = await listedAgain(root, before);

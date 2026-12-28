@@ -24,7 +24,7 @@ const finished = async (t, commands) => {
   const { manifest } = await takeView(place.project, { read: ['./'], named: [], extensions: false }, { target: from, env: place.env });
   const { state, journal, form, home } = place;
   const { object: answer } = addObject(state, journal, { ...answerOf(1), bytes: 1000, entries: 1 }, { now: Date.now });
-  const batch = (port = {}) => runBatch(form, { from, manifest, answer }, { state, journal, tools: { toolchain: [], searchPath: [] }, home, agentHasEnded: true, ask: () => 'go', now: Date.now, confinement: STAND_IN, ...port });
+  const batch = ({ refusal = null, ...port } = {}) => runBatch(form, { from, files: manifest.files, refusal, answer }, { state, journal, tools: { toolchain: [], searchPath: [] }, home, agentHasEnded: true, ask: () => 'go', now: Date.now, confinement: STAND_IN, ...port });
   const folder = () => objectAt(journal.look().view, batchOf(1))?.state;
   const copy = () => filesBelow(join(objectPlace(state, form.task.key, batchOf(1)), 'project'));
   return { ...place, from, batch, folder, copy, noted: () => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n') : []) };
@@ -61,6 +61,10 @@ test('no command starts without the proof of its confinement or without room, an
   const full = await finished(t, ['sh note.sh one']);
   note(full.state, { task: 'f'.repeat(64), object: 'f'.repeat(16), bytes: 1024 * 1024 * 1024 - 1000, entries: 1, stage: 'sealed' });
   assert.deepEqual([await full.batch(), full.noted()], [null, []]);
+  // Nor does one start when nobody can tell what the copy holds, because the changes of the task could not be sealed.
+  const unsealed = await finished(t, ['sh note.sh one']);
+  const [result] = await unsealed.batch({ refusal: { ok: false, code: 'source_unsettled', reason: 'r' } });
+  assert.deepEqual([result.started, result.code, result.reason, unsealed.noted(), unsealed.folder()], [false, 'source_unsettled', 'r', [], undefined]);
   const open = await finished(t, ['sh note.sh one']);
   assert.deepEqual(codesOf(await open.batch({ confinement: { ...STAND_IN, check: async () => ({ ok: false, reason: 'r' }) } })), ['confinement_unavailable']);
   assert.deepEqual([noted(), open.noted(), open.folder()], [[], [], 'sealed'], 'nothing can still write there');

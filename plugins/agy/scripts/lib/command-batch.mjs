@@ -75,19 +75,20 @@ const runInOrder = async (commands, { executor, copy, scratch, checks, ask, seco
   return results;
 };
 
-const runInCopy = async ({ commands, task }, { from, manifest }, { state, journal, tools, home, agentHasEnded, ask, now, confinement, seconds = BATCH_SECONDS }) => {
-  const bytes = manifest.files.reduce((sum, file) => sum + file.bytes, 0);
-  const folder = addObject(state, journal, { ...batchOf(task.attempt), bytes: ROOM.bytes + bytes, entries: ROOM.entries + 2 * manifest.files.length }, { now });
+const runInCopy = async ({ commands, task }, { from, files, refusal }, { state, journal, tools, home, agentHasEnded, ask, now, confinement, seconds = BATCH_SECONDS }) => {
+  if (refusal) return notStarted(commands, refusal);
+  const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
+  const folder = addObject(state, journal, { ...batchOf(task.attempt), bytes: ROOM.bytes + bytes, entries: ROOM.entries + 2 * files.length }, { now });
   if (!folder.ok) return notStarted(commands, folder);
   const [copy, scratch] = ['project', 'home'].map((name) => join(folder.path, name));
   const checks = commands.map((_, index) => join(folder.path, `check-${index + 1}`));
   const made = makeFolders([copy, scratch, ...checks]);
-  const ready = made.ok ? await copyAgain(from, manifest, copy) : made;
+  const ready = made.ok ? await copyAgain(from, files, copy) : made;
   const executor = createExecutor({ home, dataRoot: dirname(state.folder), stateFolder: state.folder, workFolder: areaFolder(state, task.key, 'work'), ...tools }, confinement);
   const results = ready.ok ? await runInOrder(commands, { executor, copy, scratch, checks, ask, seconds }) : notStarted(commands, ready);
   // WHY: a folder in which something may still write has no final content, so it stays open.
   if (haveEnded(results)) {
-    if (agentHasEnded) emptyCopy(copy, manifest.files);
+    if (agentHasEnded) emptyCopy(copy, files);
     sealObject(state, journal, folder.object, { now });
   }
   return results;
@@ -98,11 +99,11 @@ const runInCopy = async ({ commands, task }, { from, manifest }, { state, journa
  *
  * WHY: a command can change files, and neither the project nor what agy was shown may change with it.
  * So the commands share a copy of their own, and it is built only from files that still are what agy
- * was given. Once all programs of the attempt have ended, these files go again; whatever a command
- * added or changed stays.
+ * was given, or what the sealed changes of the task name. Once all programs of the attempt have
+ * ended, these files go again; whatever a command added or changed stays.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form, with at least one command.
- * @param {{from: string, manifest: import('./project-view.mjs').ViewManifest, answer: string}} shown - The copy that agy read, with what was put into it, and the object of the answer, without which the results mean nothing.
+ * @param {{from: string, files: (import('./changeset.mjs').FileState & {path: string})[], refusal: import('./refusal.mjs').Refusal | null, answer: string}} shown - The copy in which agy worked, with the files that it must hold, or why nobody can tell what it holds; and the object of the answer, without which the results mean nothing.
  * @param {object} port - What surrounds the commands.
  * @param {import('./state-root.mjs').OpenState} port.state - The open state.
  * @param {import('./journal.mjs').Journal} port.journal - The journal of the task.

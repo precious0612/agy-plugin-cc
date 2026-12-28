@@ -8,7 +8,7 @@ import { join, posix } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { openHome } from '../plugins/agy/scripts/lib/agy-home.mjs';
-import { agentOf, isForeign, isSupported, rulesFault, runArgs, settingsFor } from '../plugins/agy/scripts/lib/run-rules.mjs';
+import { agentOf, isForeign, isSupported, placesFor, rulesFault, runArgs, settingsFor } from '../plugins/agy/scripts/lib/run-rules.mjs';
 import { closedToAgents } from '../plugins/agy/scripts/lib/user-rules.mjs';
 import { isClosedBy } from '../plugins/agy/scripts/lib/view-rule.mjs';
 import { forAll } from './generators.mjs';
@@ -129,6 +129,20 @@ test('a rule of the run holds only when agy lists it as denied, and for every pr
     assert.equal(faultOf({ scope: 'global', deny: others, ask: [rule] }), expected, `only asked: ${rule}`);
     assert.equal(faultOf({ scope: 'project', deny: [rule] }, { scope: 'global', deny: others }), expected, `only for one project: ${rule}`);
   }
+});
+
+test('a task that may write gets one allow rule for each approved place, and agy must list exactly these', () => {
+  const places = placesFor('/w/run-1/files', ['src/', 'README.md']);
+  assert.deepEqual([places, placesFor('/w/run-1/files', ['./']), placesFor('/w', [])], [['/w/run-1/files/project/src', '/w/run-1/files/project/README.md'], ['/w/run-1/files/project'], []]);
+  const settings = settingsFor(['/agy/home'], places);
+  const { allow, ask, deny } = settings.permissions;
+  assert.deepEqual([allow, ask, deny.includes('write_file(*)'), deny.includes('read_file(/agy/home)')], [places.map((path) => `write_file(${path})`), [], false, true]);
+  assert.deepEqual(settingsFor(['/agy/home']).permissions.deny.filter((rule) => !deny.includes(rule)), ['write_file(*)'], 'nothing else is open');
+  const faultOf = (listed) => rulesFault(JSON.stringify({ status: 'SUCCESS', num_turns: 0, conversation_id: '', command: { data: { permissions: [{ scope: 'global', deny, ...listed }] } } }), settings);
+  assert.deepEqual([{ allow }, { allow: allow.slice(1) }, {}, { allow: [...allow, 'write_file(*)'] }].map(faultOf), [null, 'an allow rule of the task does not hold', 'an allow rule of the task does not hold', 'a rule allows more than the task may do']);
+  const { text } = agentOf({ conversation: 1, files: '/w/run-1/files', hasProject: true, hasContext: false, write: ['src/', 'README.md'] });
+  assert.match(text, /^tools: \[read_file, edit_file, write_file\]$/m);
+  assert.ok(text.includes('You may change and add files in it only here: /w/run-1/files/project/src, /w/run-1/files/project/README.md.'));
 });
 
 test('the agent of a run brings nothing of its own, of the user or of the project, and agy knows every option', () => {

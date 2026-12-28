@@ -96,6 +96,9 @@ export const logOf = (attempt) => Object.freeze({ class: 'log', shape: 'file', p
 /** @type {(attempt: number) => Place} What the project was like before the attempt, and afterwards what changed in it meanwhile. */
 export const checkOf = (attempt) => Object.freeze({ class: 'snapshot', shape: 'file', path: `check-${attempt}.json` });
 
+/** @type {(attempt: number) => Place} The sealed set of what a task changed in its copy of the project. */
+export const changesOf = (attempt) => Object.freeze({ class: 'changeset', shape: 'file', path: `changes-${attempt}.set` });
+
 /** @type {(attempt: number) => Place} The folder in which agy runs. */
 export const runOf = (attempt) => Object.freeze({ class: 'run', shape: 'tree', path: `run-${attempt}` });
 

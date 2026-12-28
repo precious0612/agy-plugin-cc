@@ -111,7 +111,7 @@ test('each ability tells four facts apart, and what holds on one kind of system 
 test('the list of abilities covers every right once, says something about each, and names what can be used', () => {
   assert.deepEqual(ABILITIES.map(({ name }) => name), ['text', ...RIGHT_NAMES, 'resume']);
   for (const { name, conditions, limits } of ABILITIES) assert.ok(conditions.length >= 2 && limits.length > 0, name);
-  assert.deepEqual(ABILITIES.filter(({ built }) => built).map(({ name }) => name), ['text', 'read', 'commands', 'resume']);
+  assert.deepEqual(ABILITIES.filter(({ built }) => built).map(({ name }) => name), ['text', 'read', 'write', 'commands', 'resume']);
   assert.equal(rightsProblem(BACKEND_RIGHTS), null);
   assert.deepEqual(optionsFor().map(({ name, values, note }) => [name, values, note.length > 0]), [['model', null, true], ['effort', ['low', 'medium', 'high', 'xhigh', 'max'], true]]);
 });

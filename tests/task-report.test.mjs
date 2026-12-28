@@ -186,7 +186,7 @@ test('the words of agy about its tools are kept, with its places changed and lon
   } }));
   assert.deepEqual(native.toolErrors.map(({ tool, text }) => [tool, text.length, text.startsWith('[cut] x'), text.endsWith('xend')]), [['grep', 2048 + '[cut] '.length, true, true]]);
   assert.deepEqual(native.denials, [{ action: 'read_file', tool: 'read_file', target: 'a.txt' }, { action: 'read_file', tool: 'Read', target: null }]);
-  assert.deepEqual(detailsOf(attemptWith({ left: NOTHING_LEFT })), { delivered: null, native: null, output: null, project: null });
+  assert.deepEqual(detailsOf(attemptWith({ left: NOTHING_LEFT })), { delivered: null, native: null, output: null, changes: null, project: null });
 });
 
 test('of the commands a report claims only what was kept about them', () => {

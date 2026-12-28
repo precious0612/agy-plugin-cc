@@ -40,7 +40,7 @@ test(nameOf('S3-02'), async (t) => {
   const started = await place.submit({ ...READ, options: { model: 'model-a', effort: 'high' }, limits: { seconds: 90 }, labels: { role: 'reviewer' } });
   const { lines, facts } = started.announced;
   assert.equal(place.said[0], lines.join('\n'));
-  assert.deepEqual([facts.executor, facts.purpose, facts.target, facts.effect, facts.continuation], ['agy', 'one task of the caller', { project: 'project', read: ['./'], as: 'a read-only copy', changes: null }, 'Nothing in the project changes.', 'It starts by itself after this notice.']);
+  assert.deepEqual([facts.executor, facts.purpose, facts.target, facts.effect, facts.continuation], ['agy', 'one task of the caller', { project: 'project', read: ['./'], write: [], as: 'a read-only copy', changes: null }, 'Nothing in the project changes.', 'It starts by itself after this notice.']);
   assert.deepEqual([facts.requested, facts.observed, facts.unknown.includes('the model that answers')], [{ model: 'model-a', effort: 'high' }, null, true]);
   const done = await place.call('wait', { task: started.task, seconds: 60 });
   assert.deepEqual([done.run.requested, done.run.observed.agy, done.run.observed.effort], [{ model: 'model-a', effort: 'high', seconds: 90 }, '1.6.4', 'unknown']);

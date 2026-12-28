@@ -65,6 +65,18 @@ export const changesBetween = (before, after) => {
 };
 
 /**
+ * Lists the files of a copy after changes.
+ *
+ * @param {(FileState & {path: string})[]} files - The files before.
+ * @param {Change[]} changes - The changes.
+ * @returns {(FileState & {path: string})[]} The files afterwards, the changed ones last.
+ */
+export const filesAfter = (files, changes) => {
+  const changed = new Set(changes.map(({ path }) => path));
+  return [...files.filter(({ path }) => !changed.has(path)), ...changes.flatMap(({ path, after }) => (after === null ? [] : [{ path, ...after }]))];
+};
+
+/**
  * Turns changes around.
  *
  * @param {Change[]} changes - The changes.

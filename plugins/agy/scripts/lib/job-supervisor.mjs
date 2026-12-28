@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { layOut, runAgent } from './agent-run.mjs';
 import { openHome } from './agy-home.mjs';
+import { filesAfter } from './changeset.mjs';
 import { BATCH_SECONDS, haveEnded, runBatch } from './command-batch.mjs';
 import { hasAgentEnded } from './diagnosis.mjs';
 import { faultOf } from './outcome.mjs';
@@ -19,13 +20,15 @@ import { writeChanges } from './project-changes.mjs';
 import { CHECK_ROOM, checkProject, takeBaseline } from './project-check.mjs';
 import { VIEW_LIMITS } from './project-view.mjs';
 import { withoutTexts } from './redact-logs.mjs';
+import { refuse } from './refusal.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
-import { CHANGES, CONTEXT, LIST, PATCH, PROJECT, TOOLS, agentOf } from './run-rules.mjs';
+import { CHANGES, CONTEXT, LIST, PATCH, PROJECT, agentOf, placesFor, toolsFor } from './run-rules.mjs';
 import { openState } from './state-root.mjs';
 import { stepKeeper } from './steps-file.mjs';
 import { bounds, capOf } from './supervision.mjs';
+import { takeChanges } from './take-changes.mjs';
 import { addObject, measureObject, sealContent, sealObject } from './task-objects.mjs';
-import { answerOf, checkOf, copyAt, logOf, objectAt, objectPlace, runOf } from './task-places.mjs';
+import { answerOf, changesOf, checkOf, copyAt, logOf, objectAt, objectPlace, runOf } from './task-places.mjs';
 import { RUN } from './task-records.mjs';
 import { viewFor } from './task-view.mjs';
 import { differencesIn, emptyCopy } from './view-copy.mjs';
@@ -147,20 +150,22 @@ const prepareRun = async ({ form, texts, program, conversation }, folder, { stat
   };
   const context = kept(join(folders.files, CONTEXT), texts.context);
   const schema = kept(join(folders.settings, 'answer-schema.json'), texts.outputSchema);
-  const agent = agentOf({ conversation: conversation.first, files: folders.files, hasProject, hasContext: context !== null, since: view.shown?.since.about });
+  const { write } = form.effective;
+  const tools = toolsFor(write);
+  const agent = agentOf({ conversation: conversation.first, files: folders.files, hasProject, hasContext: context !== null, since: view.shown?.since.about, write });
   const earlier = conversation.ran.map((one) => join(objectPlace(state, key, runOf(one)), 'files'));
   const opened = openHome(state, key, agent);
   if (!opened.ok) return { ...opened, manifest };
   const { home } = opened;
   const reserved = [storedOrNull(env.HOME ?? homedir()), dirname(state.folder)];
-  const isolation = await isolate({ program: program.path, folders, home, stateFolder: state.folder, reserved });
+  const isolation = await isolate({ program: program.path, folders, copy: write.length > 0 ? join(folders.files, PROJECT) : null, home, stateFolder: state.folder, reserved });
   if (!isolation.ok) return { ...isolation, manifest };
   return {
     ok: true,
     manifest,
-    order: { program, folders, home, agent: agent.name, tools: TOOLS, earlier, chosen: { ...form.options, schema, conversation: form.resume?.conversation ?? null } },
+    order: { program, folders, home, agent: agent.name, tools, writable: placesFor(folders.files, write), earlier, chosen: { ...form.options, schema, conversation: form.resume?.conversation ?? null } },
     isolation,
-    given: { ...form.input, instructions: agent.text, tools: TOOLS, project: manifest, changes: view.shown, isolation: { provider: isolation.provider, limits: isolation.limits } },
+    given: { ...form.input, instructions: agent.text, tools, project: manifest, changes: view.shown, isolation: { provider: isolation.provider, limits: isolation.limits } },
   };
 };
 
@@ -178,27 +183,63 @@ const runCommands = async (form, shown, port) => {
 };
 
 /**
- * Does what is left to do in the folder of a run: lets the announced commands run, removes the copy of the project and seals the folder.
+ * Seals what a task with the right to write changed in its copy of the project.
+ *
+ * WHY: a program that may still run could change the copy after this look. So without the proof that
+ * all have ended there is no set.
+ *
+ * @returns {Promise<import('./project-check.mjs').SealedWork | import('./refusal.mjs').Refusal>} The sealed set, or why there is none.
+ */
+const sealWork = async (place, manifest, { form, agentHasEnded }, { state, journal, now }) => {
+  if (!agentHasEnded) return refuse('source_unsettled', 'Nobody can prove that every program of the run has ended.');
+  const file = { object: null };
+  const open = (bytes) => {
+    const added = addObject(state, journal, { ...changesOf(form.task.attempt), bytes, entries: 1 }, { now });
+    if (added.ok) file.object = added.object;
+    return added;
+  };
+  const taken = await takeChanges(place, manifest, { write: form.effective.write, open }).catch((error) => {
+    if (typeof error.code !== 'string' || error.code.startsWith('ERR_')) throw error;
+    return refuse('state_unavailable', `The changes could not be written to the disk (${error.code}).`);
+  });
+  // A set that broke off is closed as well, or its room would stay taken. No digest names it, so nobody takes it for one.
+  const sealed = file.object === null ? taken : sealObject(state, journal, file.object, { now });
+  return taken.ok && sealed.ok ? { ...taken, object: file.object } : [taken, sealed].find(({ ok }) => !ok);
+};
+
+// What agy changed in its copy without the right to do so; null when nobody can tell.
+const writtenIn = (place, manifest, work) => {
+  if (!manifest) return [];
+  if (work === null) return differencesIn(place, manifest.files);
+  return work.ok ? work.problems.filter(({ problem }) => problem === 'outside_right').map(({ path }) => path) : null;
+};
+
+/**
+ * Does what is left to do in the folder of a run: seals the changes of a task that may write, lets the announced commands run, removes the copy of the project and seals the folder.
  *
  * WHY: nothing of a task goes without a release, except this copy. It goes only once every program
  * of the attempt has provably ended and the answer is kept, which holds the list of its files with
- * their digests.
+ * their digests. What a task changed there goes with it only after it was sealed. And the commands
+ * come after that, so nothing that they do can get into the changes.
  *
- * @returns {Promise<{isFinal: boolean, written: string[] | null}>} Whether every program of the attempt has provably ended, and what became different in the copy that agy could only read; null when nobody can tell.
+ * @returns {Promise<Parameters<typeof checkProject>[1]>} Whether every program of the attempt has provably ended, what agy changed without the right to do so, and the sealed changes.
  */
 const closeFolder = async (folder, { form, report, end, isKept, answer, manifest }, port) => {
   const { state, journal, now } = port;
   const place = copyAt(state, form.task.key, form.task.attempt);
   const agentHasEnded = hasAgentEnded(report);
+  const hasWorked = report.state === 'ran' && form.effective.write.length > 0;
   const mayRun = isKept && end.outcome === 'completed' && form.commands.length > 0;
-  // WHY: the folder was reserved with its upper size, and beside that the commands would have no room for a copy of their own.
-  if (mayRun && agentHasEnded) measureObject(state, journal, folder.object);
-  const haveCommandsEnded = !mayRun || await runCommands(form, { from: place, manifest, answer }, { ...port, agentHasEnded });
-  const written = manifest ? differencesIn(place, manifest.files) : [];
-  if (manifest && isKept && agentHasEnded && haveCommandsEnded) emptyCopy(place, manifest.files);
+  // WHY: the folder was reserved with its upper size, and beside that the changes and the copy for the commands would have no room.
+  if ((mayRun || hasWorked) && agentHasEnded) measureObject(state, journal, folder.object);
+  const work = hasWorked ? await sealWork(place, manifest, { form, agentHasEnded }, port) : null;
+  const files = filesAfter(manifest?.files ?? [], work?.changes ?? []);
+  const haveCommandsEnded = !mayRun || await runCommands(form, { from: place, files, refusal: work?.ok === false ? work : null, answer }, { ...port, agentHasEnded });
+  const written = writtenIn(place, manifest, work);
+  if (manifest && isKept && agentHasEnded && haveCommandsEnded) emptyCopy(place, files);
   // WHY: a folder in which a run may still write has no final content, so it stays open. After a mere question it is sealed all the same, or the room that was reserved for a whole run would stay taken.
   if (agentHasEnded || report.state !== 'ran') sealObject(state, journal, folder.object, { now });
-  return { isFinal: agentHasEnded && haveCommandsEnded, written };
+  return { isFinal: agentHasEnded && haveCommandsEnded, written, work };
 };
 
 // The texts of an attempt that its log must not repeat.
@@ -253,7 +294,7 @@ const carryOut = async ({ form, texts, program }, { state, journal, note, ask, n
   const kept = sealContent(state, journal, answer, { version: 1, end, given: ready.given ?? null, report }, { now });
   if (files.log) sealContent(state, journal, files.log, withoutTexts(log ?? '', textsIn(texts, report), env.HOME ?? null), { now });
   const port = { state, journal, tools: instance.commandTools, home: storedOrNull(env.HOME ?? homedir()), ask, now, ...batch };
-  const closed = files.folder ? await closeFolder(files.folder, { form, report, end, isKept: kept.ok, answer: answer.object, manifest: ready.manifest }, port) : { isFinal: true, written: [] };
+  const closed = files.folder ? await closeFolder(files.folder, { form, report, end, isKept: kept.ok, answer: answer.object, manifest: ready.manifest }, port) : { isFinal: true, written: [], work: null };
   if (files.check) sealContent(state, journal, files.check, await checkProject(baseline, closed), { now });
   return kept.ok ? end : { outcome: 'failed', code: 'answer_not_kept' };
 };

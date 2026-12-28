@@ -21,7 +21,7 @@ const NOTICE_BYTES = 1024 * 1024;
 const MOST_PROCESSES = 1000;
 
 /**
- * The folders of a run. agy can read `files` and `settings`, write only `out`, and not even see `check`.
+ * The folders of a run. agy can read `files` and `settings`, write only `out`, and not even see `check`. A task that may write can also change the copy of the project in `files`.
  *
  * @typedef {object} RunFolders
  * @property {string} folder - The folder that holds the others.
@@ -210,15 +210,16 @@ const questioned = async ({ program, folders, home, settings, limits }, { isolat
  * @param {import('./agy-home.mjs').AgyHome} order.home - The folder of agy.
  * @param {string} order.agent - The name of the agent file in it.
  * @param {readonly string[]} order.tools - The tools that the agent file names. A step with another one ends the run.
+ * @param {readonly string[]} [order.writable] - The places in the copy of the project that the task may change.
  * @param {readonly string[]} [order.earlier] - The working folders of the earlier attempts of the same conversation.
  * @param {{model?: string, effort?: string, schema?: string | null, conversation?: string | null}} [order.chosen] - What the caller chose for agy, as `runArgs` takes it.
  * @param {import('./supervision.mjs').Bounds} order.limits - The bounds.
  * @param {RunPort} port - What surrounds the run.
  * @returns {Promise<RunReport>} What became of it. No program of the run is left, except the ones that the report names.
  */
-export const runAgent = async ({ program, text, folders, home, agent, tools, earlier = [], chosen = {}, limits }, { isolation, env: surrounding, ask, whenSpawned, whenReceived, whenStep = () => {} }) => {
+export const runAgent = async ({ program, text, folders, home, agent, tools, writable = [], earlier = [], chosen = {}, limits }, { isolation, env: surrounding, ask, whenSpawned, whenReceived, whenStep = () => {} }) => {
   const env = agyEnv(surrounding, folders.temp);
-  const settings = settingsFor([home.folder, home.signIn]);
+  const settings = settingsFor([home.folder, home.signIn], writable);
   const homePrefix = surrounding.HOME ?? null;
   const paths = { settings: join(folders.settings, 'run.json'), log: folders.log };
   const withLog = (report) => ({ ...report, log: takeLog(folders.log, homePrefix) });

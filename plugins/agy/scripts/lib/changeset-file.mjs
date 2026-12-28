@@ -25,23 +25,33 @@ const LINE_END = 0x0a;
 
 const contentsOf = (changes) => Array.from(new Map(changes.flatMap(({ after }) => (after === null ? [] : [[after.sha256, { sha256: after.sha256, bytes: after.bytes }]]))).values());
 
+const headFor = ({ base, changes, problems }) => canonicalJson({ version: VERSION, base, changes, problems, contents: contentsOf(changes) });
+
+/**
+ * Tells how large the file of a set of changes gets.
+ *
+ * @param {{base: string, changes: import('./changeset.mjs').Change[], problems: import('./changeset.mjs').Problem[]}} set - The set.
+ * @returns {number} The bytes.
+ */
+export const roomFor = (set) => contentsOf(set.changes).reduce((sum, { bytes }) => sum + bytes, Buffer.byteLength(headFor(set)) + 1);
+
 /**
  * Writes a set of changes.
  *
  * @param {string} place - An empty file that only the component can write.
- * @param {{base: string, changes: import('./changeset.mjs').Change[], problems: import('./changeset.mjs').Problem[]}} set - The set.
+ * @param {Parameters<typeof roomFor>[0]} set - The set.
  * @param {(path: string) => string} placeOf - Tells where the new content of a changed path lies.
  * @param {{breathe: () => Promise<void>, flush?: boolean}} call - What lets other work go first, and whether the file must outlast a loss of power.
  * @returns {Promise<string>} The digest of the set. It names the changes, the problems and every content.
  * @throws {Error} With the code `ECHANGED` when a content is no longer the one that the set names; otherwise as the system refuses it.
  */
-export const writeChangeset = async (place, { base, changes, problems }, placeOf, { breathe, flush = false }) => {
-  const contents = contentsOf(changes);
-  const head = canonicalJson({ version: VERSION, base, changes, problems, contents });
+export const writeChangeset = async (place, set, placeOf, { breathe, flush = false }) => {
+  const { changes } = set;
+  const head = headFor(set);
   const fd = openSync(place, 'r+');
   try {
     writeFileSync(fd, `${head}\n`);
-    for (const { sha256 } of contents) {
+    for (const { sha256 } of contentsOf(changes)) {
       const source = placeOf(changes.find(({ after }) => after?.sha256 === sha256).path);
       const hash = createHash('sha256');
       for (const chunk of chunksOf(source, lstatSync(source, { bigint: true }))) {

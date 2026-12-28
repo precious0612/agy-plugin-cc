@@ -83,7 +83,7 @@ test(nameOf('S1-04'), (t) => {
     assert.deepEqual([answer.grant, answer.refusal.code], [null, 'confinement_unavailable']);
   } else {
     assert.deepEqual([answer.grant.rights.effective.read, answer.grant.rights.effective.write, answer.grant.rights.needsApproval], [['./'], ['src/'], ['write']]);
-    assert.deepEqual([answer.grant.tools, answer.grant.network.enforcedBy, answer.grant.recipients.length], [['read_file', 'write_file'], 'agy', 1]);
+    assert.deepEqual([answer.grant.tools, answer.grant.network.enforcedBy, answer.grant.recipients.length], [['read_file', 'edit_file', 'write_file'], 'agy', 1]);
     assert.ok(answer.gaps.includes('An approval is needed, and this version has no operation that takes one.'));
   }
   assert.ok([answer.conversation, answer.notice.promise, answer.budget.cost].every((text) => text.length > 0));

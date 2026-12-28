@@ -55,9 +55,13 @@ export const ABILITIES = Object.freeze([
     proof: [shown('agy read a file that it was given, and the folders of the user stayed out of reach.')],
   }),
   ability('write', {
-    tools: ['write_file'],
-    conditions: [APPROVED],
-    limits: [everywhere('A task changes only its copy. Bringing the changes into the project is a step of its own with an approval of its own.')],
+    built: true,
+    tools: ['edit_file', 'write_file'],
+    conditions: ['A protected policy of the installation allows it. An operation with which a person approves it is not built yet.'],
+    limits: [
+      everywhere('A task changes only its copy, and the changes are kept as one sealed set. An operation that brings them into the project is not built yet.'),
+      everywhere('agy names no tool that deletes or renames a file.'),
+    ],
     untested: ['A real agy that changes files.'],
   }),
   ability('domains', {

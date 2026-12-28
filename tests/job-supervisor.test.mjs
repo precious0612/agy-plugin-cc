@@ -56,7 +56,8 @@ test('what this version cannot do, and what does not fit any more, is refused be
   assert.equal(await without({ situation: { ...place.situation, confinement: refuse('confinement_unavailable', 'r') } }), 'confinement_unavailable');
   for (const texts of [{ context: 'added' }, { outputSchema: '{}' }]) assert.equal(await without({ texts: { text: place.text, context: null, outputSchema: null, ...texts } }), 'request_changed');
   assert.equal(await without({ form: { ...form, effective: { ...form.effective, read: ['./'] } } }), 'view_unavailable', 'a task with files needs a project');
-  for (const right of [{ write: ['src/'] }, { domains: ['docs.example.com'] }, { webSearch: true }, { connectors: true }, { subagents: true }, { extensions: true }, { commands: true }]) assert.equal(await without({ form: { ...form, effective: { ...form.effective, ...right } } }), 'capability_unavailable', JSON.stringify(right));
+  assert.equal(await without({ form: { ...form, effective: { ...form.effective, write: ['src/'] } } }), 'invalid_request', 'nobody changes what the task does not see');
+  for (const right of [{ domains: ['docs.example.com'] }, { webSearch: true }, { connectors: true }, { subagents: true }, { extensions: true }, { commands: true }]) assert.equal(await without({ form: { ...form, effective: { ...form.effective, ...right } } }), 'capability_unavailable', JSON.stringify(right));
   assert.equal(await without({}, { env: { ...place.env, AGYCC_DELEGATED: '1' } }), 'right_not_granted');
   const proxied = await place.start({}, { env: { ...place.env, HTTPS_PROXY: 'http://u:synthetic@proxy.example' } });
   assert.deepEqual([proxied.code, proxied.reason.includes('HTTPS_PROXY'), JSON.stringify(proxied).includes('synthetic')], ['proxy_unusable', true, false]);

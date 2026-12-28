@@ -75,6 +75,7 @@ const PHRASES = Object.freeze({
   en: Object.freeze({
     files: (project) => `agy reads a copy of ${project}: no changes, web or commands; no secrets or ignored files.`,
     changes: (project) => `agy reads a copy of ${project} and what changed: no edits, web or commands; no secrets.`,
+    edits: (project) => `agy edits a copy of ${project}, not the project itself: no web or commands; no secrets.`,
     text: 'agy answers a text task: no files, no web, no commands.',
     command: (line) => `Then runs offline in a copy: ${line}`,
     more: ({ task, role, model, effort, minutes, goesOn }) => {
@@ -85,6 +86,7 @@ const PHRASES = Object.freeze({
   zh: Object.freeze({
     files: (project) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。`,
     changes: (project) => `agy 将读取 ${project} 的副本与改动内容：只读，不联网查资料，不执行命令；不含密钥。`,
+    edits: (project) => `agy 将修改 ${project} 的副本，不改项目本身：不联网查资料，不执行命令；不含密钥。`,
     text: 'agy 将处理一段文字：不读文件，不联网查资料，不执行命令。',
     command: (line) => `随后在副本中离线运行：${line}`,
     more: ({ task, role, model, effort, minutes, goesOn }) => {
@@ -106,7 +108,9 @@ export const noticeFor = (form, { language, labels, seconds }) => {
   const project = workspace === '' ? null : workspace.slice(workspace.lastIndexOf('/') + 1);
   const phrases = PHRASES[language];
   const role = labels.role ?? template;
-  const aboutFiles = changes === null ? phrases.files : phrases.changes;
+  const isEditing = isGranted(effective.write);
+  const whenReading = changes === null ? phrases.files : phrases.changes;
+  const aboutFiles = isEditing ? phrases.edits : whenReading;
   const details = (length) => ({
     task: `${named(task.id, length.id)}.${task.attempt}`,
     role: role === null ? null : named(role, length.name),
@@ -125,7 +129,7 @@ export const noticeFor = (form, { language, labels, seconds }) => {
       caller,
       version: digest,
       role: labels.role ?? null,
-      target: isGranted(effective.read) ? { project, read: effective.read, as: 'a read-only copy', changes } : null,
+      target: isGranted(effective.read) ? { project, read: effective.read, write: effective.write, as: isEditing ? 'a copy that agy may change where write names it' : 'a read-only copy', changes } : null,
       ...grantOf(form),
       effect: 'Nothing in the project changes.',
       conversation: resume === null ? 'new' : `goes on from attempt ${resume.attempt}`,
