@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Decides whether a task may get one more attempt, and whether that attempt may go on with an earlier conversation. */
 
+import { hasAgentEnded } from './diagnosis.mjs';
 import { refuse } from './refusal.mjs';
 import { isConversation, versionOf } from './submission.mjs';
 import { spellingConflict } from './task-identity.mjs';
@@ -65,24 +66,29 @@ export const conversationOf = ({ view, records }, attempt) => {
  * Decides whether the conversation of an earlier attempt may go on.
  *
  * WHY: what a conversation has seen cannot be taken back. So it goes on only while everything that it
- * was offered is still open to the agent, and never after a step that nobody had allowed.
+ * was offered is still open to the agent, and never after a step that nobody had allowed or a write
+ * outside of its right. A program of an earlier attempt that may still run could write in the
+ * conversation at the same time, so its end must be proven as well.
  *
  * @param {{view: import('./task-records.mjs').TaskView, records: import('./task-records.mjs').TaskRecord[]}} look - What the records of the task say.
  * @param {{attempt: number, resume: number}} request - The new attempt and the earlier one.
- * @param {(attempt: number) => object | null} answerOf - Gives what an attempt left, or null when that cannot be read.
+ * @param {(attempt: number) => Pick<ReturnType<typeof import('./task-answer.mjs').leftBy>, 'content' | 'check'>} leftOf - Gives what an attempt left.
  * @param {(path: string) => boolean} isClosed - Tells for a file of the project of the conversation whether the user's own rules close it now.
  * @returns {{ok: true, conversation: string} | import('./refusal.mjs').Refusal} The id that agy gave to the conversation, or the refusal.
  */
-export const conversationFor = (look, { attempt, resume }, answerOf, isClosed) => {
+export const conversationFor = (look, { attempt, resume }, leftOf, isClosed) => {
   const { records } = look;
   const members = conversationOf(look, resume).ran.filter((one) => one < attempt);
   const ends = members.map((one) => endOfAttempt(records, one));
   if (ends.includes(undefined)) return refuse('resume_unavailable', 'An attempt of this conversation is still at work, or nobody knows how it ended.');
   if (ends.some(({ code }) => code === 'foreign_step')) return refuse('resume_unavailable', 'The conversation took a step outside of its rights.');
-  const answers = members.map(answerOf);
+  const lefts = members.map(leftOf);
+  const answers = lefts.map(({ content }) => content);
   const conversation = answers[members.indexOf(resume)]?.report.facts?.conversationId;
   const isReceived = records.some((record) => record.kind === 'received' && record.attempt === resume);
   if (answers.includes(null) || !isReceived || !isConversation(conversation)) return refuse('resume_unavailable', 'That attempt left no conversation that can go on.');
+  if (lefts.some(({ content, check }) => content.given?.project && check?.written?.count !== 0)) return refuse('resume_unavailable', 'A run of this conversation wrote outside of its right, or nobody can tell whether it did.');
+  if (!answers.every(({ report }) => hasAgentEnded(report))) return refuse('resume_unavailable', 'Nobody can prove that every program of the earlier run has ended, and one of them could still write in this conversation.');
   // A patch also shows the earlier content of a file, and of one that is gone. A change without a patch was only named.
   const offered = answers.flatMap(({ given }) => [...(given?.project?.files ?? []), ...(given?.changes?.list ?? []).filter(({ withoutPatch }) => withoutPatch === null)]);
   if (offered.some(({ path }) => isClosed(path))) return refuse('resume_outdated', 'A rule of yours now closes a file that the conversation was offered.', 'Start a new conversation.');

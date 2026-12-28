@@ -14,6 +14,7 @@ import { isStale, presentProblem } from './grant.mjs';
 import { openJournal } from './journal.mjs';
 import { conversationOf } from './attempt-rule.mjs';
 import { storedOrNull } from './path-trust.mjs';
+import { identity } from './process.mjs';
 import { writeChanges } from './project-changes.mjs';
 import { CHECK_ROOM, checkProject, takeBaseline } from './project-check.mjs';
 import { VIEW_LIMITS } from './project-view.mjs';
@@ -285,7 +286,8 @@ export const supervise = async ({ form, texts, program, memory }, { situation, i
   const { key: task, attempt } = form.task;
   const note = (kind, fields = {}) => journal.append(() => ({ record: { kind, form: form.digest, task, attempt, at: now(), ...fields } }));
 
-  const begun = note('begun', { pid: process.pid });
+  // WHY: the system gives a number again, for example after a restart of the computer, and a dead supervisor would then seem to live.
+  const begun = note('begun', { pid: process.pid, started: (await identity(process.pid))?.startedAt ?? null });
   if (!begun.ok) return unused(begun);
 
   const ended = (outcome, code) => {

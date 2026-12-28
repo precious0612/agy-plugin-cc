@@ -325,25 +325,26 @@ test('whether a result still fits depends on the covered files alone, and a new 
   // A folder hides everything in it, and nothing beside it.
   const inFolders = viewOf([file('src/deep/a'), file('src/deeper')]);
   assert.deepEqual(judged({ saw: inFolders, now: viewOf([], [{ path: 'src/deep/', reason: 'unreadable' }]) }).applicability.stale, ['src/deeper']);
-  for (const [now, state, stale] of cases) assert.deepEqual(judged({ now }), { execution: 'succeeded', violations: { state: 'none', paths: [] }, applicability: { state, version: SAW.digest, stale }, acceptance: { state: 'open', reasons: [] } });
+  for (const [now, state, stale] of cases) assert.deepEqual(judged({ now }), { execution: 'succeeded', violations: { state: 'none', paths: [] }, applicability: { state, version: SAW.digest, stale }, acceptance: { state: 'open', reasons: [], doubts: [] } });
 });
 
 test('no judgment changes another one, a proven write rejects, and each doubt blocks with its reason', () => {
-  const [WROTE, UNSEEN, CHANGED, PARTLY] = ['The run wrote outside of its right, so its result is rejected.', 'Nobody can tell whether the run wrote outside of its right.', 'A protected file changed, and nobody knows why. Nothing was rolled back.', 'The check of the protected files is incomplete.'];
+  const [WROTE, UNSEEN, CHANGED, PARTLY] = ['The run wrote outside of its right, so its result is rejected.', 'Nobody can tell whether the run wrote outside of its right.', 'A protected file changed, and nobody knows why. Nothing was rolled back.', 'The check of the protected files is incomplete, so a change of one of them could have gone unnoticed.'];
   const changed = { ...QUIET, verdict: 'changed', changed: ['app.db'] };
+  // What is proven stands apart from what nobody can tell.
   const cases = [
-    [{ isObserved: true, paths: ['x'] }, QUIET, 'proven', 'rejected', [WROTE]],
-    [{ isObserved: false, paths: ['x'] }, { ...changed, isWhole: false }, 'proven', 'rejected', [WROTE, CHANGED, PARTLY]],
-    [{ isObserved: false, paths: [] }, QUIET, 'unknown', 'blocked', [UNSEEN]],
-    [{ isObserved: true, paths: [] }, changed, 'none', 'blocked', [CHANGED]],
-    [{ isObserved: true, paths: [] }, { ...QUIET, verdict: 'unknown', isWhole: false }, 'none', 'blocked', [PARTLY]],
-    [{ isObserved: false, paths: [] }, { ...changed, isWhole: false }, 'unknown', 'blocked', [UNSEEN, CHANGED, PARTLY]],
+    [{ isObserved: true, paths: ['x'] }, QUIET, 'proven', 'rejected', [WROTE], []],
+    [{ isObserved: false, paths: ['x'] }, { ...changed, isWhole: false }, 'proven', 'rejected', [WROTE, CHANGED], [PARTLY]],
+    [{ isObserved: false, paths: [] }, QUIET, 'unknown', 'blocked', [], [UNSEEN]],
+    [{ isObserved: true, paths: [] }, changed, 'none', 'blocked', [CHANGED], []],
+    [{ isObserved: true, paths: [] }, { ...QUIET, verdict: 'unknown', isWhole: false }, 'none', 'blocked', [], [PARTLY]],
+    [{ isObserved: false, paths: [] }, { ...changed, isWhole: false }, 'unknown', 'blocked', [CHANGED], [UNSEEN, PARTLY]],
   ];
   for (const execution of ['succeeded', 'failed', 'cancelled', 'unknown']) {
     for (const now of [SAW, null, undefined, viewOf([])]) {
       const { applicability } = judged({ now });
-      for (const [writes, guarded, violation, state, reasons] of cases) {
-        assert.deepEqual(judged({ execution, writes, guarded, now }), { execution, violations: { state: violation, paths: writes.paths }, applicability, acceptance: { state, reasons } });
+      for (const [writes, guarded, violation, state, reasons, doubts] of cases) {
+        assert.deepEqual(judged({ execution, writes, guarded, now }), { execution, violations: { state: violation, paths: writes.paths }, applicability, acceptance: { state, reasons, doubts } });
       }
     }
   }

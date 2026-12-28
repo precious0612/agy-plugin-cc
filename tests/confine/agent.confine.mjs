@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { confinementHere } from '../../plugins/agy/scripts/lib/confine.mjs';
 import { spawnSupervisor } from '../../plugins/agy/scripts/lib/job-start.mjs';
 import { openOperations } from '../../plugins/agy/scripts/lib/operations.mjs';
+import { identity, isStillRunning } from '../../plugins/agy/scripts/lib/process.mjs';
 import { PLUGIN_ROOT } from '../helpers.mjs';
 import { asked, callerAt } from '../operations-stage.mjs';
 import { installationAt, installed, situationOf } from '../start-stage.mjs';
@@ -66,6 +67,10 @@ test('Isolation of the product: a task runs to its answer, reads its copy, and a
   assert.ok(said.environment.includes(`HOME=${place.home}\n`));
   assert.deepEqual([answer.given.isolation.provider, answer.report.writers], [process.platform === 'darwin' ? 'sandbox-exec' : 'bubblewrap', 'stopped']);
   assert.ok(!existsSync(join(place.folderOf('work'), 'run-2', 'check')), 'nothing of the self-check is left');
+  // The supervisor also named its start, as this system tells it, so another program with its number is not taken for it.
+  const { started } = place.records().find(({ kind }) => kind === 'begun');
+  const { startedAt } = await identity(process.pid);
+  assert.deepEqual([typeof started, await isStillRunning({ pid: process.pid, started: startedAt }), await isStillRunning({ pid: process.pid, started })], ['string', true, false]);
 });
 
 test('Isolation of the product: the example client, started like any program, gets the answer of a task from the real server', (t) => {

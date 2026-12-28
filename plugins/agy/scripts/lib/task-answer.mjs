@@ -53,16 +53,20 @@ const isFilled = (folder) => {
  * @param {import('./state-root.mjs').OpenState} state - The open state.
  * @param {import('./task-records.mjs').TaskView} view - What the records of the task say.
  * @param {number} attempt - The attempt.
- * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null, check: import('./project-check.mjs').ProjectCheck | null, hasLog: boolean, hasCopy: boolean}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands and of the project, or null when nothing says it, whether a log of agy is kept, and whether the copy of the project is still there.
+ * @returns {({status: 'valid', content: Left} | {status: 'missing' | 'changed', content: null}) & {commands: import('./command-batch.mjs').CommandResult[] | null, check: (import('./project-check.mjs').ProjectCheck & {record: {object: string, digest: string}}) | null, hasLog: boolean, hasCopy: boolean}} The content; or that there is none yet, or that it is not what was sealed. And what became of the commands and of the project, or null when nothing says it; the latter with the id and the digest of its record. And whether a log of agy is kept, and whether the copy of the project is still there.
  */
-export const leftBy = (state, view, attempt) => ({
-  ...readSealed(state, view, answerOf(attempt), isLeft),
-  commands: readSealed(state, view, resultsOf(attempt), Array.isArray).content,
-  check: readSealed(state, view, checkOf(attempt), isCheck).content,
-  // A run without a log leaves an empty one.
-  hasLog: (objectAt(view, logOf(attempt))?.sealed?.bytes ?? 0) > 0,
-  hasCopy: isFilled(copyAt(state, view.key, attempt)),
-});
+export const leftBy = (state, view, attempt) => {
+  const check = readSealed(state, view, checkOf(attempt), isCheck).content;
+  const { object, sealed } = objectAt(view, checkOf(attempt)) ?? {};
+  return {
+    ...readSealed(state, view, answerOf(attempt), isLeft),
+    commands: readSealed(state, view, resultsOf(attempt), Array.isArray).content,
+    check: check && { ...check, record: { object, digest: sealed.digest } },
+    // A run without a log leaves an empty one.
+    hasLog: (objectAt(view, logOf(attempt))?.sealed?.bytes ?? 0) > 0,
+    hasCopy: isFilled(copyAt(state, view.key, attempt)),
+  };
+};
 
 const literally = (text) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 // WHY: agy also writes a place as an address, in which a space and many letters look different.

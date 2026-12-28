@@ -418,7 +418,7 @@ test(nameOf('S5-11'), async (t) => {
   assert.ok(report.checks.every(({ state, about }) => ['PASSED', 'FAILED', 'BLOCKED', 'INCONCLUSIVE', 'NOT_RUN'].includes(state) && about.length > 0));
   assert.deepEqual([report.delivered.project.files.first.map(({ path }) => path), report.delivered.project.leftOut.first], [['notes.txt', 'src/a.txt'], [{ path: '.env', reason: 'secret' }]]);
   assert.ok(report.openPoints.includes('1 files or folders of the project stayed out of the copy.'));
-  assert.deepEqual(report.judgments.acceptance, { state: 'open', reasons: [] }, 'whether the answer is right is for the caller to say');
+  assert.deepEqual(report.judgments.acceptance, { state: 'open', reasons: [], doubts: [] }, 'whether the answer is right is for the caller to say');
 });
 
 test(nameOf('A1-01'), async (t) => {

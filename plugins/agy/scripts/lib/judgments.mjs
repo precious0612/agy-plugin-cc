@@ -12,7 +12,7 @@ import { GAPS } from './view-rule.mjs';
  * @property {'succeeded' | 'failed' | 'cancelled' | 'unknown'} execution - How the run itself ended. Nothing in the project changes this.
  * @property {{state: 'none' | 'proven' | 'unknown', paths: string[]}} violations - Writes of the run outside of its right. `proven` needs evidence about the run itself; a changed file alone proves nothing, because the user works in the project too.
  * @property {{state: 'current' | 'recheck' | 'unknown', version: string | null, stale: string[]} | null} applicability - Whether the files that the run saw are still the same. `version` is the digest of what it saw, or null when it saw none, and `stale` names every covered file that has moved. Null when nobody looked at the project for this answer.
- * @property {{state: 'open' | 'rejected' | 'blocked', reasons: string[]}} acceptance - `open` means that nothing stands against it; it is no acceptance.
+ * @property {{state: 'open' | 'rejected' | 'blocked', reasons: string[], doubts: string[]}} acceptance - `open` means that nothing stands against it; it is no acceptance. `reasons` holds what is proven, `doubts` what nobody can tell.
  */
 
 // With these reasons nothing is there any more, or something that is no file. All others only hide what is there.
@@ -66,12 +66,15 @@ export const judge = ({ execution, writes, saw, now, guarded }) => {
   const violations = violationsOf(writes);
   const applicability = applicabilityOf(saw, now);
   const isRejected = violations.state === 'proven';
-  const reasons = [
+  const thatHold = (sentences) => sentences.filter(([holds]) => holds).map(([, sentence]) => sentence);
+  const reasons = thatHold([
     [isRejected, 'The run wrote outside of its right, so its result is rejected.'],
-    [violations.state === 'unknown', 'Nobody can tell whether the run wrote outside of its right.'],
     [guarded.verdict === 'changed', 'A protected file changed, and nobody knows why. Nothing was rolled back.'],
-    [!guarded.isWhole, 'The check of the protected files is incomplete.'],
-  ].filter(([isObstacle]) => isObstacle).map(([, reason]) => reason);
-  const heldOrOpen = reasons.length > 0 ? 'blocked' : 'open';
-  return { execution, violations, applicability, acceptance: { state: isRejected ? 'rejected' : heldOrOpen, reasons } };
+  ]);
+  const doubts = thatHold([
+    [violations.state === 'unknown', 'Nobody can tell whether the run wrote outside of its right.'],
+    [!guarded.isWhole, 'The check of the protected files is incomplete, so a change of one of them could have gone unnoticed.'],
+  ]);
+  const heldOrOpen = reasons.length + doubts.length > 0 ? 'blocked' : 'open';
+  return { execution, violations, applicability, acceptance: { state: isRejected ? 'rejected' : heldOrOpen, reasons, doubts } };
 };

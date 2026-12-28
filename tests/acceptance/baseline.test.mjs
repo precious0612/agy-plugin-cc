@@ -49,7 +49,7 @@ test(nameOf('A8-23'), async (t) => {
   await place.call('cancel', { task });
   const report = await place.call('wait', { task, seconds: 60 });
   assert.deepEqual([report.state, stateOf(report, 'project')], ['cancelled', 'FAILED']);
-  assert.ok(report.openPoints.includes('A protected file changed, and nobody knows why. Nothing was rolled back.'));
+  assert.equal(report.warning, 'A protected file changed, and nobody knows why. Nothing was rolled back.');
   const { project } = await place.call('result', { task });
   assert.deepEqual(project.protected.changed, { count: 1, first: [{ path: 'app.db', before: textDigest('rows'), after: textDigest('ROWS') }] });
   assert.equal(readFileSync(join(place.project, 'app.db'), 'utf8'), 'ROWS', 'nothing is rolled back');

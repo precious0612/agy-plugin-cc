@@ -68,8 +68,8 @@ const originOf = (request, workspaces, state, look, env) => {
   if (workspace !== '' && !workspaces.includes(workspace)) return refuse('resume_unavailable', 'The installation does not serve the project of this conversation any more.');
   const rules = workspace === '' ? { ok: true, closed: [] } : closedToAgents(env.HOME ?? homedir(), workspace);
   if (!rules.ok) return rules;
-  const answerOf = (attempt) => leftBy(state, look.view, attempt).content;
-  const goesOn = conversationFor(look, { attempt: request.task.attempt, resume: request.resume }, answerOf, isClosedBy(rules.closed));
+  const leftOf = (attempt) => leftBy(state, look.view, attempt);
+  const goesOn = conversationFor(look, { attempt: request.task.attempt, resume: request.resume }, leftOf, isClosedBy(rules.closed));
   return goesOn.ok ? { ok: true, workspace, from, conversation: goesOn.conversation } : goesOn;
 };
 

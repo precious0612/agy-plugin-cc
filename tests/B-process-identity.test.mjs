@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { census, identity, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
+import { census, identity, isStillRunning, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
 import { alive, waitFor } from './helpers.mjs';
 
 const startChild = (t, marker) => {
@@ -97,6 +97,18 @@ test('IT3 check Process identity: the census start time of a new child lies with
   const low = before - listed.startPrecisionMs;
   const high = after + listed.startPrecisionMs;
   assert.ok(listed.startedAtMs >= low && listed.startedAtMs <= high, `startedAtMs is ${listed.startedAtMs - before} ms after the spawn began; the precision is ${listed.startPrecisionMs} ms`);
+});
+
+test('a recorded program is gone only when that is proven: by its number, or by another start under the same number', async (t) => {
+  const child = startChild(t, 'B-still-running');
+  assert.equal(await isStillRunning({ pid: child.pid, started: null }), true, 'nobody knew its start');
+  // Where the list of programs can be read, another start is another program. Where it cannot, nothing is proven.
+  const found = await identityOnceReadable(child.pid);
+  assert.equal(await isStillRunning({ pid: child.pid, started: found?.startedAt ?? 'any' }), true);
+  assert.equal(await isStillRunning({ pid: child.pid, started: 'another start' }), found === null);
+  child.kill('SIGKILL');
+  assert.ok(await waitFor(() => !alive(child.pid), 3000));
+  for (const started of [null, 'any']) assert.equal(await isStillRunning({ pid: child.pid, started }), false);
 });
 
 test('IT3 check Process identity: on Linux a zombie whose parent never collects it reads gone and stays out of the census', { skip: process.platform !== 'linux' }, async (t) => {

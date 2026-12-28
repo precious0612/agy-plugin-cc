@@ -85,10 +85,10 @@ test(nameOf('A5-06'), async (t) => {
   const facts = { execution: 'succeeded', writes: { isObserved: true, paths: [] }, saw: view, now: view };
   const before = await takeInventory(root);
   const accepted = async (after) => judge({ ...facts, guarded: compareInventories(before, after).protected }).acceptance;
-  assert.deepEqual(await accepted(await takeInventory(root)), { state: 'open', reasons: [] });
+  assert.deepEqual(await accepted(await takeInventory(root)), { state: 'open', reasons: [], doubts: [] });
   const denied = (call, path) => (String(path) === join(root, 'app.db') ? failing('EACCES')() : call());
   const closed = await whileDisk('openSync', denied, () => takeInventory(root));
-  assert.deepEqual([closed.coverage.unreadable, await accepted(closed)], [['app.db'], { state: 'blocked', reasons: ['The check of the protected files is incomplete.'] }]);
+  assert.deepEqual([closed.coverage.unreadable, await accepted(closed)], [['app.db'], { state: 'blocked', reasons: [], doubts: ['The check of the protected files is incomplete, so a change of one of them could have gone unnoticed.'] }]);
   assert.equal((await accepted(await takeInventory(root, { limits: { names: 3 } }))).state, 'blocked');
 });
 

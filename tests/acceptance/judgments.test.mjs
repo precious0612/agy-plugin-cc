@@ -5,16 +5,14 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ended, startedAndHeard } from '../endings-stage.mjs';
+import { WHEN_ALLOWED, ended, startedAndHeard } from '../endings-stage.mjs';
 import { replying, served } from '../operations-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
 const FILES = Object.freeze({ 'src/a.txt': 'a', 'src/b.txt': 'b', 'other/c.txt': 'c' });
 const REVIEW = Object.freeze({ rights: { read: ['src/'] } });
 const NONE = Object.freeze({ count: 0, first: [] });
-const OPEN = Object.freeze({ state: 'open', reasons: [] });
-// The stand-in answers only once the test has changed the project.
-const WHEN_ALLOWED = "const { existsSync } = await import('node:fs'); while (!existsSync(process.env.FAKE_AGY_RECORD + '/go')) await new Promise((next) => setTimeout(next, 20));";
+const OPEN = Object.freeze({ state: 'open', reasons: [], doubts: [] });
 
 // Lets a review of `src/` run while somebody changes the project.
 const reviewedDuring = async (t, change, response = "'done'") => {
@@ -76,8 +74,8 @@ test(nameOf('J4-02'), async (t) => {
   const breaking = served(t, { files: FILES, script: replying("'done'", "writeFileSync('project/src/a.txt', 'X'); writeFileSync('project/more', 'm');") });
   const broken = await breaking.through(REVIEW);
   const WROTE = 'The run wrote outside of its right, so its result is rejected.';
-  assert.deepEqual([broken.state, broken.judgments.execution, broken.judgments.violations, broken.judgments.acceptance], ['completed', 'succeeded', { state: 'proven', paths: { count: 2, first: ['more', 'src/a.txt'] } }, { state: 'rejected', reasons: [WROTE] }]);
-  assert.ok(broken.openPoints.includes(WROTE));
+  assert.deepEqual([broken.state, broken.judgments.execution, broken.judgments.violations, broken.judgments.acceptance], ['completed', 'succeeded', { state: 'proven', paths: { count: 2, first: ['more', 'src/a.txt'] } }, { state: 'rejected', reasons: [WROTE], doubts: [] }]);
+  assert.equal(broken.warning, WROTE);
   assert.deepEqual([(await breaking.call('result', { task: broken.task })).judgments.applicability.state, readFileSync(join(breaking.project, 'src/a.txt'), 'utf8')], ['current', 'a']);
 });
 
@@ -87,7 +85,7 @@ test('nobody can judge a run whose end nobody saw, one that never began has noth
     writeFileSync(join(place.project, 'src/a.txt'), 'edited');
     const { answer, judgments, openPoints } = await place.call('result', { task: report.task });
     assert.deepEqual([answer, judgments.applicability, openPoints.filter(isAboutFiles)], [null, null, []], name);
-    return [judgments.execution, judgments.violations.state, judgments.acceptance.state, judgments.acceptance.reasons.length];
+    return [judgments.execution, judgments.violations.state, judgments.acceptance.state, judgments.acceptance.doubts.length];
   };
   assert.deepEqual([await judgedAfter('unknown'), await judgedAfter('refused'), await judgedAfter('failed')], [['unknown', 'unknown', 'blocked', 2], ['failed', 'none', 'open', 0], ['failed', 'none', 'open', 0]]);
 });

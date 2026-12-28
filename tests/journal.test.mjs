@@ -336,7 +336,7 @@ test('a task takes one attempt after the other: with the next number, never besi
   const noted = (kind, more = {}) => add(journal, { kind, form: form.digest, task: key, attempt: 1, at: NOW, ...more });
   assert.equal(noted('release', { action: 'run' }).ok, true);
   assert.equal(keep(second), 'task_busy');
-  assert.equal(noted('begun', { pid: 7 }).ok, true);
+  assert.equal(noted('begun', { pid: 7, started: null }).ok, true);
   assert.equal(keep(second), 'task_busy');
   assert.equal(noted('ended', { outcome: 'completed', code: 'ok' }).ok, true);
   assert.equal(keep(second), 'already_answered');
@@ -344,7 +344,7 @@ test('a task takes one attempt after the other: with the next number, never besi
     const fresh = stateOf(t);
     const task = taskIn(fresh);
     const own = (kind, more = {}) => add(task.journal, { kind, form: task.form.digest, task: task.key, attempt: 1, at: NOW, ...more });
-    for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7 }], ['ended', { outcome: 'completed', code: 'ok' }]]) assert.equal(own(kind, more).ok, true);
+    for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7, started: null }], ['ended', { outcome: 'completed', code: 'ok' }]]) assert.equal(own(kind, more).ok, true);
     assert.equal(keepForm(task.journal, formFor(fresh, { ...second, ...other }), { now: clock }).ok, true, JSON.stringify(other));
   }
 });
@@ -352,7 +352,7 @@ test('a task takes one attempt after the other: with the next number, never besi
 test('an attempt that failed can be repeated with the same request', (t) => {
   const state = stateOf(t);
   const { journal, form, key } = taskIn(state);
-  for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7 }], ['ended', { outcome: 'failed', code: 'network_error' }]]) assert.equal(add(journal, { kind, form: form.digest, task: key, attempt: 1, at: NOW, ...more }).ok, true);
+  for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7, started: null }], ['ended', { outcome: 'failed', code: 'network_error' }]]) assert.equal(add(journal, { kind, form: form.digest, task: key, attempt: 1, at: NOW, ...more }).ok, true);
   const kept = keepForm(journal, formFor(state, { task: { id: 'task-1', attempt: 2 } }), { now: clock });
   assert.deepEqual([kept.ok, kept.repeated, kept.form.input], [true, false, form.input]);
 });

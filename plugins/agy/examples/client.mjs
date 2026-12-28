@@ -93,6 +93,8 @@ const main = async ([serverFile, instanceFile, ...flags]) => {
   try {
     const rights = flags.includes('--read') ? { read: ['./'] } : {};
     const { report, answer } = await run(server, { protocol: 1, text: await readAll(process.stdin), rights });
+    // The answer goes out as it is, so a warning never stands in it.
+    if (report.warning !== null) process.stderr.write(`Warning: ${report.warning}\n`);
     if (answer !== null) process.stdout.write(answer);
     if (report.state !== 'completed') process.stderr.write(`${report.state}: ${report.reason} ${report.remedy}\n`);
     return report.state === 'completed' ? 0 : 1;

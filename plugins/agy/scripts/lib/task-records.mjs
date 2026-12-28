@@ -27,6 +27,8 @@ const isEvidence = (value) =>
 // WHY: small letters alone keep two places from being one on a disk that does not tell letter cases apart.
 const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{0,63}(?:\.[a-z0-9]{1,8})?)(?:\/[a-z0-9][a-z0-9_-]{0,63}(?:\.[a-z0-9]{1,8})?){0,3}$/.test(value);
 
+const isStart = (value) => value === null || (typeof value === 'string' && value.length > 0 && value.length <= 100);
+
 /**
  * One record of a task.
  *
@@ -37,7 +39,8 @@ const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{
  * and the attempt, so the same attempt cannot start again under a form that was sealed anew.
  *
  * A run has five records in this order: the release, with which the server gives the one right to
- * start; `begun`, with which one supervisor takes it; `spawned`, right before the agent gets the
+ * start; `begun`, with which one supervisor takes it and names itself by its number and its start
+ * time, or by null when the system did not tell that time; `spawned`, right before the agent gets the
  * text; `received`, once the agent confirmed it with its first step; and `ended`, which can follow
  * any of the last three. Without `received` nobody knows whether the agent took the text.
  *
@@ -47,7 +50,7 @@ const isPlace = (value) => typeof value === 'string' && /^(?:[a-z0-9][a-z0-9_-]{
  *   | {kind: 'approval', form: string, source: 'native_prompt', at: number}
  *   | {kind: 'release', form: string, task: string, attempt: number, action: string, at: number}
  *   | {kind: 'cancel', form: string, task: string, attempt: number, at: number}
- *   | {kind: 'begun', form: string, task: string, attempt: number, at: number, pid: number}
+ *   | {kind: 'begun', form: string, task: string, attempt: number, at: number, pid: number, started: string | null}
  *   | {kind: 'spawned', form: string, task: string, attempt: number, at: number, pid: number, version: string}
  *   | {kind: 'received', form: string, task: string, attempt: number, at: number, bytes: number, digest: string}
  *   | {kind: 'ended', form: string, task: string, attempt: number, at: number, outcome: string, code: string}
@@ -67,7 +70,7 @@ const FIELDS = new Map(Object.entries({
   approval: { form: isDigest, source: isOneOf(['native_prompt']), at: isWhole },
   release: { ...ATTEMPT, action: isAction },
   cancel: ATTEMPT,
-  begun: { ...ATTEMPT, pid: isCount },
+  begun: { ...ATTEMPT, pid: isCount, started: isStart },
   spawned: { ...ATTEMPT, pid: isCount, version: isVersion },
   received: { ...ATTEMPT, bytes: isWhole, digest: isDigest },
   ended: { ...ATTEMPT, outcome: isOneOf(OUTCOMES), code: isAction },

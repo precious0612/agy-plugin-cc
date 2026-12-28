@@ -13,7 +13,7 @@ import { openJournal, taskKeysIn } from './journal.mjs';
 import { channelsOf } from './notice-channels.mjs';
 import { noticeFor } from './notice-text.mjs';
 import { keepForm } from './prepared-form.mjs';
-import { pidAlive } from './process.mjs';
+import { isStillRunning } from './process.mjs';
 import { progressLine } from './progress.mjs';
 import { basisOf, mayUse } from './record-trust.mjs';
 import { refuse } from './refusal.mjs';
@@ -42,7 +42,7 @@ const DEFAULTS = Object.freeze({
   now: Date.now,
   pause: (ms, signal) => sleep(ms, undefined, { signal }),
   spawn: spawnSupervisor,
-  isRunning: pidAlive,
+  isRunning: isStillRunning,
   // WHY: a client that never takes the notice must not keep its call open for ever.
   noticeMs: 30_000,
 });
@@ -63,7 +63,7 @@ const unknownTask = () => refuse('task_unknown', 'No task of this caller has thi
  * @param {() => number} [port.now] - The clock in milliseconds.
  * @param {(ms: number, signal?: AbortSignal) => Promise<void>} [port.pause] - Waits, and fails when the signal comes.
  * @param {(grant: string, options: object) => Promise<{pid: number} | {error: string}>} [port.spawn] - Starts the supervisor.
- * @param {(pid: number) => boolean} [port.isRunning] - Tells whether a program exists.
+ * @param {(recorded: {pid: number, started: string | null}) => Promise<boolean>} [port.isRunning] - Tells whether a recorded supervisor still exists.
  * @param {number} [port.noticeMs] - How long a notice may take to go out, in milliseconds.
  * @param {Readonly<Record<string, import('./notice-channels.mjs').NoticeChannel>>} [port.channels] - The channels through which a notice counts.
  * @returns {object} The operations `plan`, `start`, `wait`, `status`, `result` and `cancel`.
@@ -80,10 +80,10 @@ export const openTasks = (situation, port = {}) => {
   const opened = (create = false) => (binding.ok ? openState(binding.instance, { workspaces, create }) : binding);
 
   // A supervisor that was asked for and has not come yet can still come within its time.
-  const isWatched = (records, form) => {
+  const isWatched = async (records, form) => {
     const of = (kind) => records.find((record) => record.kind === kind && record.form === form.digest);
     const begun = of('begun');
-    if (begun !== undefined) return isRunning(begun.pid);
+    if (begun !== undefined) return isRunning(begun);
     const release = records.find((record) => record.kind === 'release' && record.action === RUN && record.form === form.digest);
     return release !== undefined && now() - release.at <= CLAIM_MS;
   };
@@ -108,10 +108,10 @@ export const openTasks = (situation, port = {}) => {
   };
 
   // Everything that a report needs. The records are read again when the watching program seems to be gone, because it can just have written the end.
-  const factsAbout = ({ state, journal, form }) => {
+  const factsAbout = async ({ state, journal, form }) => {
     const hasEnd = (look) => look.ok && look.records.some((record) => record.kind === 'ended' && record.form === form.digest);
     const first = journal.look();
-    const isAlive = first.ok && !hasEnd(first) && isWatched(first.records, form);
+    const isAlive = first.ok && !hasEnd(first) && await isWatched(first.records, form);
     const look = isAlive || hasEnd(first) ? first : journal.look();
     if (!look.ok) return look;
     const basis = basisOf({ look, held: null, protectedSince: state.protectedSince, user: process.getuid(), now: now() });
@@ -128,8 +128,8 @@ export const openTasks = (situation, port = {}) => {
     };
   };
 
-  const reported = (attempt) => {
-    const facts = factsAbout(attempt);
+  const reported = async (attempt) => {
+    const facts = await factsAbout(attempt);
     return facts.ok ? reportOf(facts) : facts;
   };
 
@@ -155,7 +155,7 @@ export const openTasks = (situation, port = {}) => {
     const planned = plan({ request: raw, verdict });
     if (planned.refusal) return notStarted(planned.refusal);
     const { request, form } = planned;
-    if (planned.isStarted) return { ...reported(found(form.task)), isNew: false };
+    if (planned.isStarted) return { ...await reported(found(form.task)), isNew: false };
 
     const { lines, facts } = noticeFor(form, { language: situation.language, labels: request.labels, seconds: secondsOf(form) });
     const shown = await shownThrough(lines, call);
@@ -176,10 +176,10 @@ export const openTasks = (situation, port = {}) => {
     const after = journal.look();
     const isOfOther = started.code !== 'start_failed' && after.ok && after.view.runs.some(({ attempt }) => attempt === form.task.attempt);
     if (!started.ok && !isOfOther) return notStarted(started, true);
-    return { ...reported({ state, journal, form }), isNew: started.ok, announced: { lines, facts } };
+    return { ...await reported({ state, journal, form }), isNew: started.ok, announced: { lines, facts } };
   };
 
-  const status = ({ task }) => {
+  const status = async ({ task }) => {
     if (task === undefined) return listed();
     const attempt = found(task);
     return attempt.ok ? reported(attempt) : attempt;
@@ -205,7 +205,7 @@ export const openTasks = (situation, port = {}) => {
     // WHY: this clock only goes forward, so a corrected time of day makes no wait longer.
     const until = performance.now() + seconds * SECOND;
     for (;;) {
-      const report = reported(attempt);
+      const report = await reported(attempt);
       const left = until - performance.now();
       if (!report.ok || report.isOver || left <= 0 || signal.aborted) return report;
       tell(report);
@@ -227,7 +227,7 @@ export const openTasks = (situation, port = {}) => {
   const result = async ({ task, part = 1 }) => {
     const attempt = found(task);
     if (!attempt.ok) return attempt;
-    const facts = factsAbout(attempt);
+    const facts = await factsAbout(attempt);
     if (!facts.ok) return facts;
     const answer = facts.left.content === null ? null : answerIn(facts.left.content, facts.shown);
     const piece = answer === null ? null : partOf(answer.text, part);
@@ -242,7 +242,7 @@ export const openTasks = (situation, port = {}) => {
     };
   };
 
-  const cancel = ({ task }) => {
+  const cancel = async ({ task }) => {
     const attempt = found(task);
     if (!attempt.ok) return attempt;
     const { journal, form } = attempt;
@@ -253,14 +253,14 @@ export const openTasks = (situation, port = {}) => {
       return { record: { kind: 'cancel', form: form.digest, task: key, attempt: number, at: now() } };
     });
     if (!noted.ok) return noted;
-    return { ...reported(attempt), cancel: noted.cancel ?? 'requested' };
+    return { ...await reported(attempt), cancel: noted.cancel ?? 'requested' };
   };
 
   const changedAt = (state, key) => lstatSync(journalFolder(state, key), { throwIfNoEntry: false })?.mtimeMs ?? 0;
 
-  const entryOf = (attempt) => {
+  const entryOf = async (attempt) => {
     const { task: { id, attempt: number }, workspace, template } = attempt.form;
-    const report = reported(attempt);
+    const report = await reported(attempt);
     return {
       task: { id, attempt: number },
       kind: template ?? 'task',
@@ -270,7 +270,7 @@ export const openTasks = (situation, port = {}) => {
   };
 
   // WHY: the folder of a task does not tell whose it is. So the search passes over the tasks of other callers without a word about them, and only counts records that nobody can read.
-  const listed = () => {
+  const listed = async () => {
     const open = opened();
     if (!open.ok) return open.code === 'state_unavailable' ? { ok: true, tasks: [], hasMore: false, unreadable: 0 } : open;
     const { state } = open;
@@ -285,7 +285,7 @@ export const openTasks = (situation, port = {}) => {
       if (!look.ok) unreadable += 1;
       if (form?.caller === binding.instance.caller && form.instance === state.instance) own.push({ state, journal, form });
     }
-    return { ok: true, tasks: own.slice(0, MOST_LISTED).map(entryOf), hasMore: own.length > MOST_LISTED, unreadable };
+    return { ok: true, tasks: await Promise.all(own.slice(0, MOST_LISTED).map(entryOf)), hasMore: own.length > MOST_LISTED, unreadable };
   };
 
   return Object.freeze({ plan, start, wait, status, result, cancel });

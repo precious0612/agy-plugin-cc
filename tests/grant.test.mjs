@@ -25,7 +25,7 @@ const stagesFor = (form) => {
   const attempt = { form: form.digest, task: form.task.key, attempt: form.task.attempt, at: NOW };
   return {
     released: startOf(form),
-    begun: { kind: 'begun', ...attempt, pid: 7 },
+    begun: { kind: 'begun', ...attempt, pid: 7, started: 'Mon Dec 28 13:00:00 2026' },
     spawned: { kind: 'spawned', ...attempt, pid: 8, version: '1.6.4' },
     received: { kind: 'received', ...attempt, bytes: 5, digest: DIGEST },
     ended: { kind: 'ended', ...attempt, outcome: 'completed', code: 'ok' },
@@ -66,11 +66,14 @@ test('a record of a run with one unfit field is none, and the last one always fi
     assert.equal(isTaskRecord(record), true, record.kind);
     for (const name of Object.keys(record)) {
       const { [name]: value, ...rest } = record;
-      for (const unfit of [undefined, null, '', -1, 1.5, 'Not Valid', [value], { x: 'y' }]) assert.equal(isTaskRecord({ ...record, [name]: unfit }), false, `${record.kind} ${name}: ${JSON.stringify(unfit)}`);
+      // A start time is any short text of the system, or null when that was not known.
+      const texts = name === 'started' ? ['x'.repeat(101)] : [null, 'Not Valid'];
+      for (const unfit of [undefined, '', -1, 1.5, [value], { x: 'y' }, ...texts]) assert.equal(isTaskRecord({ ...record, [name]: unfit }), false, `${record.kind} ${name}: ${JSON.stringify(unfit)}`);
       assert.equal(isTaskRecord(rest), false, `${record.kind} without ${name}`);
     }
   }
   for (const pid of [0, '7']) assert.equal(isTaskRecord({ ...steps.begun, pid }), false);
+  assert.equal(isTaskRecord({ ...steps.begun, started: null }), true);
   for (const version of ['1.6', 'v1.6.4', '1.6.4\n', '1.6.4-x', '123456.0.0']) assert.equal(isTaskRecord({ ...steps.spawned, version }), false, version);
   for (const outcome of OUTCOMES) {
     const longest = { ...steps.ended, outcome, code: 'x'.repeat(64), attempt: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER };

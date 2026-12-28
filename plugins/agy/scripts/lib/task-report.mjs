@@ -50,7 +50,7 @@ const BEFORE_END = Object.freeze({
   running: [null, null, null],
   cancelling: ['cancel_requested', 'The cancel was recorded. Whether the run has stopped is not known yet.', 'Wait for the end.'],
   cancelled: ['cancelled', ...ENDS.cancelled],
-  unknown: ['end_unknown', 'The program that watched this run is gone, and nobody knows how the run ended.', AS_NEW],
+  unknown: ['end_unknown', 'The program that watched this run is gone, and nobody knows how the run ended or whether agy has ended too.', AS_NEW],
 });
 
 /**
@@ -104,6 +104,13 @@ const stateOfProject = ({ release, ended }, { left: { check }, isAlive }) => {
   return check.isFinal && check.protected.verdict === 'unchanged' ? 'PASSED' : 'INCONCLUSIVE';
 };
 
+// Whether it is certain that no program of agy was ever started for an attempt. Without a report only a refusal shows that.
+const neverRan = ({ release, ended }, { left }) => {
+  const { report = null } = left.content ?? {};
+  if (release === undefined) return true;
+  return report === null ? ended?.outcome === 'refused' : (report.reached ?? 'nothing') === 'nothing';
+};
+
 const checksOf = (own, facts, commands) => {
   const { notice, release, received, ended } = own;
   const { form, left, isAlive, isVerified } = facts;
@@ -122,7 +129,7 @@ const checksOf = (own, facts, commands) => {
     check('tools', ran ? orElse(report.foreign === null, 'PASSED', 'FAILED') : 'NOT_RUN', 'Every step stayed within the rights.'),
     ...(commands.length === 0 ? [] : [check('commands', stateOfCommands(commands, ended !== undefined), 'Every announced command ran once and to its own end, confined and in a copy of the project.')]),
     // As long as the attempt goes on, the commands can still be at work.
-    check('programs', (report?.reached ?? 'nothing') === 'nothing' || (ended === undefined && isAlive) ? 'NOT_RUN' : orElse(hasAgentEnded(report) && commands.every(({ started, writers }) => started === false || writers === 'stopped'), 'PASSED', 'INCONCLUSIVE'), 'Every program of the run has ended.'),
+    check('programs', neverRan(own, facts) || (ended === undefined && isAlive) ? 'NOT_RUN' : orElse(report !== null && hasAgentEnded(report) && commands.every(({ started, writers }) => started === false || writers === 'stopped'), 'PASSED', 'INCONCLUSIVE'), 'Every program of the run has ended.'),
     ...(form.effective.read.length === 0 ? [] : [check('project', stateOfProject(own, facts), 'The protected files of the project are what they were before the attempt.')]),
     check('answer', answer, 'The stored answer is what was sealed at the end.'),
     check('records', orElse(isVerified, 'PASSED', 'INCONCLUSIVE'), 'Nobody but the component could have changed the records.'),
@@ -174,21 +181,37 @@ const NOT_LOOKED = Object.freeze({ verdict: 'unknown', isWhole: false });
  *
  * @returns {object | null} The judgments of `judge` with shortened lists, or null while there is nothing to judge.
  */
-const judgmentsOf = ({ release, ended }, { form, left, now }, { state, isOver }) => {
-  if (release === undefined || !isOver) return null;
-  const { given = null, report = null } = left.content ?? {};
+const judgmentsOf = (own, facts, { state, isOver }) => {
+  if (own.release === undefined || !isOver) return null;
+  const { form, left, now } = facts;
+  const { given = null } = left.content ?? {};
   const { written = null, protected: guarded = NOT_LOOKED } = left.check ?? {};
-  // An attempt that was refused or cancelled before agy was even asked can have changed nothing.
-  const neverRan = ['refused', 'cancelled'].includes(ended?.outcome) && (report?.reached ?? 'nothing') === 'nothing';
-  const hasNoProject = form.effective.read.length === 0 || neverRan;
+  // What was never started can have changed nothing.
+  const isIdle = neverRan(own, facts);
+  const hasNoProject = form.effective.read.length === 0 || isIdle;
   const { violations, applicability, ...others } = judge({
     execution: EXECUTIONS[state] ?? 'failed',
-    writes: { isObserved: neverRan || (Boolean(given?.isolation) && (hasNoProject || written !== null)), paths: written?.first ?? [] },
+    writes: { isObserved: isIdle || (Boolean(given?.isolation) && (hasNoProject || written !== null)), paths: written?.first ?? [] },
     saw: given?.project ?? null,
     now,
     guarded: hasNoProject ? NOTHING_CHANGED : guarded,
   });
   return { ...others, violations: { ...violations, paths: shortened(written ?? listed([])) }, applicability: applicability && { ...applicability, stale: listed(applicability.stale) } };
+};
+
+// The programs that still ran at the last look at the run, after everything that ends them. A list that could not be read proves none, and then their end is an open point.
+const stillAtWork = ({ left }) => {
+  const { survivors = [], failures = [] } = left.content?.report?.facts?.drain ?? {};
+  return failures.some(({ check }) => check === 'census') ? [] : survivors.map(({ identity: { pid, command } }) => ({ pid, name: command }));
+};
+
+// What is proven and needs the attention of the user comes before everything else, and what nobody knows stands among the open points.
+const warningOf = (programs, judgments) => {
+  const sentences = [
+    ...(programs.length > 0 ? [`${programs.length} programs of this run were still at work when it had ended; run.stillAtWork names them.`] : []),
+    ...(judgments?.acceptance.reasons ?? []),
+  ];
+  return sentences.length > 0 ? sentences.join(' ') : null;
 };
 
 const openPointsOf = (checks, { form, left }, { commands, reached, isOver, judgments }) => {
@@ -203,7 +226,7 @@ const openPointsOf = (checks, { form, left }, { commands, reached, isOver, judgm
   const { decodeFailures = 0 } = report?.facts ?? {};
   return [
     [failed('notice'), 'This attempt started without a notice. Its effects are listed here, and no notice is added afterwards.'],
-    ...(acceptance?.reasons ?? []).map((reason) => [true, reason]),
+    ...(acceptance?.doubts ?? []).map((doubt) => [true, doubt]),
     [applicability?.state === 'recheck', `${applicability?.stale.count} files that the task may read are not what agy was given any more. What the answer says about them needs a new look.`],
     [applicability?.state === 'unknown', 'Whether the files that agy was given are still the same is not known.'],
     [reached === 'unknown' && isOver, 'Whether agy took the text is not known.'],
@@ -211,7 +234,7 @@ const openPointsOf = (checks, { form, left }, { commands, reached, isOver, judgm
     [stopped.length > 0, `${stopped.length} of ${commands.length} announced commands were stopped before their own end.`],
     [missed.length > 0, `${missed.length} of ${commands.length} announced commands did not run: ${missed[0]?.reason}.`],
     [failed('programs'), 'Whether every program of the run has ended could not be proven.'],
-    [left.hasCopy && isOver, 'The copy of the project is still there. It goes only once every program of the run has provably ended.'],
+    [left.hasCopy && isOver, 'The copy of the project is still there. It goes only once every program of the run has provably ended, and what was changed in it stays.'],
     [failed('answer'), 'The stored answer is missing or was changed.'],
     [failed('records'), 'Another program of the same user could have changed the records of this task.'],
     [form.omitted.length > 0, `The task ran without a part of these rights: ${form.omitted.join(', ')}.`],
@@ -223,7 +246,7 @@ const openPointsOf = (checks, { form, left }, { commands, reached, isOver, judgm
 };
 
 // Only what agy itself reported counts as observed. What it did not say reads as unknown.
-const runOf = ({ form, left }, commands) => {
+const runOf = ({ form, left }, commands, programs) => {
   const { given = null, report = null } = left.content ?? {};
   const { facts } = report ?? {};
   return {
@@ -232,6 +255,7 @@ const runOf = ({ form, left }, commands) => {
     isolation: given?.isolation?.provider ?? null,
     network: 'the model service of agy',
     commands: commands.length === 0 ? 'none' : commands.map(({ command, started, ended = null, exitCode = null, reason = null }) => ({ command, started, ended, exitCode, reason })),
+    stillAtWork: programs.slice(0, MOST_LISTED),
     log: left.hasLog ? 'A masked log of agy is kept with the task.' : null,
   };
 };
@@ -281,8 +305,10 @@ export const reportOf = (facts) => {
   const isOver = OVER.includes(end.state);
   const place = placeOf(end.code);
   const judgments = judgmentsOf(own, facts, { state: end.state, isOver });
+  const programs = stillAtWork(facts);
   return {
     ok: true,
+    warning: warningOf(programs, judgments),
     task: { id: form.task.id, attempt: form.task.attempt },
     version: form.digest,
     ...end,
@@ -293,7 +319,7 @@ export const reportOf = (facts) => {
     backend: backendOf(own, facts, place),
     at: { released: timeOf(own.release), ended: timeOf(own.ended) },
     notice: own.notice === undefined ? null : { channel: own.notice.channel, at: timeOf(own.notice), note: 'It was sent where the user can see it. Nobody can tell whether it was read.' },
-    run: runOf(facts, commands),
+    run: runOf(facts, commands, programs),
     checks,
     judgments,
     openPoints: openPointsOf(checks, facts, { commands, reached, isOver, judgments }),
@@ -304,8 +330,9 @@ const MOST_ERROR = 2 * 1024;
 
 const lastOf = (text, most) => (text.length > most ? `[cut] ${text.slice(-most)}` : text);
 
-const changesIn = ({ isFinal, before, after, ...parts }) => ({
+const changesIn = ({ isFinal, before, after, record, ...parts }) => ({
   note: 'What changed in the project from before the attempt until after it. The user works there too, so it names no cause.',
+  record,
   isFinal,
   coverage: { before: before?.coverage ?? null, after: after?.coverage ?? null },
   ...Object.fromEntries(['ordinary', 'protected'].map((name) => {

@@ -165,7 +165,7 @@ export const startJob = async ({ situation, state, journal, form, texts, verdict
   const started = await spawn(writeGrant({ args, form, texts, program: ready.program, memory: journal.memory() }), { env });
   if (started.error === undefined) return { ok: true, pid: started.pid };
   // Nobody else holds this right, so this program takes it and closes it.
-  journal.append(() => noted('begun', { pid: process.pid }));
+  journal.append(() => noted('begun', { pid: process.pid, started: null }));
   journal.append(() => noted('ended', { outcome: 'refused', code: 'start_failed' }));
   return refuse('start_failed', `The supervisor could not start (${started.error}).`);
 };

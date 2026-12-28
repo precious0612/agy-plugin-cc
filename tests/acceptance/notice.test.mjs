@@ -113,7 +113,7 @@ test(nameOf('S3-13'), async (t) => {
   const place = installed(t, { announced: false, instance: { showsNotices: true } });
   const { form, journal } = place;
   const note = (kind, more = {}) => assert.equal(journal.append(() => ({ record: { kind, form: form.digest, task: form.task.key, attempt: 1, at: Date.now(), ...more } })).ok, true, kind);
-  for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7 }], ['spawned', { pid: 8, version: '1.6.4' }], ['ended', { outcome: 'failed', code: 'agent_error' }]]) note(kind, more);
+  for (const [kind, more] of [['release', { action: 'run' }], ['begun', { pid: 7, started: null }], ['spawned', { pid: 8, version: '1.6.4' }], ['ended', { outcome: 'failed', code: 'agent_error' }]]) note(kind, more);
   const before = recordsOf(place).length;
   const { call } = callerAt(place);
   const report = await call('status', { task: { id: form.task.id } });

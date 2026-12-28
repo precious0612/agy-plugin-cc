@@ -26,6 +26,9 @@ export const LOGGING = String.raw`writeFileSync(after('--log-file'), 'I1 started
 /** A stand-in that confirms the text and then waits until somebody stops it, or until the program that started it is gone. */
 export const WAITING = answering("first(); process.stdin.once('data', () => emit({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } })); const starter = process.ppid; setInterval(() => { if (process.ppid !== starter) process.exit(0); }, 50);");
 
+/** Code that holds the stand-in until the test writes the file `go` beside the notes of its calls. */
+export const WHEN_ALLOWED = "const { existsSync } = await import('node:fs'); while (!existsSync(process.env.FAKE_AGY_RECORD + '/go')) await new Promise((next) => setTimeout(next, 20));";
+
 /**
  * Opens the state of an installation as its next program would.
  *

@@ -114,8 +114,8 @@ const LINUX_START_PRECISION_MS = 20;
 // WHY: a zombie (Z) or dead (X) process has exited and only waits for its parent to collect its status, so no signal or read reaches a live process there.
 const LINUX_EXITED_STATES = Object.freeze(new Set(['Z', 'X']));
 const LSTART = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*?)\s*$/;
-// WHY: the C locale pins the English month and weekday names of lstart, which the identity text and the date parse rely on.
-const C_LOCALE = Object.freeze({ LC_ALL: 'C', LANG: 'C', PATH: '/usr/bin:/bin' });
+// WHY: the C locale pins the English month and weekday names of lstart, which the identity text and the date parse rely on. The time zone is pinned too, or the same process would seem to be another one after a change of it.
+const C_LOCALE = Object.freeze({ LC_ALL: 'C', LANG: 'C', TZ: 'UTC', PATH: '/usr/bin:/bin' });
 
 const run = async (command, args, env) => {
   try {
@@ -136,7 +136,7 @@ const macEntry = (line) => {
     identity: { pid: Number(match[1]), startedAt, command: match[5] },
     parentPid: Number(match[2]),
     pgid: Number(match[3]),
-    startedAtMs: Date.parse(startedAt),
+    startedAtMs: Date.parse(`${startedAt} UTC`),
     startPrecisionMs: MAC_START_PRECISION_MS,
   };
 };
@@ -292,6 +292,22 @@ export const readIdentity = async (pid, { reads = 1, gapMs = 100 } = {}) => {
   if (read.status !== 'unreadable' || reads <= 1) return read;
   await new Promise((resolve) => setTimeout(resolve, gapMs));
   return readIdentity(pid, { reads: reads - 1, gapMs });
+};
+
+/**
+ * Tells whether a recorded process still runs.
+ *
+ * One whose number belongs to another process by now is gone. One that nobody can read counts as
+ * running, because a failed read proves nothing.
+ *
+ * @param {{pid: number, started: string | null}} recorded - The number of the process and its start time, or null when that was not known.
+ * @returns {Promise<boolean>} False only for a process that is proven to be gone.
+ */
+export const isStillRunning = async ({ pid, started }) => {
+  if (!pidAlive(pid)) return false;
+  if (started === null) return true;
+  const { status, identity: found } = await readIdentity(pid, { reads: 3 });
+  return status === 'unreadable' || found?.startedAt === started;
 };
 
 const ownGroup = (() => {
