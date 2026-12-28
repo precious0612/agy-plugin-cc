@@ -13,7 +13,7 @@ import { refuse } from '../plugins/agy/scripts/lib/refusal.mjs';
 import { note } from '../plugins/agy/scripts/lib/space.mjs';
 import { bounds } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { addObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
-import { answerOf, logOf, objectPlace, resultsOf, runOf } from '../plugins/agy/scripts/lib/task-places.mjs';
+import { answerOf, copyAt, logOf, objectPlace, resultsOf, runOf } from '../plugins/agy/scripts/lib/task-places.mjs';
 import { STAND_IN } from './executor-stage.mjs';
 import { alive, makeTempDir, runNode, waitFor } from './helpers.mjs';
 import { FAST, NEEDS_LIST, OPEN, seenBy } from './run-stage.mjs';
@@ -41,6 +41,7 @@ test('a fault that nobody expects while the commands run leaves the answer and t
   assert.deepEqual(await use(place, grant, { batch: { confinement } }), { isUsed: true, outcome: 'completed', code: 'ok' });
   assert.match(place.answer().report.facts.responseText, /The loop condition/);
   assert.equal(objectsOf(place)['answer-1.json'], 'sealed');
+  assert.deepEqual(filesBelow(copyAt(place.state, place.form.task.key, 1)), ['a.txt'], 'nobody knows what became of the commands, so the copy stays');
 });
 
 test('what this version cannot do, and what does not fit any more, is refused before the right to start is given', async (t) => {
@@ -180,6 +181,7 @@ test('whatever goes wrong around a run is noted as its end', async (t) => {
   const cases = [
     [taken(runOf(1)), 'refused', 'record_conflict', 0],
     [taken(answerOf(1)), 'refused', 'record_conflict', 0],
+    [taken(logOf(1)), 'refused', 'record_conflict', 0],
   ];
   for (const [prepare, outcome, code, runs] of cases) {
     const place = installed(t);

@@ -100,6 +100,9 @@ test('of the commands a report claims only what was kept about them', () => {
   const during = attemptWith({ form: { commands: ['x'] }, records: without('ended'), isAlive: true });
   const running = reportOf({ ...during, left: { ...during.left, commands: null, hasCopy: true } });
   assert.deepEqual([running.state, notPassed(running), running.openPoints], ['running', { commands: 'NOT_RUN', programs: 'NOT_RUN' }, []]);
+  // The program that watched them is gone, so nobody will ever tell.
+  const lost = reportOf({ ...during, isAlive: false, left: { ...during.left, commands: null } });
+  assert.deepEqual([lost.state, notPassed(lost).programs], ['unknown', 'INCONCLUSIVE']);
   // Afterwards the report says what is there, and draws no conclusion from anything else.
   for (const [hasCopy, writers] of [[true, 'unproven'], [true, 'stopped'], [false, 'unproven']]) {
     const attempt = attemptWith({ report: { writers } });

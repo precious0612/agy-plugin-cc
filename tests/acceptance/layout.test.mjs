@@ -133,6 +133,16 @@ test('however an attempt ends, no file is left that nobody registered, and every
   }
 });
 
+test('the report names the copy of the project only while it is there', async (t) => {
+  const isNamed = ({ openPoints }) => openPoints.some((point) => point.startsWith('The copy of the project is still there.'));
+  // No program of agy ever started, so the copy was removed. A task without files never had one.
+  const refused = served(t, { files: FILES });
+  refused.env.STAND_IN_REFUSAL = 'confinement_unavailable';
+  const report = await refused.through(READ);
+  assert.deepEqual([report.code, isNamed(report)], ['confinement_unavailable', false]);
+  assert.equal(isNamed(await served(t).through({})), false);
+});
+
 test(nameOf('A8-08'), async (t) => {
   const before = process.umask(0);
   try {

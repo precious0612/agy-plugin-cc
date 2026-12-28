@@ -12,7 +12,7 @@ import { MOST_DEPTH, MOST_ENTRIES, fingerprintOf, sizeOf } from '../plugins/agy/
 import { USES, basisOf, mayUse } from '../plugins/agy/scripts/lib/record-trust.mjs';
 import { correct, giveBack, note, reservationsIn as presentIn, reserve, spaceOf, wouldFit } from '../plugins/agy/scripts/lib/space.mjs';
 import { LIMITS, MOST, counted, hintsOf, judge, nameOf, reservationOf, usageOf } from '../plugins/agy/scripts/lib/space-rule.mjs';
-import { addObject, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
+import { addObject, measureObject, rebuildSpace, sealObject } from '../plugins/agy/scripts/lib/task-objects.mjs';
 import { areaFolder, journalFolder, objectPlace } from '../plugins/agy/scripts/lib/task-places.mjs';
 import { filesBelow } from './view-stage.mjs';
 import { NOW } from './authorization-stage.mjs';
@@ -251,6 +251,17 @@ test('a seal notes the real size once, also beyond the reservation, and only for
     assert.equal(journal.look().view.objects.find((one) => one.object === object).state, 'created', name);
   }
   assert.deepEqual(spaceOf(state, key).finished, { bytes: 9, entries: 5 });
+});
+
+test('a measured object takes its real size from then on, may still grow, and is sealed as usual', (t) => {
+  const state = stateOf(t);
+  const { journal, key } = taskIn(state);
+  const tree = addObject(state, journal, treeOf('t', { bytes: 5000, entries: 50 }), { now: clock });
+  writeFileSync(join(tree.path, 'x'), '1234');
+  assert.deepEqual([measureObject(state, journal, tree.object).ok, spaceOf(state, key).task], [true, { bytes: 4, entries: 2 }]);
+  writeFileSync(join(tree.path, 'y'), '12');
+  assert.deepEqual([sealObject(state, journal, tree.object, { now: clock }).bytes, spaceOf(state, key).task], [6, { bytes: 6, entries: 3 }]);
+  for (const object of [tree.object, idOf(1)]) assert.equal(measureObject(state, journal, object).code, 'record_conflict');
 });
 
 test('wherever a program stops, the records are whole, name everything on the disk, and the rebuilt counts are the real sizes', (t) => {
