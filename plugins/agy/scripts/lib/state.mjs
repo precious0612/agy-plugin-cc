@@ -3,11 +3,10 @@
 /** @file Creates and reads the single record files of the state folder, so that a record exists whole or not at all. */
 
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
 
-const POSIX = process.platform !== 'win32';
 const RETRY_DELAY_MS = 50;
 const TRANSIENT_OPEN_ERRORS = new Set(['EACCES', 'EPERM', 'EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE']);
 
@@ -30,7 +29,7 @@ const writeFlushed = (path, value) => {
   const fd = openSync(path, 'wx', 0o600);
   try {
     // WHY: an unusual umask could take the right to read from the owner, and the record would never open again.
-    if (POSIX) fchmodSync(fd, 0o600);
+    fchmodSync(fd, 0o600);
     // WHY: a single write can take only a part of the text without an error, for example on a disk that is filling up; this call goes on until all is written.
     writeFileSync(fd, serialize(value));
     fsyncSync(fd);
@@ -53,14 +52,11 @@ const unlinkQuietly = (path) => {
 /**
  * Makes the names in a folder durable, because a rename or a link lasts only once its folder entry reaches the disk.
  *
- * Windows offers no flush of a folder, so nothing happens there.
- *
  * @param {string} dir - The folder.
  * @returns {void}
  * @throws {Error} When the folder cannot be opened or flushed.
  */
 export const flushFolder = (dir) => {
-  if (!POSIX) return;
   const fd = openSync(dir, 'r');
   try {
     fsyncSync(fd);
@@ -138,13 +134,8 @@ const createPlain = (path, value) => {
 
 const invalid = (problem) => ({ status: 'invalid', value: null, problem });
 
-const openNoFollow = (path) => {
-  // WHY: O_NONBLOCK keeps the open of a FIFO from waiting for a writer, so the fstat check can refuse it.
-  if (POSIX) return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  // WHY: Windows offers no O_NOFOLLOW; the lstat check before the open refuses a link there.
-  if (lstatSync(path).isSymbolicLink()) throw Object.assign(new Error('link'), { code: 'ELOOP' });
-  return openSync(path, 'r');
-};
+// WHY: O_NONBLOCK keeps the open of a FIFO from waiting for a writer, so the fstat check can refuse it.
+const openNoFollow = (path) => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 
 const textOrNull = (fd) => {
   try {
@@ -169,7 +160,7 @@ const checkedOnce = (path, { maxBytes, validate, parse = JSON.parse }) => {
   try {
     const stats = fstatSync(opened.fd);
     if (!stats.isFile()) return { read: invalid('not_regular'), final: true };
-    if (POSIX && stats.uid !== process.getuid()) return { read: invalid('owner'), final: true };
+    if (stats.uid !== process.getuid()) return { read: invalid('owner'), final: true };
     if (stats.size > maxBytes) return { read: invalid('size'), final: true };
     const text = textOrNull(opened.fd);
     if (text === null) return { read: invalid('open'), final: false };
@@ -192,9 +183,8 @@ const checkedOnce = (path, { maxBytes, validate, parse = JSON.parse }) => {
  * Reads one record under the reader checks and retries a failed read once after 50 ms.
  *
  * The reader opens the record without following a link, accepts only a regular file within the size
- * bound, checks the owner on POSIX and applies the schema check. A parse failure or a passing open
- * error gets the retry, because a replace can make a read fail for a moment on Windows. A record that
- * still fails reads as invalid, never as empty.
+ * bound, checks the owner and applies the schema check. A parse failure or a passing open error gets
+ * the retry. A record that still fails reads as invalid, never as empty.
  *
  * @param {string} path - The record path.
  * @param {{maxBytes: number, validate?: (value: unknown) => boolean, parse?: (text: string) => unknown}} limits - The size bound, the optional schema check and the parser of the content, JSON by default; a parser that throws marks the read as a parse failure.

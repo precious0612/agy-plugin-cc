@@ -12,6 +12,6 @@ const refusal = process.env.STAND_IN_REFUSAL;
 
 process.exitCode = await superviseInherited({
   isolate: async () => (refusal ? { ok: false, code: refusal, reason: 'r', remedy: 'r' } : OPEN),
-  boundsFor: () => bounds('read', { platform: process.platform, shorter }),
+  boundsFor: () => bounds('read', { shorter }),
   batch: { confinement: STAND_IN },
 });

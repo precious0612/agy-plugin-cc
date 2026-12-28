@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the pure supervision policy: bounds, liveness, stop plans, containment plans, ledger origins and parentage. */
+/** @file Checks the pure supervision policy: bounds, liveness, stop plans, containment plans and ledger origins. */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bounds, containmentPlan, ledgerAdditions, livenessVerdict, liveToolCount, parentageTie, sameIdentity, stopPlan } from '../plugins/agy/scripts/lib/supervision.mjs';
+import { bounds, containmentPlan, ledgerAdditions, livenessVerdict, liveToolCount, sameIdentity, stopPlan } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { forAll } from './generators.mjs';
 
 const MIN = 60_000;
 const id = (pid, startedAt = `t${pid}`, command = 'node') => ({ pid, startedAt, command });
 const entry = (pid, parentPid, pgid, startedAtMs = 0, precision = 1000) => ({ identity: id(pid), parentPid, pgid, startedAtMs, startPrecisionMs: precision });
-const censusOf = (entries, platform = 'darwin', takenAtMs = 100_000) => ({ platform, source: 'ps', takenAtMs, entries, error: null });
+const censusOf = (entries, takenAtMs = 100_000) => ({ takenAtMs, entries, error: null });
 const ledgerEntry = (pid, origin, pgid = pid, openStep = null) => ({ identity: id(pid), parentPid: 1, pgid, origin, firstSeenMs: 0, openStep });
 
 test('each kind of run gets its quiet threshold, and a backstop that leaves the stop sequence time before its cap', () => {
@@ -28,9 +28,7 @@ test('a shorter bound only ever shortens, and what derives from the time of a ru
   });
   assert.equal(bounds('read', { shorter: { classCapMs: 270_000 } }).printTimeout, '90s');
   const { startup, census } = bounds('read', { shorter: { 'startup.boundMs': 1200, 'census.otherMs': 0 } });
-  assert.deepEqual([startup.boundMs, startup.helperGraceMs, census.commandWorkMs, census.otherMs], [1200, 5000, 2000, 15_000]);
-  assert.equal(bounds('read', { platform: 'win32' }).census.commandWorkMs, 10_000, 'a list of programs takes longer there');
-});
+  assert.deepEqual([startup.boundMs, startup.helperGraceMs, census.commandWorkMs, census.otherMs], [1200, 5000, 2000, 15_000]);});
 
 const limits = bounds('read');
 const running = (overrides = {}) => ({
@@ -101,52 +99,44 @@ test('liveness: across generated fact combinations a holding source never stalls
   });
 });
 
-test('stop plans: POSIX graduates SIGINT, SIGTERM and SIGKILL with the graces; the startup stop starts at the leader; Windows kills the tree', () => {
+test('a stop sends SIGINT, SIGTERM and SIGKILL with the graces, and the startup stop starts at the leader', () => {
   const partsOf = (steps) => steps.map(({ target, signal, graceMs }) => [target, signal, graceMs]);
-  const posix = stopPlan('darwin', limits);
-  assert.deepEqual(partsOf(posix.steps), [['group', 'SIGINT', 10_000], ['group', 'SIGTERM', 5000], ['group', 'SIGKILL', 0]]);
-  assert.deepEqual(partsOf(posix.startupSteps), [['leader', 'SIGINT', 5000], ['group', 'SIGINT', 5000], ['group', 'SIGKILL', 0]]);
-  const windows = stopPlan('win32', limits);
-  assert.deepEqual([partsOf(windows.steps), partsOf(windows.startupSteps)], [[['tree', null, 0]], [['tree', null, 0]]]);
+  const { steps, startupSteps } = stopPlan(limits);
+  assert.deepEqual(partsOf(steps), [['group', 'SIGINT', 10_000], ['group', 'SIGTERM', 5000], ['group', 'SIGKILL', 0]]);
+  assert.deepEqual(partsOf(startupSteps), [['leader', 'SIGINT', 5000], ['group', 'SIGINT', 5000], ['group', 'SIGKILL', 0]]);
 });
 
 test('containment plans target only live entries with their recorded identity, one signal per group', () => {
   const ledger = [ledgerEntry(10, 'agy', 10), ledgerEntry(11, 'early', 10), ledgerEntry(12, 'tool', 12), ledgerEntry(13, 'tool', 13), ledgerEntry(14, 'other', 14)];
   const census = censusOf([entry(11, 1, 10), entry(12, 1, 12), { ...entry(13, 1, 13), identity: id(13, 'reused') }]);
   const plan = containmentPlan(ledger, census);
-  assert.deepEqual(plan.groups.map((group) => group.pgid).toSorted(), [10, 12]);
-  assert.deepEqual(plan.gone.map((gone) => gone.identity.pid).toSorted(), [10, 13, 14]);
-  assert.deepEqual(plan.unverified, []);
-  assert.deepEqual(plan.trees, []);
-  const windows = containmentPlan(ledger, censusOf(census.entries.map((one) => ({ ...one, pgid: null })), 'win32'));
-  assert.deepEqual([windows.groups, windows.trees.map((tree) => tree.pid).toSorted()], [[], [11, 12]]);
+  assert.deepEqual([plan.groups.map(({ pgid, member }) => [pgid, member.pid]), plan.live.map(({ identity }) => identity.pid)], [[[10, 11], [12, 12]], [11, 12]]);
+  // The group counts as the census has it now, and one that no signal may reach gets none.
+  const moved = containmentPlan(ledger, censusOf([entry(11, 1, 99), entry(12, 1, 1)]));
+  assert.deepEqual([moved.groups.map(({ pgid }) => pgid), moved.live.length], [[99], 2]);
 });
 
-test('containment plans of a reaper signal only entries that its census ties to a verified agy process', () => {
-  const agy = id(20);
-  const census = censusOf([entry(20, 1, 20), entry(21, 20, 21), entry(22, 21, 22), entry(30, 1, 30)]);
-  const ledger = [ledgerEntry(21, 'tool'), ledgerEntry(22, 'other'), ledgerEntry(30, 'tool')];
-  const plan = containmentPlan(ledger, census, [agy]);
-  assert.deepEqual(plan.live.map((one) => one.identity.pid).toSorted(), [21, 22]);
-  assert.deepEqual(plan.unverified.map((one) => one.identity.pid), [30]);
-  assert.deepEqual(containmentPlan(ledger, census, []).unverified.length, 3);
-  assert.ok(parentageTie(census.entries[2], census, [agy]));
-  assert.ok(!parentageTie(census.entries[3], census, [agy]));
-  assert.ok(!parentageTie(census.entries[2], census, [id(20, 'other start')]), 'a reused agy pid ties nothing');
-  const loop = censusOf([entry(40, 41, 40), entry(41, 40, 41)]);
-  assert.ok(!parentageTie(loop.entries[0], loop, [agy]), 'a parent loop ends the walk');
+test('a list of programs that could not be read shows nobody gone, and each recorded group still gets one signal', () => {
+  const failed = { ...censusOf([]), error: 'ps failed: EAGAIN' };
+  const ledger = [ledgerEntry(11, 'early', 10), ledgerEntry(12, 'tool', 12), ledgerEntry(13, 'tool', 12), ledgerEntry(14, 'other', 1), ledgerEntry(12, 'tool', 12)];
+  const plan = containmentPlan(ledger, failed);
+  assert.deepEqual([plan.live.map(({ identity }) => identity.pid), plan.groups.map(({ pgid, member }) => [pgid, member.pid])], [[11, 12, 13, 14], [[10, 11], [12, 12]]]);
+  forAll(200, 7, (random) => {
+    const entries = Array.from({ length: 1 + Math.floor(random() * 8) }, (_, n) => ledgerEntry(100 + n, ['agy', 'early', 'tool', 'other'][n % 4], random() < 0.3 ? 1 : 100 + Math.floor(random() * 4)));
+    assert.deepEqual(containmentPlan(entries, failed).live, entries);
+  });
 });
 
 test('the ledger takes descendants of agy and members of recorded groups with their origin', () => {
   const agy = id(50);
-  const census = (entries, takenAtMs) => censusOf([entry(50, 9, 50, 0), ...entries], 'linux', takenAtMs);
+  const census = (entries, takenAtMs) => censusOf([entry(50, 9, 50, 0), ...entries], takenAtMs);
   const run = (firstToolStepAtMs, openSteps = []) => ({ agy, firstToolStepAtMs, openSteps });
   const atSpawn = ledgerAdditions([], census([entry(51, 50, 50, 100, 10)], 200), run(null));
   assert.deepEqual(atSpawn.map((one) => [one.identity.pid, one.origin]), [[50, 'agy'], [51, 'early']]);
   const command = { index: 2, toolName: 'run_command', commandTool: true, openedAtMs: 5000 };
   const tool = ledgerAdditions(atSpawn, census([entry(51, 50, 50, 100, 10), entry(52, 50, 52, 5100, 10), entry(53, 51, 53, 5200, 10)], 6000), run(4000, [command]));
   assert.deepEqual(tool.map((one) => [one.identity.pid, one.origin, one.openStep?.index ?? null]), [[52, 'tool', 2], [53, 'other', null]]);
-  const adopted = ledgerAdditions([...atSpawn, ...tool], censusOf([entry(54, 1, 52, 7000, 10)], 'linux', 8000), run(4000, []));
+  const adopted = ledgerAdditions([...atSpawn, ...tool], censusOf([entry(54, 1, 52, 7000, 10)], 8000), run(4000, []));
   assert.deepEqual(adopted.map((one) => [one.identity.pid, one.origin]), [[54, 'other']], 'a process in a recorded group joins after pid 1 adopted it');
   const lateInit = ledgerAdditions(atSpawn, census([entry(51, 50, 50, 100, 10), entry(55, 50, 55, 5100, 10)], 4500), run(4000, [command]));
   assert.deepEqual(lateInit.map((one) => one.origin), ['tool'], 'a census that started before the step was read still judges by start time');

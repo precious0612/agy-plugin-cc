@@ -56,7 +56,7 @@ export const ask = (folder, args, { git, env, until, input = '' }) =>
       resolve(NO_ANSWER);
       return;
     }
-    const child = spawn(git, [...OPTIONS, ...args], { cwd: folder, env, shell: false, windowsHide: true, stdio: 'pipe' });
+    const child = spawn(git, [...OPTIONS, ...args], { cwd: folder, env, shell: false, stdio: 'pipe' });
     const said = { stdout: [], stderr: [] };
     let size = 0;
     // WHY: where `git` is a script, a program behind it can keep the pipes open after the script has ended. Closing them ends the question in any case.

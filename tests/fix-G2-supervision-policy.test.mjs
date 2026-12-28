@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the pure supervision policy against the supervision review findings: identity verdicts, reused process groups, the tool origin, host suspensions and clock steps. */
+/** @file Checks the pure supervision policy against the supervision review findings: reused process groups, the tool origin, host suspensions and clock steps. */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bounds, identityVerdict, ledgerAdditions, livenessVerdict } from '../plugins/agy/scripts/lib/supervision.mjs';
+import { bounds, ledgerAdditions, livenessVerdict } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { forAll } from './generators.mjs';
 
 const MIN = 60_000;
@@ -11,19 +11,11 @@ const limits = bounds('read');
 const TICK = limits.cancelWatchMs;
 const id = (pid, startedAt = `t${pid}`, command = 'node') => ({ pid, startedAt, command });
 
-test('L3-process-supervision#6: a failed identity read gives an unknown verdict, never a gone process', () => {
-  const recorded = id(10);
-  assert.equal(identityVerdict({ status: 'unreadable', reason: 'EAGAIN' }, recorded), 'unknown');
-  assert.equal(identityVerdict({ status: 'gone' }, recorded), 'gone');
-  assert.equal(identityVerdict({ status: 'live', identity: { ...recorded, pgid: 10 } }, recorded), 'same');
-  assert.equal(identityVerdict({ status: 'live', identity: id(10, 'a later start') }, recorded), 'gone', 'a reused pid names another process');
-});
-
 const FIRST_SEEN_MS = Date.parse('2026-12-09T10:00:00.000Z');
 const AGY = id(1000, 'agy start', 'agy');
 const SH = id(5000, 'sh start', 'sh');
 const recorded = (identity, parentPid, pgid, origin) => ({ identity, parentPid, pgid, origin, firstSeenMs: FIRST_SEEN_MS, openStep: null });
-const censusOf = (entries) => ({ platform: 'darwin', source: 'ps', takenAtMs: FIRST_SEEN_MS + 60 * MIN, entries, error: null });
+const censusOf = (entries) => ({ takenAtMs: FIRST_SEEN_MS + 60 * MIN, entries, error: null });
 const live = (identity, parentPid, pgid, startedAtMs) => ({ identity, parentPid, pgid, startedAtMs, startPrecisionMs: 1000 });
 const LEDGER = [recorded(AGY, 1, 1000, 'agy'), recorded(SH, 1000, 5000, 'tool')];
 const COMMAND = { index: 2, toolName: 'run_command', commandTool: true, openedAtMs: FIRST_SEEN_MS - 500 };

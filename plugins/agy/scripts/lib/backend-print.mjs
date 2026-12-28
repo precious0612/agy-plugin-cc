@@ -7,7 +7,7 @@ import { encodeTurn, noticeOf, toEvent, toFacts } from './agy-events.mjs';
 import { binaryIdentity, sameIdentity } from './agy-install.mjs';
 import { startupFacts } from './agy-signatures.mjs';
 import { commandTool } from './agy-tools.mjs';
-import { census, groupAlive, killTreeIfSame, signalGroup, signalGroupIfSame } from './process.mjs';
+import { census, groupAlive, signalGroup, signalGroupIfSame } from './process.mjs';
 import { redact } from './redact.mjs';
 import { stop } from './refusal.mjs';
 import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.mjs';
@@ -30,7 +30,7 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  * A started run.
  *
  * @typedef {object} RunHandle
- * @property {number} pid - The agy pid, which is also its process group on POSIX.
+ * @property {number} pid - The agy pid, which is also its process group.
  * @property {string} startedAt - The time of the start, in ISO 8601.
  * @property {Promise<{code: number | null, signal: string | null}>} exit - Settles when agy exits.
  * @property {Promise<import('./agy-events.mjs').RunFacts>} facts - Settles after the drain.
@@ -42,11 +42,11 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  * One signal of a stop sequence or of containment.
  *
  * @typedef {object} SignalRecord
- * @property {string} signal - The signal name, or `taskkill` for a tree kill.
+ * @property {string} signal - The signal name.
  * @property {string} at - When the signal went out, in ISO 8601.
- * @property {'leader' | 'group' | 'tree'} target - What the signal reached.
+ * @property {'leader' | 'group'} target - What the signal reached.
  * @property {number} [pid] - The process that the identity check matched.
- * @property {number | null} [pgid] - The signalled group on POSIX.
+ * @property {number | null} [pgid] - The signalled group.
  * @property {boolean} sent - Whether the signal went out.
  * @property {string | null} [reason] - Why the signal did not go out, such as a changed identity.
  */
@@ -55,10 +55,8 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  * The drain report that `start` places in the RunFacts of a run.
  *
  * @typedef {object} PrintDrain
- * @property {boolean} groupChecked - Whether agy's process group was checked; false on Windows.
- * @property {boolean | null} groupAliveAfterExit - Whether a member of agy's group lived after the exit; null without a check.
  * @property {SignalRecord[]} signals - The containment signals of the drain with their times.
- * @property {boolean | null} groupAliveAtEnd - Whether a member of agy's group lived after the drain; null without a check.
+ * @property {boolean} groupAliveAtEnd - Whether a member of agy's group lived after the drain.
  * @property {boolean} pipesClosed - Whether both pipes closed within the pipe bound.
  * @property {'natural' | 'stop'} end - A natural end, which waits for the recorded groups first, or a stop, which contains at once.
  * @property {import('./supervision.mjs').LedgerEntry[]} survivors - The recorded processes still alive after the final census.
@@ -96,7 +94,6 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  * @property {{stdout: number, stderr: number}} [mostBytes] - The most output of each stream that is taken. A stream that gives more is closed.
  */
 
-const POSIX = process.platform !== 'win32';
 const MIB = 1024 * 1024;
 
 // The most output of one run that is taken, unless a caller sets other limits. Everything that agy says is kept in memory until the run ends.
@@ -237,10 +234,10 @@ const isOpen = (step) => step.state !== 'done' && step.state !== 'error';
  * The tracker is the imperative shell of the run: the census schedule, the ledger and the activity
  * that the watch reads. Every decision comes from the pure supervision rules.
  *
- * @param {{platform: string, limits: import('./supervision.mjs').Bounds, version: string, emit: (event: object) => void, agyPid: number, whenFirst: (first: object) => void, whenReceived: () => void}} context - The platform, the bounds, the agy version, the event sink, the pid of agy, and who is told of its first message and that it confirmed the text.
+ * @param {{limits: import('./supervision.mjs').Bounds, version: string, emit: (event: object) => void, agyPid: number, whenFirst: (first: object) => void, whenReceived: () => void}} context - The bounds, the agy version, the event sink, the pid of agy, and who is told of its first message and that it confirmed the text.
  * @returns {object} The tracker.
  */
-const runTracker = ({ platform, limits, version, emit, agyPid, whenFirst, whenReceived }) => {
+const runTracker = ({ limits, version, emit, agyPid, whenFirst, whenReceived }) => {
   // INVARIANT: only this tracker mutates these fields, and only from the event loop.
   const state = {
     agy: null,
@@ -270,9 +267,9 @@ const runTracker = ({ platform, limits, version, emit, agyPid, whenFirst, whenRe
   const commandWork = () => openSteps().some((step) => step.commandTool);
   const safeCensus = async () => {
     try {
-      return await census(platform);
+      return await census();
     } catch (error) {
-      return { platform, source: 'ps', takenAtMs: Date.now(), entries: [], error: error.message };
+      return { takenAtMs: Date.now(), entries: [], error: error.message };
     }
   };
   const takeCensus = async () => {
@@ -372,10 +369,6 @@ const signalRecord = (signal, target, member, sent) => ({
 const endGroups = async (plan, signal) =>
   Promise.all(plan.groups.map(async ({ member }) => signalRecord(signal, 'group', member, await signalGroupIfSame(member, signal))));
 
-const endTrees = async (plan) => Promise.all(plan.trees.map(async (member) => signalRecord('taskkill', 'tree', member, await killTreeIfSame(member))));
-
-const endPlan = (plan, signal) => (POSIX ? endGroups(plan, signal) : endTrees(plan));
-
 const waitForEmpty = async (tracker, planOf, boundMs, pollMs) => {
   const deadline = Date.now() + boundMs;
   let plan = planOf(await tracker.censusNow());
@@ -389,10 +382,9 @@ const waitForEmpty = async (tracker, planOf, boundMs, pollMs) => {
 /**
  * Contains the recorded descendants of a run after agy exited and the pipes drained.
  *
- * A natural end first waits for the recorded processes to end. A stop contains at once. POSIX sends
- * SIGTERM to each recorded group with a live matching member and SIGKILL after the descendant
- * grace; Windows kills each live matching process tree. A final census follows; a survivor gets one
- * more kill and a census after the recheck wait.
+ * A natural end first waits for the recorded processes to end. A stop contains at once: SIGTERM goes
+ * to each recorded group with a live matching member, and SIGKILL after the descendant grace. A
+ * final census follows; a survivor gets one more kill and a census after the recheck wait.
  *
  * @param {object} tracker - The run tracker.
  * @param {'natural' | 'stop'} end - How the run ended.
@@ -404,12 +396,12 @@ const contain = async (tracker, end, limits) => {
   const planOf = (snapshot) => containmentPlan(tracker.state.ledger.filter((entry) => entry.origin !== 'agy'), snapshot);
   const poll = limits.census.containmentPollMs;
   const waited = await waitForEmpty(tracker, planOf, end === 'natural' ? limits.containmentWaitMs : 0, poll);
-  const terms = waited.live.length > 0 ? await endPlan(waited, 'SIGTERM') : [];
+  const terms = waited.live.length > 0 ? await endGroups(waited, 'SIGTERM') : [];
   const afterTerm = terms.length > 0 ? await waitForEmpty(tracker, planOf, limits.descendantGraceMs, poll) : waited;
-  const kills = afterTerm.live.length > 0 ? await endPlan(afterTerm, 'SIGKILL') : [];
+  const kills = afterTerm.live.length > 0 ? await endGroups(afterTerm, 'SIGKILL') : [];
   const lookNow = async () => planOf(await tracker.censusNow());
   const final = await lookNow();
-  const retries = final.live.length > 0 ? await endPlan(final, 'SIGKILL') : [];
+  const retries = final.live.length > 0 ? await endGroups(final, 'SIGKILL') : [];
   const settled = retries.length > 0 ? await delay(limits.census.survivorRecheckMs).then(lookNow) : final;
   return { signals: [...terms, ...kills, ...retries], survivors: settled.live, finalCensus: { at: iso(), liveMembers: settled.live.length } };
 };
@@ -430,10 +422,6 @@ const deliver = async (child, tracker, { target, signal }) => {
   if (tracker.state.exited) return { sent: false, at };
   tracker.state.stopSent = true;
   if (target === 'leader') tracker.state.startupStop = true;
-  if (target === 'tree') {
-    const killed = tracker.state.agy ? await killTreeIfSame(tracker.state.agy) : { sent: false };
-    return { sent: killed.sent, at };
-  }
   try {
     process.kill(target === 'leader' ? child.pid : -child.pid, signal);
     return { sent: true, at };
@@ -460,7 +448,6 @@ const deliver = async (child, tracker, { target, signal }) => {
  * @throws {import('./refusal.mjs').Refused} When agy does not start.
  */
 export const start = async ({ program, version, args, cwd, env, text, homePrefix, limits }, onEvent, { launch, whenSpawned, heldBack, whenReceived, mostBytes = MOST_OUTPUT }) => {
-  const platform = process.platform;
   const child = launch(program.path, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   await new Promise((resolve, reject) => {
@@ -471,7 +458,7 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
   const isUnchanged = () => sameIdentity(program.identity, binaryIdentity(program.path));
   const agyVersion = isUnchanged() ? version : 'unknown';
   const { promise: firstMessage, resolve: whenFirst } = Promise.withResolvers();
-  const tracker = runTracker({ platform, limits, version: agyVersion, emit: onEvent, agyPid: child.pid, whenFirst, whenReceived });
+  const tracker = runTracker({ limits, version: agyVersion, emit: onEvent, agyPid: child.pid, whenFirst, whenReceived });
   void exited.then(() => {
     tracker.state.exited = true;
     tracker.stopTimer();
@@ -542,14 +529,11 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
       child.stdout.destroy();
       child.stderr.destroy();
     }
-    const groupAliveAfterExit = POSIX ? groupAlive(child.pid) : null;
     const end = tracker.state.stopSent ? 'stop' : 'natural';
     const contained = await contain(tracker, end, limits);
     const drain = {
-      groupChecked: POSIX,
-      groupAliveAfterExit,
       signals: contained.signals,
-      groupAliveAtEnd: POSIX ? groupAlive(child.pid) : null,
+      groupAliveAtEnd: groupAlive(child.pid),
       pipesClosed,
       end,
       survivors: contained.survivors,

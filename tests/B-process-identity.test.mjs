@@ -5,14 +5,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { census, identity, killTreeIfSame, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
+import { census, identity, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
 import { alive, waitFor } from './helpers.mjs';
 
-const POSIX = process.platform !== 'win32';
-const SOURCE = { linux: 'proc', darwin: 'ps', win32: 'cim' };
-
-const startChild = (t, marker, detached = true) => {
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', marker], { stdio: 'ignore', detached });
+const startChild = (t, marker) => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', marker], { stdio: 'ignore', detached: true });
   t.after(() => {
     try {
       process.kill(child.pid, 'SIGKILL');
@@ -36,21 +33,20 @@ test('IT3 check Process identity: the census of this platform finds a live child
   const child = startChild(t, 'B-identity-child');
   const first = await identityOnceReadable(child.pid);
   assert.ok(first, 'the identity read finds the child');
-  const taken = await census(process.platform);
+  const taken = await census();
   assert.equal(taken.error, null);
-  assert.equal(taken.source, SOURCE[process.platform]);
   const listed = taken.entries.find((entry) => entry.identity.pid === child.pid);
   assert.ok(listed, 'the census lists the child');
   assert.equal(listed.parentPid, process.pid);
   assert.deepEqual(listed.identity, { pid: first.pid, startedAt: first.startedAt, command: first.command });
-  if (POSIX) assert.equal(listed.pgid, child.pid, 'a detached child leads its own group');
+  assert.equal(listed.pgid, child.pid, 'a detached child leads its own group');
   const second = await identity(child.pid);
   assert.equal(second.startedAt, first.startedAt);
   assert.ok(Math.abs(listed.startedAtMs - Date.now()) < 60_000 + listed.startPrecisionMs);
   assert.equal(await identity(2 ** 22 + 12_345), null);
 });
 
-test('IT3 check Process identity: a recorded pid that now has another start time receives no signal', { skip: !POSIX }, async (t) => {
+test('IT3 check Process identity: a recorded pid that now has another start time receives no signal', async (t) => {
   const child = startChild(t, 'B-reused-pid');
   const live = await identityOnceReadable(child.pid);
   const recorded = { pid: live.pid, startedAt: 'Mon Jan  1 00:00:00 2024', command: live.command };
@@ -63,30 +59,17 @@ test('IT3 check Process identity: a recorded pid that now has another start time
   assert.deepEqual(await signalGroupIfSame(matching, 'SIGTERM'), { sent: false, pgid: null, reason: 'gone' });
 });
 
-test('IT3 check Process identity: a checked group signal never reaches the caller own group', { skip: !POSIX }, async () => {
+test('IT3 check Process identity: a checked group signal never reaches the caller own group', async () => {
   const own = await identity(process.pid);
   const sibling = { pid: own.pid, startedAt: own.startedAt, command: own.command };
   const refused = await signalGroupIfSame(sibling, 'SIGCONT');
   assert.equal(refused.sent, false);
   assert.ok(['own_group', 'no_group'].includes(refused.reason), refused.reason);
-  assert.deepEqual(await killTreeIfSame(sibling), { sent: false, reason: 'not_windows' });
-});
-
-test('IT3 check Windows CI: the CIM census finds a child, and the checked tree kill ends it', { skip: POSIX }, async (t) => {
-  const child = startChild(t, 'B-windows-child', false);
-  const live = await identityOnceReadable(child.pid);
-  assert.ok(live, 'the CIM identity read finds the child');
-  const taken = await census('win32');
-  assert.ok(taken.entries.some((entry) => entry.identity.pid === child.pid && entry.parentPid === process.pid));
-  assert.deepEqual(await killTreeIfSame({ pid: live.pid, startedAt: 'another start', command: live.command }), { sent: false, reason: 'identity_changed' });
-  const killed = await killTreeIfSame({ pid: live.pid, startedAt: live.startedAt, command: live.command });
-  assert.equal(killed.sent, true, killed.reason);
-  assert.ok(await waitFor(() => !alive(child.pid), 5000));
 });
 
 const identityFields = (found) => ({ pid: found.pid, startedAt: found.startedAt, command: found.command });
 
-test('IT3 check Process identity: a process that renames itself after start keeps one identity across reads and in the census', { skip: !POSIX }, async (t) => {
+test('IT3 check Process identity: a process that renames itself after start keeps one identity across reads and in the census', async (t) => {
   const child = spawn(process.execPath, ['-e', "setTimeout(() => { process.title = 'renamed-later'; }, 300); setTimeout(() => {}, 60000)"], { stdio: 'ignore', detached: true });
   t.after(() => {
     try {
@@ -100,16 +83,16 @@ test('IT3 check Process identity: a process that renames itself after start keep
   await new Promise((resolve) => setTimeout(resolve, 700));
   const later = await identity(child.pid);
   assert.deepEqual(identityFields(later), identityFields(early), 'the identity after the rename equals the identity before it');
-  const listed = (await census(process.platform)).entries.find((entry) => entry.identity.pid === child.pid);
+  const listed = (await census()).entries.find((entry) => entry.identity.pid === child.pid);
   assert.deepEqual(listed?.identity, identityFields(early), 'the census names the renamed child with the same identity');
 });
 
-test('IT3 check Process identity: the census start time of a new child lies within the start precision of its spawn', { skip: !POSIX }, async (t) => {
+test('IT3 check Process identity: the census start time of a new child lies within the start precision of its spawn', async (t) => {
   const before = Date.now();
   const child = startChild(t, 'B-start-time');
   const after = Date.now();
   assert.ok(await identityOnceReadable(child.pid), 'the identity read finds the child');
-  const listed = (await census(process.platform)).entries.find((entry) => entry.identity.pid === child.pid);
+  const listed = (await census()).entries.find((entry) => entry.identity.pid === child.pid);
   assert.ok(listed, 'the census lists the child');
   const low = before - listed.startPrecisionMs;
   const high = after + listed.startPrecisionMs;
@@ -137,6 +120,6 @@ test('IT3 check Process identity: on Linux a zombie whose parent never collects 
   };
   assert.ok(await waitFor(() => zombieState() === 'Z', 5000), 'the background child became a zombie');
   assert.deepEqual(await readIdentity(zombie), { status: 'gone' });
-  const listed = (await census('linux')).entries.find((entry) => entry.identity.pid === zombie);
+  const listed = (await census()).entries.find((entry) => entry.identity.pid === zombie);
   assert.equal(listed, undefined, 'the census leaves the zombie out');
 });

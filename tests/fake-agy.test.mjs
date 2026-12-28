@@ -96,7 +96,7 @@ test('the permissions probe answers with the deny list of the settings overlay',
   assert.equal(envelope.response, 'global\tdeny\twrite_file(*)\nglobal\tdeny\tcommand(*)\n');
 });
 
-test('the SP-09 cancel scenario waits for SIGINT, then reports an interrupted result', { skip: process.platform === 'win32' }, async (t) => {
+test('the SP-09 cancel scenario waits for SIGINT, then reports an interrupted result', async (t) => {
   const cwd = makeTempDir(t);
   const record = makeTempDir(t);
   const child = startNode(FAKE_AGY, ['--output-format', 'stream-json'], {
@@ -172,7 +172,7 @@ test('an input that closes without a byte is no prompt', (t) => {
   assert.deepEqual(linesOf(record, 'bodies'), []);
 });
 
-test('a prompt that is sent before the first line is recorded, also when the run stops right after init or never gets there', { skip: process.platform === 'win32' }, async (t) => {
+test('a prompt that is sent before the first line is recorded, also when the run stops right after init or never gets there', async (t) => {
   for (const extra of [{ FAKE_AGY_DELAY_MS: '100' }, { FAKE_AGY_MODE: 'R-init-hang' }]) {
     const record = makeTempDir(t);
     const child = startNode(FAKE_AGY, ['--output-format', 'stream-json'], { cwd: makeTempDir(t), env: fakeAgyEnv({ fixture: '1.5.20/cancel-sp09a', record, extra }) });
@@ -188,7 +188,7 @@ test('a prompt that is sent before the first line is recorded, also when the run
   }
 });
 
-test('a launch that is refused before the prompt leaves one start and no prompt', { skip: process.platform === 'win32' }, async (t) => {
+test('a launch that is refused before the prompt leaves one start and no prompt', async (t) => {
   const { child, record, exited } = await startWaiting(t);
   child.kill('SIGINT');
   await exited;
@@ -196,7 +196,7 @@ test('a launch that is refused before the prompt leaves one start and no prompt'
   assert.deepEqual(linesOf(record, 'bodies'), []);
 });
 
-test('a run that is killed in the middle of its prompt still shows that text reached it', { skip: process.platform === 'win32' }, async (t) => {
+test('a run that is killed in the middle of its prompt still shows that text reached it', async (t) => {
   const { child, record, exited } = await startWaiting(t);
   child.stdin.write('{"event":"user"');
   assert.ok(await waitFor(() => linesOf(record, 'bodies').length > 0));

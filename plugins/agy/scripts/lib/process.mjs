@@ -10,12 +10,10 @@ import process from 'node:process';
 import { promisify } from 'node:util';
 import { sameIdentity } from './supervision.mjs';
 
-const POSIX = process.platform !== 'win32';
-
 /**
  * Starts a detached process without a shell.
  *
- * On POSIX the child leads its own session and process group, so its group id equals its pid.
+ * The child leads its own session and process group, so its group id equals its pid.
  *
  * @param {string} command - The absolute path of the executable.
  * @param {string[]} args - The arguments; they never pass through a shell.
@@ -26,7 +24,7 @@ const POSIX = process.platform !== 'win32';
  * @returns {import('node:child_process').ChildProcess} The child process.
  */
 export const spawnDetached = (command, args, { cwd, env, stdio }) =>
-  spawn(command, args, { cwd, env, stdio, detached: true, shell: false, windowsHide: true });
+  spawn(command, args, { cwd, env, stdio, detached: true, shell: false });
 
 const probe = (target) => {
   try {
@@ -49,17 +47,13 @@ export const pidAlive = (pid) => Number.isInteger(pid) && pid > 0 && probe(pid);
 /**
  * Tells whether any process of a process group is alive.
  *
- * On Windows, where no process groups exist, the function probes the leader pid.
- *
  * @param {number} pgid - The process group id.
  * @returns {boolean} True when a member of the group exists.
  */
-export const groupAlive = (pgid) => Number.isInteger(pgid) && pgid > 0 && probe(POSIX ? -pgid : pgid);
+export const groupAlive = (pgid) => Number.isInteger(pgid) && pgid > 0 && probe(-pgid);
 
 /**
  * Sends a signal to every process of a process group.
- *
- * On Windows the signal reaches only the leader pid.
  *
  * @param {number} pgid - The process group id.
  * @param {NodeJS.Signals} signal - The signal name.
@@ -68,7 +62,7 @@ export const groupAlive = (pgid) => Number.isInteger(pgid) && pgid > 0 && probe(
 export const signalGroup = (pgid, signal) => {
   if (!Number.isInteger(pgid) || pgid <= 0) return false;
   try {
-    process.kill(POSIX ? -pgid : pgid, signal);
+    process.kill(-pgid, signal);
     return true;
   } catch {
     return false;
@@ -83,7 +77,7 @@ export const signalGroup = (pgid, signal) => {
  *
  * @typedef {object} ProcessIdentity
  * @property {number} pid - The process id.
- * @property {string} startedAt - The start time as the platform source states it: `/proc` start ticks with the boot id on Linux, the `ps` lstart text in the C locale on macOS, the CIM creation date on Windows.
+ * @property {string} startedAt - The start time as the platform source states it: `/proc` start ticks with the boot id on Linux, the `ps` lstart text in the C locale on macOS.
  * @property {string} command - The command name.
  */
 
@@ -93,7 +87,7 @@ export const signalGroup = (pgid, signal) => {
  * @typedef {object} CensusEntry
  * @property {ProcessIdentity} identity - The identity of the process.
  * @property {number} parentPid - The parent pid.
- * @property {number | null} pgid - The process group on POSIX; null on Windows, where the source has none.
+ * @property {number} pgid - The process group.
  * @property {number} startedAtMs - The start time in milliseconds since the epoch, for comparisons with step times.
  * @property {number} startPrecisionMs - The precision of the start time: 1000 on macOS, where `ps` reports whole seconds.
  */
@@ -102,8 +96,6 @@ export const signalGroup = (pgid, signal) => {
  * A list of the processes of the user, taken at one moment.
  *
  * @typedef {object} Census
- * @property {'linux' | 'darwin' | 'win32'} platform - The platform of the census.
- * @property {'proc' | 'ps' | 'cim'} source - The source: `/proc`, `ps` or a CIM query of `Win32_Process`.
  * @property {number} takenAtMs - When the census was taken, in milliseconds since the epoch.
  * @property {CensusEntry[]} entries - The processes.
  * @property {string | null} error - Why the census failed, or null.
@@ -125,11 +117,9 @@ const LSTART = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{
 // WHY: the C locale pins the English month and weekday names of lstart, which the identity text and the date parse rely on.
 const C_LOCALE = Object.freeze({ LC_ALL: 'C', LANG: 'C', PATH: '/usr/bin:/bin' });
 
-const windowsTool = (relative) => `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\${relative}`;
-
 const run = async (command, args, env) => {
   try {
-    const { stdout } = await execFileAsync(command, args, { env, encoding: 'utf8', maxBuffer: CAPTURE_LIMIT_BYTES, timeout: TOOL_TIMEOUT_MS, windowsHide: true, shell: false });
+    const { stdout } = await execFileAsync(command, args, { env, encoding: 'utf8', maxBuffer: CAPTURE_LIMIT_BYTES, timeout: TOOL_TIMEOUT_MS, shell: false });
     return { ok: true, stdout };
   } catch (error) {
     return { ok: false, stdout: typeof error.stdout === 'string' ? error.stdout : '', error: error.code ?? error.message };
@@ -157,7 +147,7 @@ const macCensus = async () => {
   const uid = String(process.getuid());
   const listed = await run(PS, ['-x', '-U', uid, '-o', MAC_COLUMNS], C_LOCALE);
   const entries = listed.stdout.split('\n').map(macEntry).filter(Boolean);
-  return { source: 'ps', entries, error: listed.ok ? null : `ps failed: ${listed.error}` };
+  return { entries, error: listed.ok ? null : `ps failed: ${listed.error}` };
 };
 
 const readText = async (path) => {
@@ -234,89 +224,43 @@ const linuxCensus = async () => {
   const boot = await linuxBoot();
   const pids = (await readdir('/proc').catch(() => [])).filter((name) => /^\d+$/.test(name)).map(Number);
   const entries = (await Promise.all(pids.map((pid) => linuxRead(pid, boot)))).filter(Boolean);
-  return { source: 'proc', entries, error: entries.length === 0 ? 'no /proc entries' : null };
+  return { entries, error: entries.length === 0 ? 'no /proc entries' : null };
 };
 
-const CIM_FIELDS = "'{0}|{1}|{2}|{3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToUniversalTime().ToString('o'), $_.Name";
+const macRead = async (pid) => macEntry((await run(PS, ['-o', MAC_COLUMNS, '-p', String(pid)], C_LOCALE)).stdout.split('\n')[0] ?? '');
 
-const cimScript = (filter) =>
-  `Get-CimInstance -ClassName Win32_Process${filter ? ` -Filter "${filter}"` : ''} | ForEach-Object { ${CIM_FIELDS} }`;
-
-const powershell = (script) => run(windowsTool('WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], process.env);
-
-const windowsEntry = (line) => {
-  const [pid, parentPid, startedAt, ...name] = line.trim().split('|');
-  if (!/^\d+$/.test(pid ?? '') || !startedAt) return null;
-  return {
-    identity: { pid: Number(pid), startedAt, command: name.join('|') },
-    parentPid: Number(parentPid),
-    pgid: null,
-    startedAtMs: Date.parse(startedAt),
-    startPrecisionMs: 1,
-  };
-};
-
-const windowsCensus = async (filter) => {
-  const listed = await powershell(cimScript(filter));
-  return { source: 'cim', entries: listed.stdout.split('\n').map(windowsEntry).filter(Boolean), error: listed.ok ? null : `CIM query failed: ${listed.error}` };
-};
-
-const CENSUS_SOURCES = Object.freeze({ linux: linuxCensus, darwin: macCensus, win32: () => windowsCensus(null) });
+// Nothing runs on any other system, because no confinement is known there.
+const [readAll, readOne] = process.platform === 'linux' ? [linuxCensus, async (pid) => linuxRead(pid, await linuxBoot())] : [macCensus, macRead];
 
 /**
  * Takes a census of the processes of the user without a shell.
  *
- * Linux reads `/proc`. macOS runs `ps` with the `lstart` keyword in the C locale. Windows runs a CIM
- * query through `powershell.exe` from its absolute path. A failed source yields an empty census
- * with the reason, never a partial guess.
+ * Linux reads `/proc`. macOS runs `ps` with the `lstart` keyword in the C locale. A failed source
+ * yields an empty census with the reason, never a partial guess.
  *
- * @param {'linux' | 'darwin' | 'win32'} platform - The platform to read.
  * @returns {Promise<Census>} The census.
  */
-export const census = async (platform) => {
-  const takenAtMs = Date.now();
-  const read = CENSUS_SOURCES[platform];
-  if (!read) return { platform, source: 'ps', takenAtMs, entries: [], error: `unsupported platform ${platform}` };
-  const { source, entries, error } = await read();
-  return { platform, source, takenAtMs, entries, error };
-};
-
-const ONE_PROCESS = Object.freeze({
-  linux: async (pid) => linuxRead(pid, await linuxBoot()),
-  darwin: async (pid) => macEntry((await run(PS, ['-o', MAC_COLUMNS, '-p', String(pid)], C_LOCALE)).stdout.split('\n')[0] ?? ''),
-  win32: async (pid) => (await windowsCensus(`ProcessId=${pid}`)).entries[0] ?? null,
-});
-
-/**
- * Reads the census entry of one pid.
- *
- * @param {number} pid - The process id.
- * @returns {Promise<CensusEntry | null>} The entry, or null when no such process of the user exists.
- */
-export const censusEntry = async (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  const read = ONE_PROCESS[process.platform];
-  return read ? read(pid) : null;
-};
+export const census = async () => ({ takenAtMs: Date.now(), ...(await readAll()) });
 
 /**
  * Reads the current identity of a pid.
  *
  * @param {number} pid - The process id.
- * @returns {Promise<(ProcessIdentity & {pgid: number | null}) | null>} The identity with the current group, or null when no such process exists.
+ * @returns {Promise<(ProcessIdentity & {pgid: number}) | null>} The identity with the current group, or null when no such process of the user exists.
  */
 export const identity = async (pid) => {
-  const entry = await censusEntry(pid);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const entry = await readOne(pid);
   return entry ? { ...entry.identity, pgid: entry.pgid } : null;
 };
 
 /**
  * A fresh identity read of one pid: the identity of a live process, a gone pid, or a read that failed.
  *
- * A failed read, such as a `ps` run that the system refused or a CIM query past its timeout, tells
- * nothing about the process, so no caller may count it as gone.
+ * A failed read, such as a `ps` run that the system refused, tells nothing about the process, so no
+ * caller may count it as gone.
  *
- * @typedef {{status: 'live', identity: ProcessIdentity & {pgid: number | null}} | {status: 'gone'} | {status: 'unreadable'}} IdentityRead
+ * @typedef {{status: 'live', identity: ProcessIdentity & {pgid: number}} | {status: 'gone'} | {status: 'unreadable'}} IdentityRead
  */
 
 const GONE = Object.freeze({ status: 'gone' });
@@ -370,7 +314,6 @@ const ownGroup = (() => {
  * @returns {Promise<{sent: boolean, pgid: number | null, reason: string | null}>} Whether the signal went out, to which group, and why not.
  */
 export const signalGroupIfSame = async (recorded, signal) => {
-  if (!POSIX) return { sent: false, pgid: null, reason: 'no_process_groups' };
   const current = await identity(recorded.pid);
   if (!current) return { sent: false, pgid: null, reason: 'gone' };
   if (!sameIdentity(current, recorded)) return { sent: false, pgid: null, reason: 'identity_changed' };
@@ -382,21 +325,4 @@ export const signalGroupIfSame = async (recorded, signal) => {
   } catch (error) {
     return { sent: false, pgid: current.pgid, reason: error.code ?? error.message };
   }
-};
-
-/**
- * Kills the process tree of a recorded process after a fresh identity read, with `taskkill` from its absolute path and without a shell.
- *
- * Only the exit status of `taskkill` counts.
- *
- * @param {ProcessIdentity} recorded - The recorded identity of the tree root.
- * @returns {Promise<{sent: boolean, reason: string | null}>} Whether the kill went out, and why not.
- */
-export const killTreeIfSame = async (recorded) => {
-  if (POSIX) return { sent: false, reason: 'not_windows' };
-  const current = await identity(recorded.pid);
-  if (!current) return { sent: false, reason: 'gone' };
-  if (!sameIdentity(current, recorded)) return { sent: false, reason: 'identity_changed' };
-  const killed = await run(windowsTool('taskkill.exe'), ['/PID', String(recorded.pid), '/T', '/F'], process.env);
-  return killed.ok ? { sent: true, reason: null } : { sent: false, reason: `taskkill failed: ${killed.error}` };
 };

@@ -28,7 +28,7 @@ const claimed = async (place, job = {}, port = {}) => {
   return readGrant(Buffer.from(held.grant));
 };
 const use = (place, grant, port = {}) => supervise(grant, {
-  situation: situationOf(place), isolate: async () => OPEN, env: place.env, boundsFor: () => bounds('read', { platform: process.platform, shorter: FAST }), ...port,
+  situation: situationOf(place), isolate: async () => OPEN, env: place.env, boundsFor: () => bounds('read', { shorter: FAST }), ...port,
 });
 const countsOf = (place) => { const { probes, lists, runs, texts } = seenBy(place); return [probes, lists, runs, texts]; };
 const objectsOf = (place) => Object.fromEntries(place.journal.look().view.objects.map(({ path, state }) => [path, state]));

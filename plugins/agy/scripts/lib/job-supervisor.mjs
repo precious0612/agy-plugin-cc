@@ -74,7 +74,7 @@ export const secondsOf = (form) => agySecondsOf(form) + (form.commands.length ==
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @returns {import('./supervision.mjs').Bounds} The bounds.
  */
-export const boundsOf = (form) => bounds(KIND, { platform: process.platform, shorter: { classCapMs: agySecondsOf(form) * SECOND } });
+export const boundsOf = (form) => bounds(KIND, { shorter: { classCapMs: agySecondsOf(form) * SECOND } });
 
 // The time of the claim stands in the journal, below the head that the server handed over. Without a readable journal there is no claim.
 const claimIn = (look, { task }) => (look.ok ? look.records.find(({ kind, action, attempt }) => kind === 'release' && action === RUN && attempt === task.attempt)?.at : undefined) ?? Infinity;

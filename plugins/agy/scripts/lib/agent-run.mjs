@@ -114,7 +114,7 @@ const stepsFor = (trigger, { steps, startupSteps }) => {
  * @returns {{look: () => void, end: () => Promise<import('./supervision.mjs').StopFact | null>}} Looks at once instead of at the next tick; and ends the watch and gives the stop, if there was one.
  */
 const watched = (handle, limits, { ask, cwd, foreign }) => {
-  const plan = stopPlan(process.platform, limits);
+  const plan = stopPlan(limits);
   const spawnedAtMs = Date.parse(handle.startedAt);
   let [stop, stopping, last] = [null, null, null];
 
@@ -123,7 +123,7 @@ const watched = (handle, limits, { ask, cwd, foreign }) => {
     for (const step of stepsFor(trigger, plan)) {
       if (handle.activity().exited) break;
       const { sent, at } = await handle.deliver(step);
-      stop.signals.push({ signal: step.signal ?? 'taskkill', target: step.target, at, sent });
+      stop.signals.push({ signal: step.signal, target: step.target, at, sent });
       await endOrGrace(handle.exit, step.graceMs);
     }
   };

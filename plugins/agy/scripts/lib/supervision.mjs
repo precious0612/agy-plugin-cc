@@ -25,10 +25,10 @@
  * @property {number} resultToExitMs - The wait from the result event to the exit before the supervisor stops agy: 35 s.
  * @property {number} pipeDrainMs - The pipe drain after the exit: 5 s.
  * @property {number} containmentWaitMs - The wait for the recorded groups to empty after a natural end: 10 s.
- * @property {number} interruptGraceMs - The wait from SIGINT to SIGTERM on POSIX: 10 s.
- * @property {number} terminateGraceMs - The wait from SIGTERM to SIGKILL on POSIX: 5 s.
+ * @property {number} interruptGraceMs - The wait from SIGINT to SIGTERM: 10 s.
+ * @property {number} terminateGraceMs - The wait from SIGTERM to SIGKILL: 5 s.
  * @property {number} descendantGraceMs - The wait from SIGTERM to SIGKILL per ledger group: 5 s.
- * @property {{commandWorkMs: number, otherMs: number, containmentPollMs: number, survivorRecheckMs: number}} census - The census intervals of the platform: 2 s and 15 s on POSIX, 10 s and 30 s on Windows, 500 ms in containment, 2 s before the survivor recheck.
+ * @property {{commandWorkMs: number, otherMs: number, containmentPollMs: number, survivorRecheckMs: number}} census - The census intervals: 2 s during command work and 15 s otherwise, 500 ms in containment, 2 s before the survivor recheck.
  * @property {number} cancelWatchMs - The interval of the supervision ticks, each of which asks for a cancel: 0.5 s.
  */
 
@@ -38,17 +38,16 @@
  * @typedef {object} LedgerEntry
  * @property {import('./process.mjs').ProcessIdentity} identity - The pid, start time and command name.
  * @property {number} parentPid - The parent pid at the first sighting.
- * @property {number | null} pgid - The process group on POSIX, else null.
+ * @property {number} pgid - The process group.
  * @property {'agy' | 'early' | 'tool' | 'other'} origin - agy itself; a process seen at the spawn or init census or before the first tool step; a process started during an open command step; any other process.
  * @property {number} firstSeenMs - When a census first saw the process, in milliseconds since the epoch.
  * @property {{index: number, toolName: string | null} | null} openStep - The open step at the first sighting, or null.
  */
 
 /**
- * The options of `bounds` beside the job kind and profile.
+ * The options of `bounds` beside the class of the run.
  *
  * @typedef {object} BoundsOptions
- * @property {'linux' | 'darwin' | 'win32'} [platform] - The platform whose census intervals apply; POSIX intervals when absent.
  * @property {Record<string, number>} [shorter] - Shorter values for named bounds, keyed by field path such as `quietThresholdMs` or `startup.boundMs`; a value at or above the class value, or no positive number, is ignored.
  */
 
@@ -125,13 +124,13 @@
  * One step of a stop sequence.
  *
  * @typedef {object} StopStep
- * @property {'leader' | 'group' | 'tree'} target - What the step reaches: agy's own process, agy's process group or agy's process tree.
- * @property {'SIGINT' | 'SIGTERM' | 'SIGKILL' | null} signal - The POSIX signal, or null for a tree kill.
+ * @property {'leader' | 'group'} target - What the step reaches: agy's own process or agy's process group.
+ * @property {'SIGINT' | 'SIGTERM' | 'SIGKILL'} signal - The signal.
  * @property {number} graceMs - The wait for the exit before the next step.
  */
 
 /**
- * The stop sequences of a platform.
+ * The stop sequences of a run.
  *
  * @typedef {object} StopPlan
  * @property {StopStep[]} steps - The stop sequence of a cancel and of a supervision stop.
@@ -143,10 +142,7 @@
  *
  * @typedef {object} ContainmentPlan
  * @property {{pgid: number, member: import('./process.mjs').ProcessIdentity}[]} groups - The recorded groups with a live member whose identity matches the ledger, for group signals.
- * @property {import('./process.mjs').ProcessIdentity[]} trees - The live ledger processes whose identity matches, for identity-checked tree kills.
- * @property {LedgerEntry[]} gone - The ledger entries whose process ended or now has another identity.
- * @property {LedgerEntry[]} unverified - The ledger entries that the census cannot tie to a verified agy process; a program that did not start the run never signals them.
- * @property {LedgerEntry[]} live - The ledger entries whose process lives with its recorded identity and that the plan targets.
+ * @property {LedgerEntry[]} live - The ledger entries whose process lives with its recorded identity, or of which nobody can tell.
  */
 
 /**
@@ -181,11 +177,6 @@ const CLASS_LIMITS = Object.freeze({
   write: { quietThresholdMs: 12 * MINUTE, classCapMs: 60 * MINUTE },
 });
 
-const CENSUS_INTERVALS = Object.freeze({
-  posix: { commandWorkMs: 2 * SECOND, otherMs: 15 * SECOND },
-  win32: { commandWorkMs: 10 * SECOND, otherMs: 30 * SECOND },
-});
-
 /**
  * Gives the longest time that a run of a class may take.
  *
@@ -211,14 +202,13 @@ const shortenGroup = (group, prefix, shorter) =>
  * `turnLimitMs` shortens the bounds that derive from it.
  *
  * @param {'read' | 'write'} kind - Whether the run only reads or also changes its copy.
- * @param {BoundsOptions} [options] - The platform and the shorter bounds.
+ * @param {BoundsOptions} [options] - The shorter bounds.
  * @returns {Bounds} The bounds of the class.
  */
-export const bounds = (kind, { platform = 'linux', shorter = {} } = {}) => {
+export const bounds = (kind, { shorter = {} } = {}) => {
   const limits = CLASS_LIMITS[kind];
   const classCapMs = shorterAt(limits.classCapMs, 'classCapMs', shorter);
   const turnLimitMs = shorterAt(Math.max(SECOND, classCapMs - TURN_MARGIN_MS), 'turnLimitMs', shorter);
-  const intervals = platform === 'win32' ? CENSUS_INTERVALS.win32 : CENSUS_INTERVALS.posix;
   const at = (path, value) => shorterAt(value, path, shorter);
   return Object.freeze({
     startup: Object.freeze(shortenGroup({ boundMs: 35 * SECOND, helperGraceMs: 5 * SECOND, startupGraceMs: 5 * SECOND, pipeDrainMs: 2 * SECOND }, 'startup.', shorter)),
@@ -231,7 +221,7 @@ export const bounds = (kind, { platform = 'linux', shorter = {} } = {}) => {
     interruptGraceMs: at('interruptGraceMs', 10 * SECOND),
     terminateGraceMs: at('terminateGraceMs', 5 * SECOND),
     descendantGraceMs: at('descendantGraceMs', 5 * SECOND),
-    census: Object.freeze(shortenGroup({ ...intervals, containmentPollMs: 500, survivorRecheckMs: 2 * SECOND }, 'census.', shorter)),
+    census: Object.freeze(shortenGroup({ commandWorkMs: 2 * SECOND, otherMs: 15 * SECOND, containmentPollMs: 500, survivorRecheckMs: 2 * SECOND }, 'census.', shorter)),
     cancelWatchMs: at('cancelWatchMs', 500),
   });
 };
@@ -357,35 +347,27 @@ export const livenessVerdict = (facts, now) => {
 };
 
 /**
- * Plans the stop sequences of a platform.
+ * Plans the stop sequences of a run.
  *
- * POSIX sends SIGINT, SIGTERM and SIGKILL to agy's group with the interrupt and terminate graces;
- * Windows offers no graceful signal to a process tree, so it only kills agy's tree. The startup stop
- * signals agy's own process first, so a credential helper in its group gets the helper grace before
- * the group signals.
+ * A stop sends SIGINT, SIGTERM and SIGKILL to agy's group with the interrupt and terminate graces.
+ * The startup stop signals agy's own process first, so a credential helper in its group gets the
+ * helper grace before the group signals.
  *
- * @param {'linux' | 'darwin' | 'win32'} platform - The platform of the supervisor.
  * @param {Bounds} limits - The bounds whose graces apply.
  * @returns {StopPlan} The stop sequence and the startup stop.
  */
-export const stopPlan = (platform, limits) => {
-  if (platform === 'win32') {
-    const tree = [{ target: 'tree', signal: null, graceMs: 0 }];
-    return { steps: tree, startupSteps: tree };
-  }
-  return {
-    steps: [
-      { target: 'group', signal: 'SIGINT', graceMs: limits.interruptGraceMs },
-      { target: 'group', signal: 'SIGTERM', graceMs: limits.terminateGraceMs },
-      { target: 'group', signal: 'SIGKILL', graceMs: 0 },
-    ],
-    startupSteps: [
-      { target: 'leader', signal: 'SIGINT', graceMs: limits.startup.helperGraceMs },
-      { target: 'group', signal: 'SIGINT', graceMs: limits.startup.startupGraceMs },
-      { target: 'group', signal: 'SIGKILL', graceMs: 0 },
-    ],
-  };
-};
+export const stopPlan = (limits) => ({
+  steps: [
+    { target: 'group', signal: 'SIGINT', graceMs: limits.interruptGraceMs },
+    { target: 'group', signal: 'SIGTERM', graceMs: limits.terminateGraceMs },
+    { target: 'group', signal: 'SIGKILL', graceMs: 0 },
+  ],
+  startupSteps: [
+    { target: 'leader', signal: 'SIGINT', graceMs: limits.startup.helperGraceMs },
+    { target: 'group', signal: 'SIGINT', graceMs: limits.startup.startupGraceMs },
+    { target: 'group', signal: 'SIGKILL', graceMs: 0 },
+  ],
+});
 
 /**
  * Tells whether two identity reads name the same process: equal pid, start time and command name.
@@ -396,22 +378,6 @@ export const stopPlan = (platform, limits) => {
  */
 export const sameIdentity = (left, right) =>
   Boolean(left && right) && left.pid === right.pid && left.startedAt === right.startedAt && left.command === right.command;
-
-/**
- * Judges a fresh identity read against a recorded identity.
- *
- * Only a read that finds no process, or a process with another start time or command name, shows
- * that the recorded process is gone. A failed read tells nothing about the process, so its verdict
- * is unknown, and a caller that would stop a run or end a job on a gone process must not act on it.
- *
- * @param {import('./process.mjs').IdentityRead} read - The fresh read.
- * @param {import('./process.mjs').ProcessIdentity} recorded - The recorded identity.
- * @returns {'same' | 'gone' | 'unknown'} The verdict.
- */
-export const identityVerdict = (read, recorded) => {
-  if (read.status === 'unreadable') return 'unknown';
-  return read.status === 'live' && sameIdentity(read.identity, recorded) ? 'same' : 'gone';
-};
 
 const censusByPid = (census) => new Map(census.entries.map((entry) => [entry.identity.pid, entry]));
 
@@ -427,80 +393,33 @@ const ancestorsOf = (entry, byPid) => {
   return chain;
 };
 
-/**
- * Judges whether a census ties a process to a verified agy process by parentage.
- *
- * The parent chain of the process must reach a verified agy process through live census entries.
- * The process itself does not count as its own ancestor.
- *
- * @param {import('./process.mjs').CensusEntry} candidate - The process to judge.
- * @param {import('./process.mjs').Census} census - The census that holds the process and its ancestors.
- * @param {import('./process.mjs').ProcessIdentity[]} verified - The agy processes that passed the identity and provenance checks.
- * @returns {boolean} True when the tie holds.
- */
-export const parentageTie = (candidate, census, verified) =>
-  ancestorsOf(candidate, censusByPid(census)).some((ancestor) => verified.some((agy) => sameIdentity(ancestor.identity, agy)));
-
-/**
- * Plans a containment pass after a failed census, which proves no process gone.
- *
- * Every entry counts as live. A reaper keeps only its verified agy processes as targets, because
- * no census ties another process to them, and every other entry is unverified. Each group signal
- * still follows a fresh identity read of its member.
- *
- * @param {LedgerEntry[]} entries - The ledger entries, each process once.
- * @param {import('./process.mjs').Census} census - The failed census.
- * @param {import('./process.mjs').ProcessIdentity[]} [verified] - The verified agy processes of a reaper; absent for the worker's own ledger.
- * @returns {ContainmentPlan} The targets of the pass.
- */
-const unknownPlan = (entries, census, verified) => {
-  const tied = (entry) => verified === undefined || verified.some((agy) => sameIdentity(agy, entry.identity));
-  const targets = entries.filter(tied);
-  const posix = census.platform !== 'win32';
-  const groups = posix
-    ? targets
-        .filter((entry) => Number.isInteger(entry.pgid) && entry.pgid > 1)
-        .filter((entry, at, all) => all.findIndex((other) => other.pgid === entry.pgid) === at)
-        .map((entry) => ({ pgid: entry.pgid, member: entry.identity }))
-    : [];
-  return { groups, trees: posix ? [] : targets.map((entry) => entry.identity), gone: [], unverified: entries.filter((entry) => !tied(entry)), live: targets };
-};
+// One member for each group that a signal may reach.
+const groupsOf = (processes) =>
+  processes
+    .filter(({ pgid }) => Number.isInteger(pgid) && pgid > 1)
+    .filter(({ pgid }, at, all) => all.findIndex((other) => other.pgid === pgid) === at)
+    .map(({ pgid, identity }) => ({ pgid, member: identity }));
 
 /**
  * Plans one containment pass from the ledger and a fresh census.
  *
- * A group joins the plan only while a member with a matching identity belongs to it. With
- * `verified`, the plan serves a reaper: a live entry joins only when it is a verified agy process or
- * the census ties it to one by parentage, and every other live entry is unverified. A failed census
- * proves no process gone, so every ledger entry stays live or unverified, never gone.
+ * A group joins the plan only while a member with a matching identity belongs to it. A failed census
+ * proves no process gone, so every ledger entry stays live then. Each group signal still follows a
+ * fresh identity read of its member.
  *
  * @param {LedgerEntry[]} ledger - The recorded descendants of the run.
  * @param {import('./process.mjs').Census} census - A census taken after the ledger.
- * @param {import('./process.mjs').ProcessIdentity[]} [verified] - The verified agy processes of a reaper; absent for the worker's own ledger.
  * @returns {ContainmentPlan} The targets of the pass.
  */
-export const containmentPlan = (ledger, census, verified) => {
-  const byPid = censusByPid(census);
+export const containmentPlan = (ledger, census) => {
   const unique = ledger.filter(
     (entry, at) => ledger.findIndex((other) => sameIdentity(other.identity, entry.identity)) === at,
   );
-  if (census.error) return unknownPlan(unique, census, verified);
-  const matched = unique.map((entry) => ({ entry, live: byPid.get(entry.identity.pid) }));
-  const gone = matched.filter(({ entry, live }) => !live || !sameIdentity(live.identity, entry.identity)).map(({ entry }) => entry);
-  const alive = matched.filter(({ entry, live }) => live && sameIdentity(live.identity, entry.identity));
-  const tied = ({ live }) =>
-    verified === undefined || verified.some((agy) => sameIdentity(agy, live.identity)) || parentageTie(live, census, verified);
-  const targets = alive.filter(tied);
-  const unverified = alive.filter((item) => !tied(item)).map(({ entry }) => entry);
-  const posix = census.platform !== 'win32';
-  const groups = posix
-    ? targets
-        .filter(({ live }) => Number.isInteger(live.pgid) && live.pgid > 1)
-        .filter(({ live }, at, all) => all.findIndex((other) => other.live.pgid === live.pgid) === at)
-        .map(({ live }) => ({ pgid: live.pgid, member: live.identity }))
-    : [];
-  const trees = posix ? [] : targets.map(({ live }) => live.identity);
-  return { groups, trees, gone, unverified, live: targets.map(({ entry }) => entry) };
+  if (census.error) return { groups: groupsOf(unique), live: unique };
+  const byPid = censusByPid(census);
+  const listed = ({ identity }) => byPid.get(identity.pid);
+  const live = unique.filter((entry) => sameIdentity(listed(entry)?.identity, entry.identity));
+  return { groups: groupsOf(live.map(listed)), live };
 };
 
 // WHY: a step time is the receive time of its event, which trails its emission by the pipe and the event loop, so a start time compares with that allowance beside the precision of its source.

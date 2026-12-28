@@ -12,7 +12,6 @@ import { createExclusive, createLinked, readChecked } from '../plugins/agy/scrip
 import { PLUGIN_ROOT, makeTempDir } from './helpers.mjs';
 import { failing, withDisk } from './records-stage.mjs';
 
-const POSIX = process.platform !== 'win32';
 const STATE_URL = pathToFileURL(join(PLUGIN_ROOT, 'scripts', 'lib', 'state.mjs')).href;
 
 const outputOf = (source, args) => new Promise((done) => {
@@ -54,7 +53,7 @@ test('a torn read is tried once more, and one that stays torn is invalid, never 
   assert.deepEqual(withDisk('readFileSync', () => '{"state":"do', () => readChecked(path, { maxBytes: 1024 })), { status: 'invalid', value: null, problem: 'parse' });
 });
 
-test('a checked read refuses links, folders, pipes, large files and other forms, and tells a missing record apart', { skip: !POSIX }, (t) => {
+test('a checked read refuses links, folders, pipes, large files and other forms, and tells a missing record apart', (t) => {
   const dir = makeTempDir(t);
   const at = (name) => join(dir, name);
   writeFileSync(at('ok'), '{"state":"queued"}');
