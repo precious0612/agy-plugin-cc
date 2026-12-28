@@ -94,8 +94,8 @@ const stateOfCommands = (commands, hasEnded) => {
 };
 
 // Whether the protected files are what they were. A change shows no cause, because the user works in the project too.
-const stateOfProject = ({ ended }, { left: { check }, isAlive }) => {
-  if (ended === undefined && isAlive) return 'NOT_RUN';
+const stateOfProject = ({ release, ended }, { left: { check }, isAlive }) => {
+  if (release === undefined || (ended === undefined && isAlive)) return 'NOT_RUN';
   // An attempt that was refused before anything happened has nothing to compare.
   if (check === null || check.before === null) return ended?.outcome === 'refused' ? 'NOT_RUN' : 'INCONCLUSIVE';
   if (check.protected.verdict === 'changed') return 'FAILED';
@@ -275,7 +275,7 @@ const shortened = ({ count, first }) => ({ count, first: first.slice(0, MOST_LIS
 const changesIn = ({ isFinal, before, after, ...parts }) => ({
   note: 'What changed in the project from before the attempt until after it. The user works there too, so it names no cause.',
   isFinal,
-  coverage: { before: before && before.coverage, after: after && after.coverage },
+  coverage: { before: before?.coverage ?? null, after: after?.coverage ?? null },
   ...Object.fromEntries(['ordinary', 'protected'].map((name) => {
     const { verdict, isWhole, added, removed, changed } = parts[name];
     return [name, { verdict, isWhole, added: shortened(added), removed: shortened(removed), changed: shortened(changed) }];

@@ -12,7 +12,7 @@ import { isHiddenBy } from './view-rule.mjs';
  * @property {string[]} unreadable - The places that the system did not let the component read; a folder ends with a slash, unless not even its kind could be found out.
  * @property {'entries' | 'names' | null} cut - Why the listing ended early: `entries` when only the ordinary part is shortened, `names` when protected files can be missing as well.
  * @property {number} byTimes - The number of protected files that were too large to read as a whole, so that only their identity, size and times are compared.
- * @property {boolean} usesGit - Whether the project folder itself holds a repository.
+ * @property {'none' | 'inside' | 'with_submodules' | 'elsewhere'} git - Where the repository of the project folder lies. The one of a further worktree or of a submodule lies outside of its folder.
  */
 
 /**
@@ -82,13 +82,20 @@ const SHOWN_PLACES = 10;
 // WHY: the name of a private folder can be private too. The first folder and a short digest are enough to find the place again.
 const shortened = (path) => `${path.split('/')[0]}/… (${textDigest(path).slice(0, 8)})`;
 
+const ABOUT_GIT = Object.freeze({
+  none: 'The project folder holds no repository, so nothing is known about its history.',
+  inside: 'Of the inner data of git only the settings and hooks are looked at.',
+  with_submodules: 'Of the inner data of git only the settings and hooks of the project itself are looked at, and not those of its submodules.',
+  elsewhere: 'The repository of the project lies outside of its folder, so its settings and hooks are not looked at.',
+});
+
 /**
  * Says in words for people and programs how much of a project a listing has seen.
  *
  * @param {Coverage} coverage - The coverage.
- * @returns {{isWhole: boolean, seen: number, unreadable: {count: number, places: string[]}, cut: string | null, byTimes: number, usesGit: boolean, unknown: string[]}} The report. `places` holds shortened paths, and `unknown` names every gap in one sentence each.
+ * @returns {{isWhole: boolean, seen: number, unreadable: {count: number, places: string[]}, cut: string | null, byTimes: number, git: Coverage['git'], unknown: string[]}} The report. `places` holds shortened paths, and `unknown` names every gap in one sentence each.
  */
-export const reportOn = ({ seen, unreadable, cut, byTimes, usesGit }) => {
+export const reportOn = ({ seen, unreadable, cut, byTimes, git }) => {
   const gaps = [
     [unreadable.length > 0, `${unreadable.length} places could not be read, so nobody knows what is in them.`],
     [cut === 'entries', 'The project has more entries than are listed, so ordinary files beyond the limit are unknown. Protected files are not affected.'],
@@ -96,8 +103,7 @@ export const reportOn = ({ seen, unreadable, cut, byTimes, usesGit }) => {
   ].filter(([isGap]) => isGap).map(([, sentence]) => sentence);
   const notes = [
     [byTimes > 0, `${byTimes} large protected files are compared by identity, size and times, not by their content.`],
-    [usesGit, 'Of the inner data of git only the settings and hooks are looked at.'],
-    [!usesGit, 'The project folder holds no repository, so nothing is known about its history.'],
+    [true, ABOUT_GIT[git]],
   ].filter(([isNote]) => isNote).map(([, sentence]) => sentence);
-  return { isWhole: gaps.length === 0, seen, unreadable: { count: unreadable.length, places: unreadable.slice(0, SHOWN_PLACES).map(shortened) }, cut, byTimes, usesGit, unknown: [...gaps, ...notes] };
+  return { isWhole: gaps.length === 0, seen, unreadable: { count: unreadable.length, places: unreadable.slice(0, SHOWN_PLACES).map(shortened) }, cut, byTimes, git, unknown: [...gaps, ...notes] };
 };

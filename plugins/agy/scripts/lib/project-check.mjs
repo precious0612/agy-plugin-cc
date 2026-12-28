@@ -10,8 +10,8 @@ import { ofDisk } from './private-folder.mjs';
 
 const MIB = 1024 * 1024;
 
-/** The room that the file of a check takes at most. */
-export const CHECK_ROOM = Object.freeze({ bytes: 16 * MIB, entries: 1 });
+/** The room that the file of a check takes at most, which is enough for the listing of some ten thousand files. */
+export const CHECK_ROOM = Object.freeze({ bytes: 4 * MIB, entries: 1 });
 
 // WHY: a run cannot write in the project, so its files are only read as a whole as far as nobody has to wait for it. Beyond that the report says how they were compared.
 const LISTING = Object.freeze({ entries: 100_000, bytes: 256 * MIB });

@@ -41,7 +41,9 @@ export const isProtected = (path, added) => {
   const isOfGit = segments.some((name, index) => name === GIT && (index === segments.length - 1 || PROTECTED_IN_GIT.has(segments[index + 1])));
   const owner = plain.replace(SIDE_FILE, '');
   const isAdded = (entry) => pathCovers(entry, plain) || pathCovers(entry, owner) || entry.startsWith(`${plain}/`);
-  return isOfGit || ENDINGS.has(endingOf(owner)) || segments.some((name) => DATA_FOLDERS.has(name)) || added.some((entry) => isAdded(folded(entry)));
+  // WHY: Finder writes this file into every folder that the user opens there, and it never holds data.
+  const isData = segments.some((name) => DATA_FOLDERS.has(name)) && segments.at(-1) !== '.ds_store';
+  return isOfGit || isData || ENDINGS.has(endingOf(owner)) || added.some((entry) => isAdded(folded(entry)));
 };
 
 /**

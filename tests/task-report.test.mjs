@@ -78,6 +78,9 @@ test('what became of the project is claimed only from a finished check, and a ch
     [about(check({ before: null, protected: part('unknown') }), refused), 'NOT_RUN', 'refused', []],
     [about(null, { records: without('ended'), isAlive: true }), 'NOT_RUN', 'running', []],
     [about(null, { records: without('ended') }), 'INCONCLUSIVE', 'unknown', unknown],
+    // Nothing happened yet, or never.
+    [about(null, { records: COMPLETED.slice(0, 1), left: NOTHING_LEFT }), 'NOT_RUN', 'waiting', []],
+    [about(null, { records: [COMPLETED[0], own('cancel')], left: NOTHING_LEFT }), 'NOT_RUN', 'cancelled', []],
   ];
   for (const [[state, outcome, points], ...expected] of rows) assert.deepEqual([state, outcome, points], expected);
   const [[, , , shown], , [, , , many]] = rows.map(([one]) => one);

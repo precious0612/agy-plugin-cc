@@ -35,6 +35,8 @@ test('a protected file stays protected in any folder, in any spelling and with a
     // What a database has not taken over yet, and what only looks like it.
     'app.db-wal': true, 'app.db-journal': true, 'one.txt-wal': true, 'app.db-shm': false, 'change-journal': false,
     '.git/index': false, '.git/x.db': true, 'sub/.GIT/hooks/a': true, '.GIT/a/.git/config': true, '.g\u200cit/data/x': true,
+    // What Finder leaves in each folder is no data.
+    'data/.DS_Store': false, 'data/deep/.DS_Store': false, 'data/.DS_Store.csv': true, 'data/DS_Store': true, 'notes/.DS_Store': true,
   };
   assert.deepEqual(Object.fromEntries(Object.keys(cases).map((path) => [path, isProtected(path, ['notes/', 'ONE.txt', 'far/away/'])])), cases);
   const listed = { '.git': true, '.git/hooks': true, '.git/Hooks/a': true, '.git/config': true, 'sub/.git/config': true, '.git/index': false, '.git/refs/hooks': false, 'sub/.git/x/y': false, 'src/a': true, '.github/hooks': true, '.GIT/index': true, '.g\u200cit/a': true };
@@ -64,7 +66,7 @@ const seenOf = (random, truth, { hidden, cut }) => {
   return {
     ordinary: of(ORDINARY, cut !== null, (path, state) => stamp(state)),
     protected: of(GUARDED, cut === 'names', (path, state) => ({ stamp: stamp(state), mode: state.mode, sha256: hidden.includes(path) ? null : state.content, isSettled: true })),
-    coverage: { seen: 1, unreadable: hidden, cut, byTimes: 0, usesGit: true },
+    coverage: { seen: 1, unreadable: hidden, cut, byTimes: 0, git: 'inside' },
   };
 };
 
@@ -117,7 +119,7 @@ test('a listing holds every entry and the content of the protected ones, leaves 
   const own = Object.keys(guarded).filter((path) => !path.endsWith('.sample')).sort();
   assert.deepEqual(own, ['.git/config', '.git/hooks/pre-commit', 'app.db', 'data/big', 'sub/.git']);
   assert.equal(guarded['data/big'].sha256, '3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d');
-  assert.deepEqual([coverage.unreadable, coverage.cut, coverage.byTimes, coverage.usesGit], [[], null, 0, true]);
+  assert.deepEqual([coverage.unreadable, coverage.cut, coverage.byTimes, coverage.git], [[], null, 0, 'inside']);
   const again = compareInventories({ ordinary, protected: guarded, coverage }, JSON.parse(JSON.stringify(await takeInventory(root))));
   assert.deepEqual([again.ordinary.verdict, again.protected.verdict], ['unchanged', 'unchanged']);
 });
@@ -277,11 +279,23 @@ test('a long look lets other work go on', async (t) => {
 test('a report shortens every path, shows ten of them and counts all', () => {
   const OF_GIT = 'Of the inner data of git only the settings and hooks are looked at.';
   const unreadable = Array.from({ length: 12 }, (_, index) => `clients/miller-${index}/`);
-  const report = reportOn({ seen: 5, unreadable, cut: 'names', byTimes: 0, usesGit: true });
+  const report = reportOn({ seen: 5, unreadable, cut: 'names', byTimes: 0, git: 'inside' });
   assert.deepEqual([report.unreadable.count, new Set(report.unreadable.places).size, report.isWhole, report.cut], [12, 10, false, 'names']);
   assert.ok(!JSON.stringify(report).includes('miller'));
   assert.deepEqual(report.unknown, ['12 places could not be read, so nobody knows what is in them.', 'The project has more names than are looked at, so files beyond the limit are unknown, protected ones as well.', OF_GIT]);
-  assert.deepEqual(reportOn({ seen: 5, unreadable: [], cut: null, byTimes: 0, usesGit: true }), { isWhole: true, seen: 5, unreadable: { count: 0, places: [] }, cut: null, byTimes: 0, usesGit: true, unknown: [OF_GIT] });
+  assert.deepEqual(reportOn({ seen: 5, unreadable: [], cut: null, byTimes: 0, git: 'inside' }), { isWhole: true, seen: 5, unreadable: { count: 0, places: [] }, cut: null, byTimes: 0, git: 'inside', unknown: [OF_GIT] });
+});
+
+test('the report says whose settings of git were not looked at', async (t) => {
+  const { root } = projectOf(t, { a: 'a' });
+  const said = async () => { const { git, isWhole, unknown } = reportOn((await takeInventory(root)).coverage); return [git, isWhole, unknown.length, /not (?:those of its submodules|looked at)/.test(unknown[0])]; };
+  assert.deepEqual(await said(), ['inside', true, 1, false]);
+  fill(root, { '.git/modules/sub/config': '[core]' });
+  assert.deepEqual(await said(), ['with_submodules', true, 1, true]);
+  // In a further worktree and in a submodule the project folder holds only a file that leads to the repository.
+  rmSync(join(root, '.git'), { recursive: true });
+  writeFileSync(join(root, '.git'), 'gitdir: ../main/.git/worktrees/one\n');
+  assert.deepEqual(await said(), ['elsewhere', true, 1, true]);
 });
 
 const file = (path, sha256 = 's', executable = false) => ({ path, bytes: 1, sha256, executable, git: null });

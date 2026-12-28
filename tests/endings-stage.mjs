@@ -21,7 +21,7 @@ export const READ = Object.freeze({ rights: { read: ['./'] } });
 export const WITH_COMMANDS = Object.freeze({ files: FILES, instance: { limits: { read: ['./'], commands: true } }, standing: { commands: true } });
 
 /** Code with which the stand-in writes a log. */
-export const LOGGING = "writeFileSync(after('--log-file'), 'I1 started\\n');";
+export const LOGGING = String.raw`writeFileSync(after('--log-file'), 'I1 started\n');`;
 
 /** A stand-in that confirms the text and then waits until somebody stops it, or until the program that started it is gone. */
 export const WAITING = answering("first(); process.stdin.once('data', () => emit({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input' } })); const starter = process.ppid; setInterval(() => { if (process.ppid !== starter) process.exit(0); }, 50);");

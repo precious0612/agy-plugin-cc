@@ -237,6 +237,8 @@ const carryOut = async ({ form, texts, program }, { state, journal, note, ask, n
   if (!answer.ok) return { outcome: 'refused', code: answer.code };
   const { files, refusal } = takeRoom(state, journal, plans, now);
   const baseline = refusal === null && files.check ? await takeBaseline(form.workspace, files.check.path) : null;
+  // What the baseline does not need is free for the commands again.
+  if (baseline?.ok) measureObject(state, journal, files.check.object);
   const obstacle = refusal ?? (baseline?.ok === false ? baseline : null);
   const ready = obstacle ?? await prepareRun({ form, texts, program, conversation }, files.folder.path, { state, isolate, env });
   const { log = null, ...report } = ready.ok ? await runAgent({ ...ready.order, text: texts.text, limits: boundsFor(form) }, {

@@ -6,7 +6,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { textDigest } from '../../plugins/agy/scripts/lib/canonical.mjs';
-import { ENDINGS, READ, WAITING, ended, startedAndHeard, tasksAt } from '../endings-stage.mjs';
+import { reservationsIn } from '../../plugins/agy/scripts/lib/space.mjs';
+import { counted } from '../../plugins/agy/scripts/lib/space-rule.mjs';
+import { ENDINGS, READ, WAITING, ended, openedAt, startedAndHeard, tasksAt } from '../endings-stage.mjs';
 import { served } from '../operations-stage.mjs';
 import { nameOf } from './requirements.mjs';
 
@@ -40,6 +42,7 @@ test(nameOf('A8-23'), async (t) => {
   const place = served(t, { files: { 'src/a.txt': 'a', 'app.db': 'rows' }, script: WAITING });
   const task = await startedAndHeard(place, READ);
   const [entry] = checksIn(place);
+  assert.ok(counted(reservationsIn(openedAt(place))).find(({ object }) => object === entry.object).bytes < 10_000, 'only what the baseline really takes is reserved for it');
   // While the run goes on, a protected file changes, and somebody makes the baseline fit it.
   writeFileSync(join(place.project, 'app.db'), 'ROWS');
   writeFileSync(entry.place, readFileSync(entry.place, 'utf8').replaceAll(textDigest('rows'), textDigest('ROWS')));

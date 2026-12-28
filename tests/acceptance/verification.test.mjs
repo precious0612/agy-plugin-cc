@@ -113,8 +113,8 @@ test(nameOf('A5-08'), async (t) => {
   writeFileSync(join(root, 'app.db'), 'ROWS');
   const compared = compareInventories(before, await takeInventory(root));
   assert.deepEqual([compared.protected.changed, compared.ordinary.changed, compared.ordinary.isWhole], [['app.db'], ['notes.txt'], true]);
-  const { usesGit, isWhole, unknown } = reportOn(before.coverage);
-  assert.deepEqual([usesGit, isWhole, unknown], [false, true, ['The project folder holds no repository, so nothing is known about its history.']]);
+  const { git: repository, isWhole, unknown } = reportOn(before.coverage);
+  assert.deepEqual([repository, isWhole, unknown], ['none', true, ['The project folder holds no repository, so nothing is known about its history.']]);
 });
 
 test(nameOf('J4-03'), async (t) => {

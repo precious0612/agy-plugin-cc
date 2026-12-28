@@ -36,6 +36,15 @@ const digestAt = async (place, stats, breathe) => {
 
 const hasContent = (stats) => stats.isFile() || stats.isSymbolicLink();
 
+// Tells where the repository of a project lies, because its settings can only be looked at inside of the project folder.
+const repositoryOf = (root) => {
+  const place = join(root, '.git');
+  const stats = lstatSync(place, { throwIfNoEntry: false });
+  if (stats === undefined) return 'none';
+  if (!stats.isDirectory()) return 'elsewhere';
+  return existsSync(join(place, 'modules')) ? 'with_submodules' : 'inside';
+};
+
 /**
  * Lists a project.
  *
@@ -56,7 +65,7 @@ export const takeInventory = async (root, { added = [], earlier = null, limits =
   const most = { ...INVENTORY_LIMITS, ...limits };
   const breathe = pacer();
   const [ordinary, guarded, unreadable] = [new Map(), new Map(), []];
-  const coverage = { seen: 0, cut: null, byTimes: 0, usesGit: existsSync(join(root, '.git')) };
+  const coverage = { seen: 0, cut: null, byTimes: 0, git: repositoryOf(root) };
   let bytes = 0n;
 
   // Runs a step on a place that can vanish or be closed at any time.
