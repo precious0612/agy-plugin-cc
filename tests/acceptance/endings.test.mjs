@@ -36,7 +36,7 @@ const sealedWith = (t, { writers, survivors = [] }) => {
   const answer = addObject(state, journal, { ...answerOf(1), bytes: 100_000, entries: 1, needs: [] }, { now });
   note('spawned', { pid: 8, version: '1.6.4' });
   note('received', { bytes: form.input.text.bytes, digest: form.input.text.sha256 });
-  const facts = { promptSent: true, resultStatus: 'success', structuredOutput: { findings: [] }, response: 'x', conversationId: '00000000-0000-4000-8000-000000000001', denials: [], drain: { survivors, failures: [] } };
+  const facts = { promptSent: true, resultStatus: 'success', structuredOutput: { findings: [] }, response: 'x', conversationId: '00000000-0000-4000-8000-000000000001', denials: [], drain: { survivors, areProven: true, failures: [] } };
   const given = { ...form.input, outputSchema: { bytes: 2, sha256: 'x' }, tools: [], project: null, changes: null, isolation: { provider: 'p', limits: [] } };
   assert.equal(sealContent(state, journal, answer, { version: 1, end: { outcome: 'completed', code: 'completed' }, given, report: { state: 'ran', reached: 'task', version: '1.6.4', foreign: null, stop: null, writers, facts } }, { now }).ok, true);
   note('ended', { outcome: 'completed', code: 'completed' });
@@ -86,7 +86,7 @@ test(nameOf('A6-03'), async (t) => {
     const text = readFileSync(join(PLUGIN_ROOT, 'commands', `${name}.md`), 'utf8');
     assert.match(text, /How to show a result:\n\n- When `warning` is not null, show it in bold as the first line, before the answer\. Never write it into the answer\.\n- Show the whole answer\./, name);
   }
-  assert.match(readFileSync(join(PLUGIN_ROOT, 'commands', 'status.md'), 'utf8'), /When `warning` is not null, show it as the first line\./);
+  for (const name of ['status', 'cancel']) assert.match(readFileSync(join(PLUGIN_ROOT, 'commands', `${name}.md`), 'utf8'), /When `warning` is not null, show it as the first line\./, name);
 });
 const proofOf = async (t) => {
   const { call, task } = sealedWith(t, { writers: 'stopped' });

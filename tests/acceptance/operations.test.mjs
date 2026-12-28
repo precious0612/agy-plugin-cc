@@ -340,6 +340,14 @@ const RECOVERING = answering(`const mark = process.argv[1] + '.tried';
     emit({ event: 'result', result: { status: 'SUCCESS', num_turns: 1, response: 'done' } }); process.stdout.write('', () => process.exit(0));
   });`);
 
+test('the example client ends with the reason and the remedy when any of its calls is refused', async () => {
+  const refusal = { ok: false, code: 'state_unavailable', reason: 'It is closed.', remedy: 'Open it.' };
+  for (const refusing of ['start', 'wait', 'result']) {
+    const call = async (name) => (name === refusing ? refusal : { ok: true, task: { id: 'a', attempt: 1 }, isOver: name === 'wait', answer: null });
+    await assert.rejects(run({ call }, {}), { message: 'state_unavailable: It is closed. Open it.' }, refusing);
+  }
+});
+
 test(nameOf('S4-06'), async (t) => {
   const place = served(t, { script: RECOVERING });
   const client = place.connected();

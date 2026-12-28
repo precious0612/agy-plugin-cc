@@ -68,9 +68,11 @@ test('Isolation of the product: a task runs to its answer, reads its copy, and a
   assert.deepEqual([answer.given.isolation.provider, answer.report.writers], [process.platform === 'darwin' ? 'sandbox-exec' : 'bubblewrap', 'stopped']);
   assert.ok(!existsSync(join(place.folderOf('work'), 'run-2', 'check')), 'nothing of the self-check is left');
   // The supervisor also named its start, as this system tells it, so another program with its number is not taken for it.
-  const { started } = place.records().find(({ kind }) => kind === 'begun');
+  const { started, at } = place.records().find(({ kind }) => kind === 'begun');
   const { startedAt } = await identity(process.pid);
-  assert.deepEqual([typeof started, await isStillRunning({ pid: process.pid, started: startedAt }), await isStillRunning({ pid: process.pid, started })], ['string', true, false]);
+  assert.deepEqual([typeof started, await isStillRunning({ pid: process.pid, started: startedAt }), await isStillRunning({ pid: process.pid, started: 'another start' })], ['string', true, false]);
+  // macOS tells whole seconds, in the time zone that was asked for.
+  if (process.platform === 'darwin') assert.ok(at - Date.parse(`${started} UTC`) >= 0 && at - Date.parse(`${started} UTC`) < 60_000, `${started} ${at}`);
 });
 
 test('Isolation of the product: the example client, started like any program, gets the answer of a task from the real server', (t) => {

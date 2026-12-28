@@ -309,5 +309,5 @@ test('programs are called stopped only when each list could be read, agy stood i
   for (const change of [{ groupAliveAtEnd: true }, { groupAliveAtEnd: null }, { survivors: [{}] }, { wasListed: false }, { failures: [{ check: 'signal' }, { check: 'census' }] }]) assert.equal(writersAfter({ ...fine, ...change }), 'unproven', JSON.stringify(change));
   // A host that gives no list proves nothing, whatever the run looked like.
   const { report } = await runHere(placeOf(t));
-  assert.equal(report.writers, NEEDS_LIST.skip ? 'unproven' : 'stopped', JSON.stringify(report.facts.drain));
+  assert.deepEqual([report.writers, report.facts.drain.areProven], NEEDS_LIST.skip ? ['unproven', false] : ['stopped', true], JSON.stringify(report.facts.drain));
 });

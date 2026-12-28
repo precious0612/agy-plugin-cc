@@ -104,11 +104,10 @@ const stateOfProject = ({ release, ended }, { left: { check }, isAlive }) => {
   return check.isFinal && check.protected.verdict === 'unchanged' ? 'PASSED' : 'INCONCLUSIVE';
 };
 
-// Whether it is certain that no program of agy was ever started for an attempt. Without a report only a refusal shows that.
-const neverRan = ({ release, ended }, { left }) => {
-  const { report = null } = left.content ?? {};
+// Whether it is certain that no program of agy was ever started for an attempt. Without a report only a refusal shows that which never had one.
+const neverRan = ({ release, ended }, { left: { status, content } }) => {
   if (release === undefined) return true;
-  return report === null ? ended?.outcome === 'refused' : (report.reached ?? 'nothing') === 'nothing';
+  return content === null ? ended?.outcome === 'refused' && status === 'missing' : (content.report.reached ?? 'nothing') === 'nothing';
 };
 
 const checksOf = (own, facts, commands) => {
@@ -199,10 +198,10 @@ const judgmentsOf = (own, facts, { state, isOver }) => {
   return { ...others, violations: { ...violations, paths: shortened(written ?? listed([])) }, applicability: applicability && { ...applicability, stale: listed(applicability.stale) } };
 };
 
-// The programs that still ran at the last look at the run, after everything that ends them. A list that could not be read proves none, and then their end is an open point.
+// The programs that still ran at the last look at the run, after everything that ends them. A last list that could not be read proves none, and then their end is an open point.
 const stillAtWork = ({ left }) => {
-  const { survivors = [], failures = [] } = left.content?.report?.facts?.drain ?? {};
-  return failures.some(({ check }) => check === 'census') ? [] : survivors.map(({ identity: { pid, command } }) => ({ pid, name: command }));
+  const { survivors, areProven } = left.content?.report?.facts?.drain ?? {};
+  return areProven ? survivors.map(({ identity: { pid, command } }) => ({ pid, name: command })) : [];
 };
 
 // What is proven and needs the attention of the user comes before everything else, and what nobody knows stands among the open points.

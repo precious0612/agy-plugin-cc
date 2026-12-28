@@ -143,6 +143,7 @@
  * @typedef {object} ContainmentPlan
  * @property {{pgid: number, member: import('./process.mjs').ProcessIdentity}[]} groups - The recorded groups with a live member whose identity matches the ledger, for group signals.
  * @property {LedgerEntry[]} live - The ledger entries whose process lives with its recorded identity, or of which nobody can tell.
+ * @property {boolean} isProven - Whether a census showed the live ones, and not only its failure.
  */
 
 /**
@@ -415,11 +416,11 @@ export const containmentPlan = (ledger, census) => {
   const unique = ledger.filter(
     (entry, at) => ledger.findIndex((other) => sameIdentity(other.identity, entry.identity)) === at,
   );
-  if (census.error) return { groups: groupsOf(unique), live: unique };
+  if (census.error) return { groups: groupsOf(unique), live: unique, isProven: false };
   const byPid = censusByPid(census);
   const listed = ({ identity }) => byPid.get(identity.pid);
   const live = unique.filter((entry) => sameIdentity(listed(entry)?.identity, entry.identity));
-  return { groups: groupsOf(live.map(listed)), live };
+  return { groups: groupsOf(live.map(listed)), live, isProven: true };
 };
 
 // WHY: a step time is the receive time of its event, which trails its emission by the pipe and the event loop, so a start time compares with that allowance beside the precision of its source.

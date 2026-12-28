@@ -50,6 +50,10 @@ test('each thing that is not proven stands in the report as one open point, and 
   // Without the sealed answer a recorded success is none, and with it went the proof that the isolation held.
   const changed = reportOf(attemptWith({ left: { status: 'changed', content: null } }));
   assert.deepEqual([changed.state, changed.code, changed.openPoints], ['failed', 'proof_failed', ['Nobody can tell whether the run wrote outside of its right.', 'Whether every program of the run has ended could not be proven.', 'The stored answer is missing or was changed.']]);
+  // A refusal shows that nothing of agy ran only when there never was an answer. One that is gone could tell of a run that had begun.
+  const refused = (status) => reportOf(attemptWith({ records: [...without('ended'), own('ended', { outcome: 'refused', code: 'binary_changed' })], left: { status, content: null } }));
+  const about = ({ checks, judgments }) => [checks.find(({ id }) => id === 'programs').state, judgments.violations.state, judgments.acceptance.state];
+  assert.deepEqual([about(refused('missing')), about(refused('changed'))], [['NOT_RUN', 'none', 'open'], ['INCONCLUSIVE', 'unknown', 'blocked']]);
   const missing = reportOf(attemptWith({ left: NOTHING_LEFT }));
   assert.deepEqual([missing.state, missing.code, missing.checks.find(({ id }) => id === 'answer').state], ['unknown', 'proof_missing', 'INCONCLUSIVE']);
 });
@@ -134,7 +138,7 @@ test('a run is judged only when it was started and is over, and never better tha
 test('what is proven comes first as a warning, programs that stayed are named apart, and what nobody knows is no warning', () => {
   const nothing = { count: 0, first: [] };
   const quiet = { verdict: 'unchanged', isWhole: true, added: nothing, removed: nothing, changed: nothing };
-  const left = (count, failures = []) => ({ facts: { drain: { survivors: Array.from({ length: count }, (_, index) => ({ identity: { pid: index + 1, startedAt: 't', command: 'helper' } })), failures } }, report: { writers: 'unproven' } });
+  const left = (count, areProven = true) => ({ facts: { drain: { survivors: Array.from({ length: count }, (_, index) => ({ identity: { pid: index + 1, startedAt: 't', command: 'helper' } })), areProven, failures: [{ check: 'census' }] } }, report: { writers: 'unproven' } });
   const about = (more, kept = {}) => {
     const attempt = attemptWith({ form: { effective: { read: ['./'] } }, ...more });
     const report = reportOf({ ...attempt, left: { ...attempt.left, check: { isFinal: true, before: {}, written: nothing, protected: quiet, ...kept } } });
@@ -146,9 +150,9 @@ test('what is proven comes first as a warning, programs that stayed are named ap
   const [warning, programs, points] = about(left(2));
   assert.match(warning, STILL);
   assert.deepEqual([programs, points], [[{ pid: 1, name: 'helper' }, { pid: 2, name: 'helper' }], [ENDED]]);
-  // A list that could not be read names every program that was met, and proves for none that it still runs.
-  assert.deepEqual(about(left(2, [{ check: 'census' }])), [null, [], [ENDED]]);
-  assert.deepEqual(about(left(60, [{ check: 'signal' }]))[1].length, 50);
+  // A last list that could not be read names every program that was met, and proves for none that it still runs. An earlier one says nothing about the last.
+  assert.deepEqual(about(left(2, false)), [null, [], [ENDED]]);
+  assert.deepEqual(about(left(60))[1].length, 50);
   // All that is proven stands in the one line, and every doubt stays an open point.
   const [all, , doubts] = about(left(2), { written: { count: 1, first: ['a'] }, protected: { ...quiet, verdict: 'changed', isWhole: false } });
   assert.match(all, new RegExp(`${STILL.source} The run wrote outside of its right, so its result is rejected\\. A protected file changed, and nobody knows why\\. Nothing was rolled back\\.$`));

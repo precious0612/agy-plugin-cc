@@ -59,8 +59,8 @@ import { containmentPlan, ledgerAdditions, liveToolCount } from './supervision.m
  * @property {boolean} groupAliveAtEnd - Whether a member of agy's group lived after the drain.
  * @property {boolean} pipesClosed - Whether both pipes closed within the pipe bound.
  * @property {'natural' | 'stop'} end - A natural end, which waits for the recorded groups first, or a stop, which contains at once.
- * @property {import('./supervision.mjs').LedgerEntry[]} survivors - The recorded processes still alive after the final census.
- * @property {{at: string, liveMembers: number}} finalCensus - The final census of the recorded processes.
+ * @property {import('./supervision.mjs').LedgerEntry[]} survivors - The recorded processes that can still be alive after the last census.
+ * @property {boolean} areProven - Whether the last census really showed the survivors; after a failed one every recorded process is among them.
  * @property {boolean} wasListed - Whether agy itself stood in a census. Its other processes are found only through it.
  * @property {object[]} failures - The failed signals and census reads with their reasons.
  * @property {string} completedAt - When containment ended, in ISO 8601.
@@ -389,7 +389,7 @@ const waitForEmpty = async (tracker, planOf, boundMs, pollMs) => {
  * @param {object} tracker - The run tracker.
  * @param {'natural' | 'stop'} end - How the run ended.
  * @param {import('./supervision.mjs').Bounds} limits - The bounds of the run.
- * @returns {Promise<{signals: object[], survivors: object[], finalCensus: {at: string, liveMembers: number}}>} The containment report.
+ * @returns {Promise<Pick<PrintDrain, 'signals' | 'survivors' | 'areProven'>>} The containment report.
  */
 const contain = async (tracker, end, limits) => {
   // WHY: containment runs after the exit event, so agy itself is reaped, also when a failed census cannot show it gone.
@@ -403,7 +403,7 @@ const contain = async (tracker, end, limits) => {
   const final = await lookNow();
   const retries = final.live.length > 0 ? await endGroups(final, 'SIGKILL') : [];
   const settled = retries.length > 0 ? await delay(limits.census.survivorRecheckMs).then(lookNow) : final;
-  return { signals: [...terms, ...kills, ...retries], survivors: settled.live, finalCensus: { at: iso(), liveMembers: settled.live.length } };
+  return { signals: [...terms, ...kills, ...retries], survivors: settled.live, areProven: settled.isProven };
 };
 
 /**
@@ -537,7 +537,7 @@ export const start = async ({ program, version, args, cwd, env, text, homePrefix
       pipesClosed,
       end,
       survivors: contained.survivors,
-      finalCensus: contained.finalCensus,
+      areProven: contained.areProven,
       wasListed: tracker.state.ledger.some(({ origin }) => origin === 'agy'),
       failures: [...tracker.state.failures, ...contained.signals.filter((signal) => !signal.sent).map((signal) => ({ check: 'signal', pid: signal.pid, reason: signal.reason }))],
       completedAt: iso(),

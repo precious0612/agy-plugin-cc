@@ -113,14 +113,14 @@ test('containment plans target only live entries with their recorded identity, o
   assert.deepEqual([plan.groups.map(({ pgid, member }) => [pgid, member.pid]), plan.live.map(({ identity }) => identity.pid)], [[[10, 11], [12, 12]], [11, 12]]);
   // The group counts as the census has it now, and one that no signal may reach gets none.
   const moved = containmentPlan(ledger, censusOf([entry(11, 1, 99), entry(12, 1, 1)]));
-  assert.deepEqual([moved.groups.map(({ pgid }) => pgid), moved.live.length], [[99], 2]);
+  assert.deepEqual([moved.groups.map(({ pgid }) => pgid), moved.live.length, moved.isProven], [[99], 2, true]);
 });
 
 test('a list of programs that could not be read shows nobody gone, and each recorded group still gets one signal', () => {
   const failed = { ...censusOf([]), error: 'ps failed: EAGAIN' };
   const ledger = [ledgerEntry(11, 'early', 10), ledgerEntry(12, 'tool', 12), ledgerEntry(13, 'tool', 12), ledgerEntry(14, 'other', 1), ledgerEntry(12, 'tool', 12)];
   const plan = containmentPlan(ledger, failed);
-  assert.deepEqual([plan.live.map(({ identity }) => identity.pid), plan.groups.map(({ pgid, member }) => [pgid, member.pid])], [[11, 12, 13, 14], [[10, 11], [12, 12]]]);
+  assert.deepEqual([plan.live.map(({ identity }) => identity.pid), plan.groups.map(({ pgid, member }) => [pgid, member.pid]), plan.isProven], [[11, 12, 13, 14], [[10, 11], [12, 12]], false]);
   forAll(200, 7, (random) => {
     const entries = Array.from({ length: 1 + Math.floor(random() * 8) }, (_, n) => ledgerEntry(100 + n, ['agy', 'early', 'tool', 'other'][n % 4], random() < 0.3 ? 1 : 100 + Math.floor(random() * 4)));
     assert.deepEqual(containmentPlan(entries, failed).live, entries);

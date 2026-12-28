@@ -70,15 +70,18 @@ export const joined = (pieces) => {
  * @param {ReturnType<typeof connect>} server - The connection.
  * @param {object} request - The request.
  * @returns {Promise<{report: object, answer: string | null}>} How the task ended, and the answer; without one when agy gave none.
- * @throws {Error} When the start was refused, with the reason and the smallest thing that helps.
+ * @throws {Error} When the start or the result was refused, with the reason and the smallest thing that helps.
  */
 export const run = async (server, request) => {
-  const started = await server.call('start', { request });
-  if (!started.ok) throw new Error(`${started.code}: ${started.reason} ${started.remedy}`);
-  const { task } = started;
-  let report = started;
-  while (report.ok && !report.isOver) report = await server.call('wait', { task });
-  const first = await server.call('result', { task });
+  const taken = async (name, input) => {
+    const answer = await server.call(name, input);
+    if (!answer.ok) throw new Error(`${answer.code}: ${answer.reason} ${answer.remedy}`);
+    return answer;
+  };
+  let report = await taken('start', { request });
+  const { task } = report;
+  while (!report.isOver) report = await taken('wait', { task });
+  const first = await taken('result', { task });
   if (!first.answer) return { report: first, answer: null };
   const pieces = [first.answer];
   while (pieces.length < first.answer.whole.parts) pieces.push((await server.call('result', { task, part: pieces.length + 1 })).answer);
