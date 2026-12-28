@@ -53,12 +53,6 @@ const BEFORE_END = Object.freeze({
   unknown: ['end_unknown', 'The program that watched this run is gone, and nobody knows how the run ended or whether agy has ended too.', AS_NEW],
 });
 
-// What stands about an attempt whose end is not noted.
-const beforeEnd = (state, { needsApproval }) => {
-  if (state !== 'waiting' || needsApproval.length === 0) return BEFORE_END[state];
-  return ['approval_required', `The attempt waits until a person approves: ${needsApproval.join(', ')}.`, 'Submit the same request again. Its answer holds what the approval takes.'];
-};
-
 /**
  * What the records and the system say about one attempt.
  *
@@ -319,7 +313,7 @@ export const reportOf = (facts) => {
   const commands = commandsOf(own, facts);
   const checks = checksOf(own, facts, commands);
   const early = own.ended === undefined ? stateBeforeEnd(own, isAlive) : null;
-  const [code, reason, remedy] = early === null ? [] : beforeEnd(early, form);
+  const [code, reason, remedy] = BEFORE_END[early] ?? [];
   const end = early === null ? endWith(own, checks, facts) : { state: early, code, reason, remedy };
   const reached = textReached(own, facts, end.state);
   const isOver = OVER.includes(end.state);

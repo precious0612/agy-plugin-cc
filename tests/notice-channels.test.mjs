@@ -79,9 +79,20 @@ test('in the terminal a person can take their time after the notice, and the sta
   assert.equal(codeOf([at(5), terminalNotice(form)]), 'approval_required');
 });
 
+test('a question that a person answered counts at once, for a moment, and opens nothing without the approval', async () => {
+  const form = sealedOf({ rights: { write: ['src/'] } });
+  const shown = await channelsOf(TERMINAL).native_question.show(['line'], showing());
+  const [notice, approval] = [noticeFor(form, { channel: 'native_question', ...shown }), approvalOf(form, { at: NOW })];
+  assert.equal(released(form, [notice, approval]).ok, true);
+  assert.equal(released(form, [notice]).code, 'approval_required');
+  assert.equal(released(form, [notice, approval], { now: NOW + 10_000 }).ok, true);
+  assert.equal(released(form, [notice, approval], { now: NOW + 10_001 }).code, 'notice_missing');
+});
+
 test('a host on which no channel was observed gets none, and so starts nothing', () => {
   const form = sealedOf();
-  assert.deepEqual(Object.keys(channelsOf(TERMINAL)), ['repeated_progress']);
+  assert.deepEqual(Object.keys(channelsOf(TERMINAL)), ['repeated_progress', 'native_question']);
+  assert.deepEqual(Object.keys(channelsOf({ client: null, surface: 'declared' })), ['declared_progress'], 'no program is a person');
   const others = [
     { client: 'claude-code', surface: 'vscode' }, { client: 'claude-code', surface: 'desktop' }, { client: 'xcode', surface: 'terminal' }, { client: 'codex', surface: 'terminal' }, { client: 'Claude-Code', surface: 'terminal' },
     { client: 'claude-code' }, { surface: 'terminal' }, { client: null, surface: 'unknown' }, { client: 'claude-code', surface: 'declared' }, { surface: 'declared' }, {}, { client: undefined, surface: undefined }, { client: 'constructor', surface: 'constructor' },

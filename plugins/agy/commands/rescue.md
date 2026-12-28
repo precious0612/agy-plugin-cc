@@ -22,8 +22,8 @@ Arguments: `$ARGUMENTS`
 
    - The task text goes in word for word, without the flags. When it needs facts from this session, such as an error message or what was tried before, they go into `context`, never a secret.
    - `--model <model>` and `--effort <level>` go into `"options"`.
-   - To go on with the attempt `n` of the task `id`, leave out `rights` and add `"task": {"id": "<id>", "attempt": <n + 1>}, "resume": <n>`. When the answer names another number for the next attempt, use that one.
-4. When the answer holds the field `approve`, nothing has started yet. Call the tool `approve` once with exactly this field, and change no word of it. The user is asked about it. When they decline, say that nothing started, and stop.
+   - To go on with the attempt `n` of the task `id`, add `"task": {"id": "<id>", "attempt": <n + 1>}, "resume": <n>`. When reading is enough this time, `rights` is `{"read": ["./"], "write": [], "commands": false}`, whatever the earlier attempt was allowed. When the answer names another number for the next attempt, use that one.
+4. When the answer holds the field `approve`, nothing has started yet. Call the tool `approve` once with exactly this field, and change no word of it. The user is asked about it. When they decline, say that nothing started, and stop. When the start is refused with the code `approval_required`, nobody can be asked here: offer to let agy look for the cause and propose the change instead, with the right to read only.
 5. With `--background`, name the task and say that `/agy:status` shows how it stands and `/agy:result` its answer. Then stop.
 6. Call `wait` with the `task` from the answer, again and again, until `isOver` is true.
 7. Call `result` for the task and show it. When its field `changes` is not null, name each changed file and every problem in it, then call `result` once more with `"of": "patch"` and show the patch. Say that these changes exist only in the copy.

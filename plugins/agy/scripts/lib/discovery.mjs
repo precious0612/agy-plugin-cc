@@ -5,7 +5,7 @@ import { GUARANTEES, UNSUPPORTED, abilitiesFor, optionsFor } from './abilities.m
 import { PARTS, partsAfter } from './diagnosis.mjs';
 import { PROTOCOL, TEXT_LIMIT } from './request.mjs';
 import { HANDSHAKE_VERSIONS, REQUEST_VERSION } from './mcp-rule.mjs';
-import { asksAPerson } from './notice-channels.mjs';
+import { QUESTION } from './notice-channels.mjs';
 import { KEYWORDS } from './schema-check.mjs';
 
 /**
@@ -55,7 +55,7 @@ export const noticeOf = ({ channels }) => (channels.length > 0
   ? { channels, promise: 'A notice is sent where the user can see it before the action starts. Nobody can tell whether it was read.' }
   : { channels, promise: 'No way to show a notice was observed on this host, so nothing that needs one starts from here.' });
 
-const approvalOn = (host) => (asksAPerson(host)
+const approvalOn = ({ channels }) => (channels.includes(QUESTION)
   ? { isPossible: true, promise: 'This host asks the user about every call of approve. No other text, field or program counts as an approval.' }
   : { isPossible: false, promise: 'Nobody can be asked on this host, so what needs an approval does not start from here.' });
 
@@ -74,7 +74,7 @@ export const describe = (situation, operations) => {
     protocol: { request: PROTOCOL, transport: [REQUEST_VERSION, ...HANDSHAKE_VERSIONS] },
     grants: 'nothing',
     installation: installationOf(situation),
-    host: { ...host, isGuarded: situation.isGuarded, notice: noticeOf(situation), approval: approvalOn(host) },
+    host: { ...host, isGuarded: situation.isGuarded, notice: noticeOf(situation), approval: approvalOn(situation) },
     system: { ...system, confinement: confinementOf(confinement) },
     backend: {
       name: 'agy',

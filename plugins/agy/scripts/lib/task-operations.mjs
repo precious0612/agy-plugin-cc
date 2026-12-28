@@ -11,7 +11,7 @@ import { CLAIM_MS, presentProblem } from './grant.mjs';
 import { spawnSupervisor, startJob } from './job-start.mjs';
 import { secondsOf } from './job-supervisor.mjs';
 import { openJournal, taskKeysIn } from './journal.mjs';
-import { asksAPerson, channelsOf } from './notice-channels.mjs';
+import { QUESTION, channelsOf } from './notice-channels.mjs';
 import { approvalFor, noticeFor } from './notice-text.mjs';
 import { keepForm } from './prepared-form.mjs';
 import { isStillRunning } from './process.mjs';
@@ -36,6 +36,7 @@ const TELL_AGAIN_MS = 5000;
 const MOST_LISTED = 20;
 const MOST_WAITING = 20;
 const AS_START_GAVE_IT = 'Submit the request with start, then call approve with exactly what the answer gives for it.';
+const NOTHING_DONE = Object.freeze({ recorded: false, taskRan: false, textReached: 'no' });
 
 /** How long a caller waits when it names no time, and at most, in seconds. */
 export const WAIT = Object.freeze({ usual: 50, most: 600 });
@@ -161,14 +162,17 @@ export const openTasks = (situation, port = {}) => {
   };
 
   // A refusal knows only what this call did. An earlier or a faster one can have started the same attempt, which status tells.
-  const notStarted = (refusal, recorded = false) => ({ ...refusal, thisCall: { recorded, taskRan: false, textReached: 'no' } });
+  const notStarted = (refusal, recorded = false) => ({ ...refusal, thisCall: { ...NOTHING_DONE, recorded } });
 
-  // Shows the notice of a start, and keeps the request with it.
-  const announced = async ({ request, form }, call, { waits = false } = {}) => {
-    const { lines, facts } = noticeFor(form, { language: situation.language, labels: request.labels, seconds: secondsOf(form), waits });
-    const shown = await shownThrough(lines, call);
-    if (!shown.ok) return notStarted(shown);
+  // Notes that a person saw what an action does, and, where the host asked for it, that the person approved it.
+  const noteShown = (journal, form, action, { name, at, evidence }) => {
+    const about = { form: form.digest, action };
+    const noted = journal.append(() => ({ record: { kind: 'notice', ...about, channel: name, at, evidence } }));
+    return noted.ok && name === QUESTION ? journal.append(() => ({ record: { kind: 'approval', ...about, source: 'native_prompt', at: now() } })) : noted;
+  };
 
+  // Starts a request whose notice was shown.
+  const launched = async ({ request, form }, verdict, shown, lines) => {
     // WHY: the records of a task are written only now, because writing them is an effect of its own that the notice comes before.
     const open = opened(true);
     if (!open.ok) return notStarted(open);
@@ -176,39 +180,51 @@ export const openTasks = (situation, port = {}) => {
     const journal = journalOf(state, form.task.key);
     const kept = keepForm(journal, form, { now });
     if (!kept.ok) return notStarted(kept);
-    const noted = journal.append(() => ({ record: { kind: 'notice', form: form.digest, action: RUN, channel: shown.name, at: shown.at, evidence: shown.evidence } }));
-    return noted.ok ? { ok: true, attempt: { state, journal, form }, notice: { lines, facts } } : notStarted(noted, true);
-  };
-
-  const launched = async (planned, verdict, call) => {
-    const told = await announced(planned, call);
-    if (!told.ok) return told;
-    const { request: { text, context, outputSchema }, form } = planned;
-    const { state, journal } = told.attempt;
+    const noted = noteShown(journal, form, RUN, shown);
+    if (!noted.ok) return notStarted(noted, true);
+    const { text, context, outputSchema } = request;
     const started = await startJob({ situation, state, journal, form, texts: { text, context, outputSchema }, verdict }, { env, now, spawn, channels });
     // A second call for the same attempt can have been faster. Then this one started nothing, whatever refused it, and the task stands as the other one left it.
     const after = journal.look();
     const isOfOther = started.code !== 'start_failed' && after.ok && after.view.runs.some(({ attempt }) => attempt === form.task.attempt);
     if (!started.ok && !isOfOther) return notStarted(started, true);
-    return { ...await reported(told.attempt), isNew: started.ok, announced: told.notice };
+    const { facts } = announcementOf({ request, form });
+    return { ...await reported({ state, journal, form }), isNew: started.ok, announced: { lines, facts } };
   };
+
+  const announcementOf = ({ request, form }) => noticeFor(form, { language: situation.language, labels: request.labels, seconds: secondsOf(form) });
 
   const start = async ({ request: raw, verdict = null }, call) => {
     const planned = plan({ request: raw, verdict });
     if (planned.refusal) return notStarted(planned.refusal);
     const { form } = planned;
     if (planned.isStarted) return { ...await reported(found(form.task)), isNew: false };
-    if (form.needsApproval.length === 0) return launched(planned, verdict, call);
-    const told = await announced(planned, call, { waits: true });
-    if (!told.ok) return told;
-    const { id, attempt } = form.task;
-    hold(form.digest, { request: { ...raw, task: { id, attempt } }, verdict });
-    return { ...await reported(told.attempt), isNew: false, approve: approvalFor(form, situation.language), announced: told.notice };
+    if (form.needsApproval.length > 0) return waitingFor(form, { request: raw, verdict });
+    const { lines } = announcementOf(planned);
+    const shown = await shownThrough(lines, call);
+    return shown.ok ? launched(planned, verdict, shown, lines) : notStarted(shown);
   };
 
-  // Takes the word of the person: this call came in, and the host lets it through only after a click.
-  const approve = async (approved, call) => {
-    if (!asksAPerson(situation.host)) return notStarted(refuse('approval_required', 'Nobody can be asked on this host, so no call counts as an approval.', 'Submit without that right, or submit the task from a terminal of Claude Code.'));
+  // WHY: until the person has decided, nothing is noted. So a request that is declined leaves nothing behind, and nothing that happens meanwhile can go unnoticed by the checks of its start.
+  const waitingFor = (form, { request, verdict }) => {
+    const { id, attempt } = form.task;
+    hold(form.digest, { request: { ...request, task: { id, attempt } }, verdict });
+    return {
+      ok: true,
+      state: 'waiting',
+      code: 'approval_required',
+      reason: `A person must approve: ${form.needsApproval.join(', ')}. Nothing was started or noted.`,
+      remedy: 'Call approve with exactly the field approve of this answer. The host asks the user about it.',
+      task: { id, attempt },
+      approve: approvalFor(form, situation.language),
+      thisCall: NOTHING_DONE,
+    };
+  };
+
+  // This call came in, and the host lets it through only after a person saw its whole input and confirmed it.
+  const approve = async (approved, { signal }) => {
+    if (!Object.hasOwn(channels, QUESTION)) return notStarted(refuse('approval_required', 'Nobody can be asked on this host, so no call counts as an approval.', 'Submit without that right, or submit the task from a terminal of Claude Code.'));
+    const shown = { name: QUESTION, ...await channels[QUESTION].show(approved.allows, { now }) };
     const input = waiting.get(approved.version);
     if (input === undefined) return notStarted(refuse('request_changed', 'No request of this version waits here for an approval.', AS_START_GAVE_IT));
     const planned = plan(input);
@@ -216,11 +232,8 @@ export const openTasks = (situation, port = {}) => {
     const { form } = planned;
     if (planned.isStarted) return { ...await reported(found(form.task)), isNew: false };
     if (!isDeepStrictEqual(approved, approvalFor(form, situation.language))) return notStarted(refuse('request_changed', 'What was shown for the approval is not what the request may do.', AS_START_GAVE_IT));
-    const attempt = found(form.task);
-    if (!attempt.ok) return notStarted(attempt);
-    const noted = attempt.journal.append(() => ({ record: { kind: 'approval', form: form.digest, action: RUN, source: 'native_prompt', at: now() } }));
-    if (!noted.ok) return notStarted(noted, true);
-    const answer = await launched(planned, input.verdict, call);
+    if (signal.aborted) return notStarted(refuse('cancelled', 'The call was given up before the start.'));
+    const answer = await launched(planned, input.verdict, shown, approved.allows);
     if (answer.ok) waiting.delete(approved.version);
     return answer;
   };

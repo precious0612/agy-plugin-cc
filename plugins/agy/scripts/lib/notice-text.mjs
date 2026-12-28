@@ -73,37 +73,43 @@ const inSeries = (comma, ...parts) => parts.filter((part) => part !== null).join
 
 const PHRASES = Object.freeze({
   en: Object.freeze({
-    files: (project) => `agy reads a copy of ${project}: no changes, web or commands; no secrets or ignored files.`,
+    files: (project, isNamed) => `agy reads a copy of ${project}: no changes, web or commands; no secrets${isNamed ? '' : ' or ignored files'}.`,
     changes: (project) => `agy reads a copy of ${project} and what changed: no edits, web or commands; no secrets.`,
-    edits: (project) => `agy edits a copy of ${project}, not the project itself: no web or commands; no secrets.`,
+    edits: (project, seesChanges) => `agy edits a copy of ${project}, not the project itself${seesChanges ? ', and sees what changed' : ''}: no web or commands; no secrets.`,
     text: 'agy answers a text task: no files, no web, no commands.',
     command: (line) => `Then runs offline in a copy: ${line}`,
-    more: ({ task, role, model, effort, minutes, goesOn, waits }) => {
+    more: ({ task, role, model, effort, minutes, goesOn }) => {
       const how = inSeries(', ', model ?? 'default model', effort, goesOn ? 'resumed' : null, `${minutes} min`);
-      return `Goes to its model service. Task ${task}${inBrackets(' (', role, ')')}, ${how}. ${waits ? 'Needs your approval.' : 'Starts now.'}`;
+      return `Goes to its model service. Task ${task}${inBrackets(' (', role, ')')}, ${how}. Starts now.`;
     },
     allows: Object.freeze({
       read: (project, entry) => `agy reads in a copy of ${project}, and its model service gets what it reads: ${entry}`,
+      readAll: 'everything except secrets and files that git ignores',
+      named: (entry) => `${entry} (also if git ignores it)`,
+      changes: ({ scope, base }) => `Both also get what changed there ${base === null ? { auto: 'since the last commit or since this branch began', uncommitted: 'since the last commit', branch: 'since this branch began' }[scope] : `since this branch left ${base}`}, with earlier and deleted content.`,
       write: (project, entry) => `agy changes in that copy, not in ${project} itself: ${entry}`,
+      writeAll: 'everything',
       commands: (line) => `The plugin then runs in a second copy, without a network: ${line}`,
-      all: 'everything',
     }),
   }),
   zh: Object.freeze({
-    files: (project) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥与被忽略的文件。`,
+    files: (project, isNamed) => `agy 将读取 ${project} 的副本：只读，不联网查资料，不执行命令；不含密钥${isNamed ? '' : '与被忽略的文件'}。`,
     changes: (project) => `agy 将读取 ${project} 的副本与改动内容：只读，不联网查资料，不执行命令；不含密钥。`,
-    edits: (project) => `agy 将修改 ${project} 的副本，不改项目本身：不联网查资料，不执行命令；不含密钥。`,
+    edits: (project, seesChanges) => `agy 将修改 ${project} 的副本${seesChanges ? '并查看改动内容' : ''}，不改项目本身：不联网查资料，不执行命令；不含密钥。`,
     text: 'agy 将处理一段文字：不读文件，不联网查资料，不执行命令。',
     command: (line) => `随后在副本中离线运行：${line}`,
-    more: ({ task, role, model, effort, minutes, goesOn, waits }) => {
+    more: ({ task, role, model, effort, minutes, goesOn }) => {
       const how = inSeries('，', model ?? '默认模型', effort, goesOn ? '续接' : null, `最长 ${minutes} 分钟`);
-      return `内容会发给它的模型服务。任务 ${task}${inBrackets('（', role, '）')}，${how}。${waits ? '需要你批准。' : '即将开始。'}`;
+      return `内容会发给它的模型服务。任务 ${task}${inBrackets('（', role, '）')}，${how}。即将开始。`;
     },
     allows: Object.freeze({
       read: (project, entry) => `agy 读取 ${project} 的副本，读到的内容会发给它的模型服务：${entry}`,
+      readAll: '除密钥和 git 忽略的文件以外的全部内容',
+      named: (entry) => `${entry}（即使被 git 忽略）`,
+      changes: ({ scope, base }) => `两者还会得到这些文件的改动，包括旧内容和已删除的内容，范围：${base === null ? { auto: '自上次提交或分支建立以来', uncommitted: '自上次提交以来', branch: '自分支建立以来' }[scope] : `自分支离开 ${base} 以来`}。`,
       write: (project, entry) => `agy 修改这个副本，不改 ${project} 本身：${entry}`,
+      writeAll: '全部',
       commands: (line) => `之后插件在第二个副本中断网运行：${line}`,
-      all: '全部',
     }),
   }),
 });
@@ -111,37 +117,50 @@ const PHRASES = Object.freeze({
 const projectOf = ({ workspace }) => (workspace === '' ? null : workspace.slice(workspace.lastIndexOf('/') + 1));
 
 /**
- * Writes what a person approves with a task: everything that it may do, one line for each file, folder and command.
+ * Writes what a person approves with a task: everything that it may do and that leaves the machine, one line for each file, folder and command.
  *
  * WHY: the host shows these lines in its question. They stand there in full, because what is cut off nobody has approved.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
  * @param {'en' | 'zh'} language - The language of the person.
- * @returns {{task: {id: string, attempt: number}, version: string, allows: string[]}} The task, the digest of exactly this request, and the lines.
+ * @returns {{action: 'run', task: {id: string, attempt: number}, version: string, allows: string[]}} The action, the task, the digest of exactly this request, and the lines.
  */
 export const approvalFor = (form, language) => {
-  const { task: { id, attempt }, effective, commands, digest } = form;
+  const { task: { id, attempt }, effective, named: byName, changes, commands, digest } = form;
   const { allows } = PHRASES[language];
   const project = projectOf(form);
-  const places = (right) => effective[right].map((entry) => allows[right](project, entry === './' ? allows.all : entry));
-  return { task: { id, attempt }, version: digest, allows: [...places('read'), ...places('write'), ...commands.map(allows.commands)] };
+  // What the request named itself is read although git ignores it. It can lie inside of a folder that covers it.
+  const plain = effective.read.filter((entry) => !byName.includes(entry)).map((entry) => (entry === './' ? allows.readAll : entry));
+  return {
+    action: 'run',
+    task: { id, attempt },
+    version: digest,
+    allows: [
+      ...[...plain, ...byName.map(allows.named)].map((entry) => allows.read(project, entry)),
+      ...(changes === null ? [] : [allows.changes(changes)]),
+      ...effective.write.map((entry) => allows.write(project, entry === './' ? allows.writeAll : entry)),
+      ...commands.map(allows.commands),
+    ],
+  };
 };
 
 /**
  * Writes the notice of a start.
  *
  * @param {import('./submission.mjs').SealedForm} form - The sealed form.
- * @param {{language: 'en' | 'zh', labels: {role?: string, client?: string}, seconds: number, waits?: boolean}} around - The language, the names for display, the time limit that holds, and whether a person must approve before the start.
+ * @param {{language: 'en' | 'zh', labels: {role?: string, client?: string}, seconds: number}} around - The language, the names for display and the time limit that holds.
  * @returns {{lines: string[], facts: object}} The lines, and the facts, in which nothing that agy has not said yet is given as known.
  */
-export const noticeFor = (form, { language, labels, seconds, waits = false }) => {
+export const noticeFor = (form, { language, labels, seconds }) => {
   const { task, effective, options, resume, caller, digest, template, changes, commands } = form;
   const project = projectOf(form);
   const phrases = PHRASES[language];
   const role = labels.role ?? template;
   const isEditing = isGranted(effective.write);
-  const whenReading = changes === null ? phrases.files : phrases.changes;
-  const aboutFiles = isEditing ? phrases.edits : whenReading;
+  const aboutFiles = (name) => {
+    if (isEditing) return phrases.edits(name, changes !== null);
+    return changes === null ? phrases.files(name, form.named.length > 0) : phrases.changes(name);
+  };
   const details = (length) => ({
     task: `${named(task.id, length.id)}.${task.attempt}`,
     role: role === null ? null : named(role, length.name),
@@ -149,7 +168,6 @@ export const noticeFor = (form, { language, labels, seconds, waits = false }) =>
     effort: options.effort ?? null,
     minutes: Math.ceil(seconds / 60),
     goesOn: resume !== null,
-    waits,
   });
   return {
     lines: [isGranted(effective.read) ? fitted(({ name }) => aboutFiles(named(project, name))) : phrases.text, ...commands.map((line) => phrases.command(line)), fitted((length) => phrases.more(details(length)))],
@@ -170,7 +188,7 @@ export const noticeFor = (form, { language, labels, seconds, waits = false }) =>
       unknown: ['the version of agy', 'the model that answers', 'which files the agent will read'],
       commands: commands.length === 0 ? 'none' : { lines: commands, by: 'the plugin itself, one after the other, once agy has given its answer', in: 'a second copy of the approved files', network: 'none' },
       limitSeconds: seconds,
-      continuation: waits ? 'It waits until a person approves it.' : 'It starts by itself after this notice.',
+      continuation: 'It starts by itself after this notice.',
     },
   };
 };

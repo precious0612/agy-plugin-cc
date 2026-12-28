@@ -66,7 +66,7 @@ const OPERATIONS = Object.freeze([
     description: 'Starts a task that waits for the approval of a person. The host asks the user about this call each time and shows its input. Pass on exactly the field approve of the answer of start, and change no word of it. Nothing else counts as an approval.',
     effect: 'starts_agy',
     asks: true,
-    inputSchema: form({ task: TASK_SCHEMA, version: { type: 'string' }, allows: { type: 'array', items: { type: 'string' } } }, ['task', 'version', 'allows']),
+    inputSchema: form({ action: { enum: ['run'] }, task: TASK_SCHEMA, version: { type: 'string' }, allows: { type: 'array', items: { type: 'string' } } }, ['action', 'task', 'version', 'allows']),
     carryOut: ({ tasks }, input, call) => tasks.approve(input, call),
   },
   {

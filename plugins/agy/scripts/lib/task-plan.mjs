@@ -9,7 +9,7 @@ import { BACKEND_RIGHTS, GUARANTEES, OPTIONS } from './abilities.mjs';
 import { attemptProblem, conversationFor } from './attempt-rule.mjs';
 import { authorize } from './authorize.mjs';
 import { readyFor } from './job-start.mjs';
-import { asksAPerson, channelsOf } from './notice-channels.mjs';
+import { QUESTION, channelsOf } from './notice-channels.mjs';
 import { basisOf, mayUse, wasStartedHere } from './record-trust.mjs';
 import { refuse } from './refusal.mjs';
 import { rememberedLimits } from './remembered-limits.mjs';
@@ -75,18 +75,12 @@ const originOf = (request, workspaces, state, look, env) => {
   return goesOn.ok ? { ok: true, workspace, from, conversation: goesOn.conversation } : goesOn;
 };
 
-// WHY: no host tells its mode to a server. So it counts as one that nobody knows, and allows nothing that changes something. Where a person confirms each such call, a hook of the plugin keeps plan mode out.
-const modeOf = ({ binding, host }) => {
-  if (binding.instance.kind !== 'host') return 'none';
-  return asksAPerson(host) ? 'asked' : 'unknown';
-};
-
-const decisionOn = (request, situation, remembered, from) => {
-  const { binding, confinement } = situation;
-  const { limits, policy } = binding.instance;
+const decisionOn = (request, { binding, confinement }, remembered, from) => {
+  const { kind, limits, policy } = binding.instance;
   return authorize(request, {
     limits: { installation: limits, caller: limits, remembered, parent: null },
-    hostMode: modeOf(situation),
+    // WHY: no host tells its mode to a server. A host has no protected policy, so a person must approve everything there that changes something, and the hook of the plugin refuses that in plan mode.
+    hostMode: kind === 'host' ? 'asked' : 'none',
     backend: { confined: confinement.ok, rights: BACKEND_RIGHTS, guarantees: GUARANTEES },
     predecessor: from === null ? null : { rights: from.effective, named: from.named },
     policy,
@@ -101,9 +95,9 @@ const unprovenWrite = ({ resume }, { effective }, { look, state, now }) => {
 };
 
 // What nobody could give at this place. Without this look, the user would see the notice of a start that is refused right after it.
-const withoutAnswer = ({ needsApproval }, channels, host) => {
-  if (Object.keys(channels).length === 0) return refuse('notice_missing', 'No verified channel can show a notice on this host.', 'Start it from a host on which such a channel was observed to work.');
-  if (needsApproval.length === 0 || asksAPerson(host)) return null;
+const withoutAnswer = ({ needsApproval }, channels) => {
+  if (needsApproval.length === 0) return Object.keys(channels).length > 0 ? null : refuse('notice_missing', 'No verified channel can show a notice on this host.', 'Start it from a host on which such a channel was observed to work.');
+  if (Object.hasOwn(channels, QUESTION)) return null;
   return refuse('approval_required', `A person must approve: ${needsApproval.join(', ')}. Nobody can be asked on this host.`, 'Submit without it, submit it from a terminal of Claude Code, or have the administrator allow it in the field standing of an instance file that only the administrator can change.');
 };
 
@@ -149,9 +143,9 @@ export const planTask = (situation, { request: raw, verdict = null }, { env, now
   // What was started before needs no check any more: the same request only gives the task as it stands.
   if (isKnown && look.view.runs.some((run) => run.attempt === attempt)) return { ...against(null, form), isStarted: true };
   if (look.view.cancelled.includes(attempt)) return against(refuse('cancelled', 'This attempt was cancelled.'), form);
-  const problem = isKnown ? null : attemptProblem(look, form);
+  const problem = attemptProblem(look, form);
   if (problem) return against(problem, form);
   const ready = readyFor(form, { situation, state, verdict, env, moment: now() });
   if (!ready.ok) return against(ready, form);
-  return against(withoutAnswer(form, channels, situation.host), form);
+  return against(withoutAnswer(form, channels), form);
 };

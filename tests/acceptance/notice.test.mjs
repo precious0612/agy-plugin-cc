@@ -82,7 +82,7 @@ test(nameOf('S3-09'), async (t) => {
 
 test(nameOf('S3-10'), () => {
   const around = (language, labels = {}) => ({ language, labels, seconds: 1800 });
-  const plain = sealedOf({ rights: { read: ['src/'] }, context: 'c' });
+  const plain = sealedOf({ rights: { read: ['./'] }, context: 'c' });
   const { lines, facts } = noticeFor(plain, around('en'));
   assert.deepEqual(lines, ['agy reads a copy of workspace-a: no changes, web or commands; no secrets or ignored files.', 'Goes to its model service. Task task-1.1, default model, 30 min. Starts now.']);
   assert.deepEqual([facts.recipients, facts.excluded.length], [[{ service: 'the model service of agy', receives: ['the task text', 'the context', 'the approved files that the agent reads'] }], 4]);

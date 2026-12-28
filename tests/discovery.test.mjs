@@ -71,7 +71,7 @@ test('the installation comes from the start alone, and nothing else is tried', (
 test('only a surface where a notice was seen, or an owner who answers for the display, gives a way to show one', (t) => {
   const { base, start, env } = hostOf(t);
   const on = (CLAUDE_CODE_ENTRYPOINT) => { const { host, channels } = start({ env: { ...env, CLAUDE_CODE_ENTRYPOINT } }); return [host.surface, channels]; };
-  assert.deepEqual(['cli', 'claude-vscode', 'sdk-cli', 'CLI', '', undefined].map(on), [['terminal', ['repeated_progress']], ['vscode', []], ['unknown', []], ['unknown', []], ['unknown', []], ['unknown', []]]);
+  assert.deepEqual(['cli', 'claude-vscode', 'sdk-cli', 'CLI', '', undefined].map(on), [['terminal', ['repeated_progress', 'native_question']], ['vscode', []], ['unknown', []], ['unknown', []], ['unknown', []], ['unknown', []]]);
   const declared = start({ args: ['--instance', fileOf(base, { showsNotices: true })], env: { CLAUDE_CODE_ENTRYPOINT: 'cli' } });
   assert.deepEqual([declared.host, declared.channels], [{ client: null, surface: 'declared' }, ['declared_progress']]);
 });
@@ -156,11 +156,10 @@ test('a check tells what a request would get and who receives what, and that it 
   const review = await checked(start(), { text: '', context: 'c', template: 'review', rights: { read: ['./'] } });
   assert.deepEqual([review.wouldStart, review.grant.tools], [true, ['read_file']]);
   assert.deepEqual(review.grant.recipients[0].receives, ['the task text', 'the context', 'the approved files that the agent reads', 'what changed in them, with their earlier content']);
-  // The host does not tell its mode to a server, so nothing that changes something rests on it.
-  for (const rights of [{ write: ['src/'] }, { commands: true }]) {
-    const changing = await checked(start(), { rights });
-    assert.deepEqual([changing.wouldStart, changing.grant, changing.refusal.code], [false, null, 'plan_mode']);
-    assert.match(changing.refusal.reason, /^The mode of the host, which this version does not know,/);
+  // What changes something needs a person, and this surface of the host is not known to ask one.
+  for (const rights of [{ read: ['src/'], write: ['src/'] }, { read: ['src/'], commands: true }]) {
+    const changing = await checked(start(), { rights, ...(rights.commands ? { commands: ['ls'] } : {}) });
+    assert.deepEqual([changing.wouldStart, changing.refusal.code, changing.refusal.reason], [false, 'approval_required', `A person must approve: ${rights.commands ? 'commands' : 'write'}. Nobody can be asked on this host.`]);
   }
   assert.deepEqual(everythingIn(base), before);
 });

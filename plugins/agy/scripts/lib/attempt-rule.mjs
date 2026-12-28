@@ -24,7 +24,7 @@ const isSameWork = (one, other) => {
 };
 
 /**
- * Finds the reason why a request that is new to a task cannot become its next attempt.
+ * Finds the reason why a request that was not started yet cannot become the next attempt of a task, or go on being it.
  *
  * @param {{view: import('./task-records.mjs').TaskView, records: import('./task-records.mjs').TaskRecord[]}} look - What the records of the task say.
  * @param {import('./submission.mjs').SealedForm} form - The sealed request.
@@ -33,8 +33,12 @@ const isSameWork = (one, other) => {
 export const attemptProblem = ({ view, records }, form) => {
   const { id, attempt } = form.task;
   if (view.forms.some(({ task }) => spellingConflict(task.id, id))) return refuse('invalid_request', 'The task id differs from an earlier one only in the size of its letters.');
-  if (formOf(view, attempt)) return refuse('request_conflict', 'This attempt of the task was submitted with another request, or the installation has changed since.');
-  const next = Math.max(0, ...view.forms.map(({ task }) => task.attempt)) + 1;
+  const known = formOf(view, attempt);
+  if (known && known.digest !== form.digest) return refuse('request_conflict', 'This attempt of the task was submitted with another request, or the installation has changed since.');
+  const last = Math.max(0, ...view.forms.map(({ task }) => task.attempt));
+  // WHY: what a later attempt did in the same conversation was not looked at when this one was submitted.
+  if (known) return attempt === last ? null : refuse('record_conflict', `Attempt ${last} of this task exists already, so this one does not start any more.`, 'Submit the work as the next attempt.');
+  const next = last + 1;
   if (attempt !== next) return refuse('record_conflict', `The next attempt of this task has the number ${next}.`, 'Submit it with this number.');
   if (isAtWork(view)) return refuse('task_busy', 'An earlier attempt of this task is still at work, or nobody knows how it ended.');
   const answered = view.forms.find((one) => isSameWork(one, form) && endOfAttempt(records, one.task.attempt)?.outcome === 'completed');

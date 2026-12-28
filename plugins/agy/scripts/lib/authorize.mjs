@@ -10,7 +10,7 @@ import { NO_RIGHTS, RIGHT_NAMES, exceeding, meetRights, pathCovers, rightsProble
  *
  * @typedef {object} Circumstances
  * @property {Record<'installation' | 'caller' | 'remembered' | 'parent', import('./rights.mjs').Rights | null>} limits - The limit of the installation, of the caller, of what the installation once declared, and of a parent task. Only the last two may be null, which states that there is none.
- * @property {string} hostMode - The permission mode of the host; `none` for a caller without modes, and `asked` for a host that lets a change through only after a person confirmed that very call.
+ * @property {string} hostMode - The permission mode of the host; `none` for a caller without modes, and `asked` where a person decides on each change and the host keeps plan mode out.
  * @property {{confined: boolean, rights: import('./rights.mjs').Rights, guarantees: string[]}} backend - What the backend can do here and which guarantees something enforces.
  * @property {{rights: import('./rights.mjs').Rights, named: readonly string[]} | null} predecessor - The recorded rights of the attempt that the request resumes, and the files and folders that it named.
  * @property {{trusted: boolean, standing: import('./rights.mjs').Rights, narrower: boolean}} policy - Whether the policy of the installation is protected, which rights it grants without a question, and whether it accepts less than asked.
