@@ -93,7 +93,8 @@ const misnamedIn = ({ workspace, effective }) => onDisk(() => {
     const found = lstatSync(join(workspace, one).replace(/\/$/, ''), { throwIfNoEntry: false });
     return found !== undefined && found.isDirectory() !== one.endsWith('/');
   });
-  return entry === undefined ? null : refuse('invalid_request', `The right to write names ${entry}, which is ${entry.endsWith('/') ? 'no' : 'a'} folder.`, 'Name a folder with a slash at the end, like src/, and a file without one.');
+  if (entry === undefined) return null;
+  return refuse('invalid_request', `The right to write names ${entry}, which is ${entry.endsWith('/') ? 'no' : 'a'} folder.`, 'Name a folder with a slash at the end, like src/, and a file without one.');
 }, 'view_unavailable', 'A place that the task may change');
 
 // What would stop the supervisor later, as far as the files and the environment show it. The supervisor looks at the rules of the user again.
