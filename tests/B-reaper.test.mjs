@@ -394,7 +394,9 @@ test('IT3 check Reaper lease: a lease left by a killed reaper is replaced after 
   writeAtomic(join(runtime.stateRoot, 'workspaces', key, 'leases', 'reaper.json'), {
     schemaVersion: 1, name: 'reaper', jobId: null, reaperId: 'reaper-killed', sessionId: null, workspaceKey: key, holder: stale, takenAt: new Date(Date.now() - 5000).toISOString(),
   });
-  process.kill(readJson(join(dir, 'launch.json')).workerPid, 'SIGKILL');
+  const workerPid = readJson(join(dir, 'launch.json')).workerPid;
+  process.kill(workerPid, 'SIGKILL');
+  assert.ok(await waitFor(() => !alive(workerPid), 5000));
   const run = reap(runtime, key, jobId);
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(readJson(join(dir, 'reap-drain.json')).survivors, []);
@@ -406,7 +408,9 @@ test('IT3 check Reaper lease: two reapers started together never write a record 
   const runtime = bRuntime(t, { fixture: '1.5.25/B-tool-group', shorter: FAST });
   const { dir, jobId } = launchReview(runtime);
   await toolRunning(dir);
-  process.kill(readJson(join(dir, 'launch.json')).workerPid, 'SIGKILL');
+  const workerPid = readJson(join(dir, 'launch.json')).workerPid;
+  process.kill(workerPid, 'SIGKILL');
+  assert.ok(await waitFor(() => !alive(workerPid), 5000));
   const args = ['reap', '--state-root', runtime.stateRoot, '--workspace', requestOf(dir).workspaceKey, '--job', jobId];
   const reapers = [startNode(COMPANION, args, { env: runtime.env, stdio: 'ignore' }), startNode(COMPANION, args, { env: runtime.env, stdio: 'ignore' })];
   await Promise.all(reapers.map((reaper) => new Promise((resolve) => reaper.once('exit', resolve))));
@@ -423,7 +427,9 @@ test('IT3 check Busy reaper: a second start leaves a request that the holder ser
   await toolRunning(second.dir);
   assert.ok(await waitFor(() => readJson(join(busy.dir, 'state.json'))?.phase === 'review', 10_000));
   const key = requestOf(busy.dir).workspaceKey;
-  for (const job of [busy, second]) process.kill(readJson(join(job.dir, 'launch.json')).workerPid, 'SIGKILL');
+  const workerPids = [busy, second].map((job) => readJson(join(job.dir, 'launch.json')).workerPid);
+  for (const workerPid of workerPids) process.kill(workerPid, 'SIGKILL');
+  for (const workerPid of workerPids) assert.ok(await waitFor(() => !alive(workerPid), 5000));
   createExclusive(join(busy.dir, 'reap.json'), { schemaVersion: 1, state: 'failed', failureClass: 'worker_lost', at: new Date().toISOString(), evidence: {} });
   const holder = startNode(COMPANION, ['reap', '--state-root', runtime.stateRoot, '--workspace', key, '--job', busy.jobId], { env: runtime.env, stdio: 'ignore' });
   assert.ok(await waitFor(() => readLease(runtime.stateRoot, { kind: 'reaper', workspaceKey: key, key: null }) && callsOf(runtime).some((call) => call.kind === 'signal'), 10_000), 'the holder is stopping the busy run');
@@ -455,14 +461,16 @@ test('IT3 check SessionStart reaper: a dead-worker entry starts the reaper, whic
   // WHY: the fake agy appends its call record only after spawn() returns, which can follow the census that saw the process.
   assert.ok(await waitFor(() => callsOf(runtime).some((call) => call.kind === 'child'), 5000), 'the fake recorded the child call');
   const tool = callsOf(runtime).find((call) => call.kind === 'child').pid;
-  process.kill(readJson(join(dir, 'launch.json')).workerPid, 'SIGKILL');
+  const workerPid = readJson(join(dir, 'launch.json')).workerPid;
+  process.kill(workerPid, 'SIGKILL');
+  assert.ok(await waitFor(() => !alive(workerPid), 5000));
   const started = Date.now();
   const hook = hookRun(runtime);
   assert.equal(hook.status, 0, hook.stderr);
   assert.ok(Date.now() - started < 5000, 'the hook returns within its timeout');
   assert.ok(await waitFor(() => readJson(join(dir, 'reap-drain.json')), 20_000), 'the reaper wrote reap-drain.json');
   assert.ok(await waitFor(() => !existsSync(join(runtime.stateRoot, 'live', `${jobId}.json`)), 5000), 'the reaper removed the live entry');
-  assert.equal(alive(agyPid) || alive(tool), false);
+  assert.ok(await waitFor(() => !alive(agyPid) && !alive(tool), 5000), 'agy and the tool process ended');
   assert.equal(callsOf(runtime).filter((call) => call.kind === 'stream').length, 1, 'no further agy run started');
   assert.deepEqual(await settleLeaks(runtime), []);
 });

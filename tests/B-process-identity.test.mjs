@@ -233,7 +233,6 @@ test('IT3 check Process identity: on Linux a zombie whose parent never collects 
   assert.doesNotThrow(() => process.kill(zombie, 0), 'the zombie still answers signal 0');
   assert.equal(pidAlive(zombie), false, 'the quick check counts the zombie as ended');
   assert.equal(pidAlive(process.pid), true, 'the quick check counts this process as alive');
-  assert.equal(alive(zombie), false, 'the runtime helper counts the zombie as ended');
   assert.deepEqual(await readIdentity(zombie), { status: 'gone' });
   const listed = (await census('linux')).entries.find((entry) => entry.identity.pid === zombie);
   assert.equal(listed, undefined, 'the census leaves the zombie out');

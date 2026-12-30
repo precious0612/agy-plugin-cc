@@ -121,7 +121,7 @@ test('IT3 check Stall: MCP servers that start before the first step join the led
   assert.ok(children.length > 0);
   for (const pid of children) assert.equal(ledger.find((entry) => entry.identity.pid === pid)?.origin, 'early', `pid ${pid}`);
   assert.ok(ledger.filter((entry) => entry.origin === 'early').length >= 2, 'the MCP child joined too');
-  assert.ok(ledger.filter((entry) => entry.origin === 'early').every((entry) => !alive(entry.identity.pid)), 'the group stop and containment ended the MCP processes');
+  assert.ok(await waitFor(() => ledger.filter((entry) => entry.origin === 'early').every((entry) => !alive(entry.identity.pid)), 5000), 'the group stop and containment ended the MCP processes');
   assert.deepEqual(drainOf(dir).survivors, []);
   assert.deepEqual(await settleLeaks(runtime), []);
 });

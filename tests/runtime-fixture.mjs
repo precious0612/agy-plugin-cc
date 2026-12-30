@@ -94,6 +94,7 @@ export const jobDirs = (stateRoot) => {
  */
 export const readJson = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined);
 
+// WHY: On Linux an ended process stays visible until it is collected, so a check that a process has ended must wait.
 /**
  * Polls a condition until it holds or the bound passes.
  *
@@ -108,27 +109,17 @@ export const waitFor = async (condition, boundMs) => {
 };
 
 /**
- * Checks liveness with signal 0 and checks for an exited process on Linux.
+ * Tells whether a process is alive.
  *
  * @param {number} pid - The process id.
- * @returns {boolean} True when signal 0 succeeds and Linux state does not show an exit or disappearance, or when signal 0 reports EPERM.
+ * @returns {boolean} True when the process exists.
  */
 export const alive = (pid) => {
   try {
     process.kill(pid, 0);
+    return true;
   } catch (error) {
     return error.code === 'EPERM';
-  }
-  if (process.platform !== 'linux') return true;
-
-  // WHY: signal 0 succeeds for an exited process that still has a /proc entry.
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const close = stat.lastIndexOf(')');
-    const state = close === -1 ? '' : stat.charAt(close + 2);
-    return state !== 'Z' && state !== 'X';
-  } catch (error) {
-    return error.code !== 'ENOENT' && error.code !== 'ESRCH';
   }
 };
 
