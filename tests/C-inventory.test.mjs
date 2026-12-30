@@ -139,7 +139,7 @@ test('IT4 check Fields of QA-13 (record): the settings summary holds enum values
 test('the parts name the user, agy plugin and workspace scopes with counts, sizes and digests', (t) => {
   const { home, cwd } = fixtureHome(t);
   const { record } = inventory('review', home, cwd);
-  assert.deepEqual(partAt(record, '~/.gemini/config/config.json').counts, { sharedAllow: 3 });
+  assert.deepEqual(partAt(record, '~/.gemini/config/config.json').counts, { sharedAllow: 3, sharedCommandAllow: 2 });
   assert.deepEqual(partAt(record, '~/.gemini/config/projects/').counts, { projectFiles: 2 });
   const shared = partAt(record, '~/.gemini/GEMINI.md');
   assert.deepEqual([shared.part, shared.sharedWithGeminiCli, shared.truncated], ['global rule', true, false]);

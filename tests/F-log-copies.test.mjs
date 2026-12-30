@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { reapWorkspace } from '../plugins/agy/scripts/lib/reaper.mjs';
 import { redact } from '../plugins/agy/scripts/lib/redact.mjs';
-import { ACTIVE, maskLogCopies } from '../plugins/agy/scripts/lib/redact-logs.mjs';
+import { ACTIVE, maskLogCopies, maskSelectiveProbeLog } from '../plugins/agy/scripts/lib/redact-logs.mjs';
 import { BASE_MS, SESSIONS, jobIdOf, makeViewRoot, writeJob } from './fixtures/state/G-view-fixtures.mjs';
 import { makeTempDir } from './helpers.mjs';
 import { jobDirs, makeRuntime, runCompanion, settleJobs } from './runtime-fixture.mjs';
@@ -50,21 +50,23 @@ test('a missing raw log yields no copy, and a second pass keeps the first copy',
   assert.equal(existsSync(join(dir, 'probe.log')), false);
 });
 
-test('the reaper masks probe-denied.log and removes the raw log after the worker dies', async (t) => {
+test('the reaper masks both raw probe names and removes them after the worker dies', async (t) => {
   const root = makeViewRoot(t);
   const id = jobIdOf('review', BASE_MS);
   const worker = spawnSync(process.execPath, ['-e', '']);
   assert.equal(worker.status, 0);
   const dir = writeJob(root, {
     id, kind: 'review', sessionId: SESSIONS.a, createdMs: BASE_MS,
-    state: { worker: { pid: worker.pid } }, files: { 'probe-denied.log': LOG },
+    state: { worker: { pid: worker.pid } }, files: { 'probe.log': LOG, 'probe-denied.log': LOG },
   });
   assert.equal(await reapWorkspace(root.stateRoot, root.workspace.key, id), 0);
   assert.equal(JSON.parse(readFileSync(join(dir, 'reap.json'), 'utf8')).failureClass, 'worker_lost');
   const copy = readFileSync(join(dir, 'reap-probe-denied-log.txt'), 'utf8');
   assert.equal(copy, redact(LOG, process.env.HOME ?? process.env.USERPROFILE ?? null).text);
+  assert.equal(readFileSync(join(dir, 'reap-probe-log.txt'), 'utf8'), copy);
   assert.ok(!copy.includes('person@example.invalid'));
   assert.equal(existsSync(join(dir, 'probe-denied.log')), false);
+  assert.equal(existsSync(join(dir, 'probe.log')), false);
 });
 
 test('the reaper pass writes reap- copies, and a large raw log keeps a bounded head and tail with a note', (t) => {
@@ -77,6 +79,26 @@ test('the reaper pass writes reap- copies, and a large raw log keeps a bounded h
   assert.ok(copy.endsWith('TAIL ~/x\n'));
   assert.match(copy, /\[\d+ bytes of the raw log are not kept\]/);
   assert.ok(Buffer.byteLength(copy) < 140 * 1024);
+});
+
+test('worker and reaper masking bound the selective probe log and remove the raw file', (t) => {
+  for (const prefix of ['', 'reap-']) {
+    const dir = makeTempDir(t);
+    const name = prefix ? 'reap-probe-denied-log.txt' : 'probe-selective-log.txt';
+    writeFileSync(join(dir, 'probe-denied.log'), LOG + 'm'.repeat(1024 * 1024) + '\n' + LOG);
+    if (prefix) {
+      assert.deepEqual(maskLogCopies(dir, { prefix, homePrefix: HOME }), { written: [name], removed: ['probe-denied.log'] });
+    } else {
+      maskSelectiveProbeLog(dir, HOME);
+      assert.deepEqual(readdirSync(dir), [name]);
+    }
+    const copy = readFileSync(join(dir, name), 'utf8');
+    assert.match(copy, /bytes of the raw log are not kept/);
+    assert.match(copy, /\[REDACTED:email_address\]/);
+    assert.ok(!copy.includes('person@example.invalid') && !copy.includes(HOME));
+    assert.ok(Buffer.byteLength(copy) < 140 * 1024);
+    assert.equal(existsSync(join(dir, 'probe-denied.log')), false);
+  }
 });
 
 test('a link in place of a raw log is never followed or copied', (t) => {

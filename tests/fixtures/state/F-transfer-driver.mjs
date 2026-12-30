@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Runs the `transfer` handler in its own process with test ports: the checked reader of the fixtures and a launch that ends each seed job at once. */
 
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { run } from '../../../plugins/agy/scripts/lib/handlers/transfer.mjs';
@@ -29,6 +29,8 @@ const terminalLaunch = ({ stateRoot, workspace, request, moves = [] }) => {
   if (process.env.F_DRIVER_RUNNING) {
     writeFileSync(join(jobDir, 'state.json'), JSON.stringify({ schemaVersion: 1, jobId, kind: 'seed', state: 'running', phase: 'running', createdAt: at, updatedAt: at, worker: { pid: process.pid } }));
     writeFileSync(join(jobDir, 'launch.json'), JSON.stringify({ schemaVersion: 1, workerPid: process.pid, spawnedAt: at, ackDeadline: at }));
+    // The handler reads the running job before yielding to the event loop.
+    if (process.env.F_DRIVER_RUNNING === 'vanish') setImmediate(() => rmSync(jobDir, { recursive: true }));
     return { jobId, jobDir, workerPid: process.pid };
   }
   writeFileSync(join(jobDir, 'state.json'), JSON.stringify({ schemaVersion: 1, jobId, kind: 'seed', state: 'completed', phase: 'done', createdAt: at, updatedAt: at }));

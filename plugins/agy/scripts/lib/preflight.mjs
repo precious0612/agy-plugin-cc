@@ -5,12 +5,14 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import process from 'node:process';
-import { commandModeForRules, decideCommandMode } from './agy-command-mode.mjs';
+import { commandModeForProbe, decideCommandMode } from './agy-command-mode.mjs';
 import { agyEnv } from './agy-env.mjs';
 import * as conflicts from './agy-conflicts.mjs';
 import { inventory as readInventory } from './agy-inventory.mjs';
 import { PROFILES, hasProfile } from './agy-profiles.mjs';
+import { ruleSummary } from './agy-tools.mjs';
 import { CAPABILITIES, pickInstallation } from './backend-print.mjs';
+import { homeOf, isOwnOutputPath, resolveOutputReadPath, SYSTEM_PORTS } from './review-read-paths.mjs';
 import { createExclusive } from './state.mjs';
 import { choose, needs } from './transport-choice.mjs';
 
@@ -21,9 +23,9 @@ export const ACTIVE = true;
  * The values that the chosen transport pins for a run. The worker records them in `state.json`; `inherited.json` holds saved values only.
  *
  * @typedef {object} PinnedValues
- * @property {string} agentMode - The agentMode of the overlay: `""` for the review and seed overlays, `accept-edits` for `task-write`.
- * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The toolPermission of the overlay; proceed-in-sandbox with the sandbox flag.
- * @property {boolean} allowNonWorkspaceAccess - The allowNonWorkspaceAccess of the overlay; always false.
+ * @property {string | null} agentMode - The agentMode of the overlay, `""`; null for a write task, which has no overlay.
+ * @property {'request-review' | 'proceed-in-sandbox' | null} toolPermission - The toolPermission of the overlay; proceed-in-sandbox with the sandbox flag; null without an overlay.
+ * @property {boolean | null} allowNonWorkspaceAccess - The allowNonWorkspaceAccess of the overlay, always false; null without an overlay.
  * @property {string | null} mode - The `--mode` value that the profile passes, `accept-edits` for a write task; null for every other profile.
  * @property {boolean} terminalSandbox - Whether the profile adds `--sandbox` to argv.
  */
@@ -45,6 +47,7 @@ export const ACTIVE = true;
  * @property {ReturnType<typeof pickInstallation> | null} installation - The selected installation when available.
  * @property {'sandboxed' | 'denied' | null} commandMode - The read-only command policy, if reached.
  * @property {string | null} commandModeReason - The first unmet condition.
+ * @property {readonly string[]} [extraCommandDeny] - Stored command grants to deny in the sandboxed overlay.
  * @property {Error} [error] - A failure after recording inheritance.
  * @property {PinnedValues | null} pinned - The values that the chosen transport pins; null for a refused job.
  */
@@ -62,11 +65,8 @@ const PRINT_COVERS = Object.freeze([
   'initFacts',
   'model',
   'effort',
-  'terminalSandbox',
   'tokenUsage',
 ]);
-
-const homeOf = (env) => (process.platform === 'win32' ? env.USERPROFILE : env.HOME) ?? '';
 
 /**
  * Names the job class of a run: the review classes and the seed by kind, tasks by their profile.
@@ -130,9 +130,9 @@ const pinnedValues = (runSpec, userLists) => {
   const argv = part.argv(runSpec);
   const modeAt = argv.indexOf('--mode');
   return Object.freeze({
-    agentMode: overlay.agentMode,
-    toolPermission: overlay.toolPermission,
-    allowNonWorkspaceAccess: overlay.allowNonWorkspaceAccess,
+    agentMode: overlay?.agentMode ?? null,
+    toolPermission: overlay?.toolPermission ?? null,
+    allowNonWorkspaceAccess: overlay?.allowNonWorkspaceAccess ?? null,
     mode: modeAt >= 0 ? argv[modeAt + 1] : null,
     terminalSandbox: argv.includes('--sandbox'),
   });
@@ -143,16 +143,39 @@ const withPolicy = (checked, spec, policy) => Object.freeze({
 });
 
 /**
+ * Checks the inventory for project permission files or a failed read of their folder.
+ *
+ * @param {import('./agy-inventory.mjs').InheritanceRecord} record - The job's inheritance record.
+ * @returns {boolean} Whether the probe needs to cover project permissions.
+ */
+export const projectPermissionsPresent = (record) =>
+  record.parts.some(({ part, counts }) => part === 'grants' && counts?.projectFiles >= 1) ||
+  record.readErrors.some(({ fileLabel }) => fileLabel === '~/.gemini/config/projects');
+
+const sharedPermissionsPresent = (record) =>
+  record.parts.some(({ part, counts }) => part === 'grants' && counts?.sharedCommandAllow >= 1) ||
+  record.readErrors.some(({ fileLabel }) => fileLabel === '~/.gemini/config/config.json');
+
+/**
  * Pins the final read-only policy to the same settings and installation after checking effective rules.
  *
  * @param {PreflightResult} checked - The sandboxed preflight.
  * @param {import('./backend.mjs').RunSpec} spec - The job specification.
- * @param {import('./backend-print-probe.mjs').ProbeFacts['rules']} rules - Confirmed permission entries.
+ * @param {Pick<import('./backend-print-probe.mjs').ProbeFacts, 'rules' | 'scopes' | 'globalDeny'>} report - The effective permissions of this probe.
  * @returns {PreflightResult} The original preflight or its restricted replacement.
  */
-export const applyProbeRules = (checked, spec, rules) => {
-  const policy = commandModeForRules(rules);
-  return policy.commandMode === checked.commandMode ? checked : withPolicy(checked, spec, policy);
+export const applyProbeRules = (checked, spec, { rules, scopes, globalDeny }) => {
+  const storedCommands = [...new Set(rules
+    .filter(({ scope, kind, rule }) => scope !== 'global' && kind === 'allow' && ruleSummary(rule).action === 'command')
+    .map(({ rule }) => rule))];
+  const { extraCommandDeny } = checked;
+  const policy = commandModeForProbe(rules, {
+    storedCommands, projectPermissions: projectPermissionsPresent(checked.record), sharedPermissions: sharedPermissionsPresent(checked.record),
+    scopes, globalDeny, extraCommandDeny,
+  });
+  if (policy.commandMode === 'denied') return withPolicy(checked, spec, { ...policy, extraCommandDeny: Object.freeze([]) });
+  if (extraCommandDeny?.length || storedCommands.length === 0) return checked;
+  return withPolicy(checked, spec, { ...policy, extraCommandDeny: Object.freeze(storedCommands) });
 };
 
 const canonicalFolder = (path, optional = false) => {
@@ -251,11 +274,18 @@ const delayMs = (marks) => {
 export const attributeRun = (facts, preflightResult, request, context = {}) => {
   const record = preflightResult?.record;
   if (!facts || !record) return { runConflicts: [], denialSources: [] };
+  const root = request?.cwd ?? request?.workspaceRoot ?? null;
+  const home = homeOf(process.env);
+  const isOwnOutputRead = home && facts.conversationId && ['review-read-only', 'task-read-only'].includes(request?.profile)
+    ? (target) => Boolean((root || SYSTEM_PORTS.path.isAbsolute(target))
+      && isOwnOutputPath(home, facts.conversationId, resolveOutputReadPath(target, root ?? ''), SYSTEM_PORTS))
+    : undefined;
   const attribution = {
     supervision: context.supervision ?? null,
     contextDir: context.contextDir ?? null,
     commandMode: preflightResult.commandMode,
-    root: request?.cwd ?? request?.workspaceRoot ?? null,
+    root,
+    isOwnOutputRead,
     toolSteps: Array.isArray(facts.toolSteps) ? facts.toolSteps : [],
     firstStepDelayMs: delayMs(facts.marks),
     platform: process.platform,

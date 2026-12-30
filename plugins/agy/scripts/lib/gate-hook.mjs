@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
-import { readPromptTemplate, readSchema } from './assets.mjs';
+import { PLUGIN_ROOT, readPromptTemplate, readSchema } from './assets.mjs';
 import * as concurrency from './concurrency.mjs';
 import * as disclosure from './disclosure.mjs';
 import { STATE_DROPPED_NOTICE, addNotice, decide, failureGroup, guard, internalErrorDecision, renderOutput } from './gate-policy.mjs';
@@ -36,7 +36,7 @@ import {
 } from './state-gate.mjs';
 import * as leases from './state-leases.mjs';
 import * as sessions from './state-sessions.mjs';
-import { SCHEMA_VERSION, createExclusive, isSessionId, listJobs, openRoot, readChecked, readJobFiles } from './state.mjs';
+import { SCHEMA_VERSION, checkStateRootArgument, createExclusive, isSessionId, listJobs, openRoot, readChecked, readJobFiles } from './state.mjs';
 import { gateEnabledIn, inputWorkspace } from './stop-hook.mjs';
 import { changedPaths } from './task-result.mjs';
 
@@ -98,6 +98,7 @@ const WRITES_READ_BYTES = 2 * WRITES_CAP_BYTES;
 // WHY: the probe record holds up to 1 MiB of probe output, which JSON escaping can grow several times.
 const PROBE_READ_BYTES = 16 * 1024 * 1024;
 const PROBE_FILE = 'probe.json';
+const SELECTIVE_PROBE_FILE = 'probe-selective.json';
 const DENIED_PROBE_FILE = 'probe-denied.json';
 // WHY: a drift record lists up to 100,000 entries, each with its path, type, size and time.
 const DRIFT_READ_BYTES = 32 * 1024 * 1024;
@@ -399,10 +400,12 @@ const GATHERERS = Object.freeze({
  */
 const probeMissedBound = (jobDir) => {
   const limits = { maxBytes: PROBE_READ_BYTES };
-  const denied = readChecked(join(jobDir, DENIED_PROBE_FILE), limits);
-  // WHY: the initial probe cannot explain a failed confirmation of the replacement overlay.
-  const read = denied.status === 'absent' ? readChecked(join(jobDir, PROBE_FILE), limits) : denied;
-  return read.status === 'valid' && read.value?.facts?.missedBound === true;
+  // WHY: only the last probe can explain a failure to confirm the final overlay.
+  for (const name of [DENIED_PROBE_FILE, SELECTIVE_PROBE_FILE, PROBE_FILE]) {
+    const read = readChecked(join(jobDir, name), limits);
+    if (read.status !== 'absent') return read.status === 'valid' && read.value?.facts?.missedBound === true;
+  }
+  return false;
 };
 
 /**
@@ -551,7 +554,7 @@ export const runGatedStop = async (input, dataFolder, clock, overrides = {}) => 
     const sessionId = canonicalSession(input.session_id);
     if (!sessionId) return outputOf(internalErrorDecision('session_id'));
     const stateRoot = join(dataFolder, 'state');
-    if (!openRoot(stateRoot, { create: false }).ok) return outputOf(internalErrorDecision('state_root'));
+    if (!checkStateRootArgument(stateRoot, PLUGIN_ROOT).ok || !openRoot(stateRoot, { create: false }).ok) return outputOf(internalErrorDecision('state_root'));
     const workspace = await inputWorkspace(input, env, deps.cwd);
     if (!workspace || !gateEnabledIn(dataFolder, workspace.key)) return { stdout: '', stderr: '' };
     const holder = await deps.identity(process.pid);

@@ -11,14 +11,31 @@ const version = (value) => typeof value === 'string' && value.length <= 32 && VE
 const LOCATIONS = Object.freeze({ temp: 'temporary', cache: 'build-cache' });
 const location = (value) => typeof value === 'string' && Object.hasOwn(LOCATIONS, value) ? LOCATIONS[value] : 'temporary or build-cache';
 
+const commandLabel = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(value) ? value : 'other';
+const blockedCommands = ({ count, labels }) => {
+  if (!Number.isSafeInteger(count) || count < 1 || !Array.isArray(labels) || labels.length !== count) return null;
+  const unique = [...new Set(labels.map(commandLabel))];
+  if (count === 1) return `agy has 1 stored permission that lets a command run outside its sandbox: ${unique[0]}. This read-only job blocked that command, inside the sandbox too.`;
+  const list = unique.slice(0, 10).join(', ');
+  const more = unique.length > 10 ? `, and ${unique.length - 10} more` : '';
+  return `agy has ${count} stored permissions that let commands run outside its sandbox: ${list}${more}. This read-only job blocked these commands, inside the sandbox too.`;
+};
+
 const PERMISSION_TEXT = Object.freeze({
   commands_off_platform: () => "Commands stay off in this read-only job, because the plugin uses agy's sandbox for read-only jobs on macOS only.",
   commands_off_version: (p) => `Commands stay off in this read-only job, because agy ${version(p.version)} is older than 1.5.32.`,
-  commands_off_saved_mode: () => 'Commands stay off in this read-only job, because your saved Tool Permission always-proceed would let agy run them outside its sandbox.',
+  commands_off_saved_mode: () => 'Commands stay off in this read-only job, because your saved agy Tool Permission is not proceed-in-sandbox, and the plugin adds no permission of its own.',
   commands_off_location: (p) => `Commands stay off in this read-only job, because the workspace lies in or contains a ${location(p.location)} folder that agy's sandbox lets commands write.`,
   commands_off_location_unresolved: () => "Commands stay off in this read-only job, because the plugin cannot resolve a temporary or build-cache folder that agy's sandbox lets commands write.",
   commands_off_rule: () => 'Commands stay off in this read-only job, because the plugin cannot show that your read_url deny or ask rules bind sandboxed commands.',
-  stopped_mode: (p) => `agy reported Tool Permission ${mode(p.value)} instead of ${mode(p.expected)}, so the job stopped before its prompt.`,
+  commands_off_stored_wildcard: () => 'Commands stay off in this read-only job because a stored permission allows every command.',
+  commands_off_stored_unclear: () => 'Commands stay off in this read-only job because the plugin could not read the form of a stored command permission.',
+  commands_off_project_permissions: () => 'Commands stay off in this read-only job because the permission check did not show the project permissions.',
+  commands_off_shared_permissions: () => 'Commands stay off in this read-only job because the permission check did not show the shared permissions of agy.',
+  commands_off_stored_deny_missing: () => 'Commands stay off in this read-only job because the permission check did not confirm all the stored command blocks.',
+  commands_off_stored_new: () => 'Commands stay off in this read-only job because another stored command permission appeared during the permission check.',
+  stored_commands_blocked: blockedCommands,
+  stopped_mode: (p) => `agy reported Tool Permission ${mode(p.value)}${p.expected === null ? '' : ` instead of ${mode(p.expected)}`}, so the job stopped before its prompt.`,
   stopped_binary: () => 'The agy binary changed after the plugin checked it, so the job stopped before its prompt.',
   command_approval_unavailable: () => 'agy asked for approval to run a command, which a read-only job cannot give.',
   saved_permission_accepted: (p) => `agy used your saved Tool Permission ${mode(p.value)}; the plugin denied commands and agy's write tools for this run.`,
@@ -72,6 +89,9 @@ const TASK_TEXT = Object.freeze({
   resume_unavailable: () => 'The workspace path holds a line break or a control character, or it is too long, so no resume line is shown.',
 });
 
+// WHY: a rescue and a review report the same gaps in what the plugin could read, in the same words.
+const SHARED_TEXT = Object.freeze(['other_tool_error', 'decode_failures', 'unknown_events', 'unknown_stderr_lines']);
+
 const cleanTaskParams = (params) => Object.fromEntries(
   Object.entries(params).map(([key, value]) => [key, oneLine(value, LIMITS.line)]),
 );
@@ -91,7 +111,7 @@ export const renderNotice = (entry, kind) => {
   if (typeof params !== 'object' || Array.isArray(params)) return null;
   if (Object.hasOwn(PERMISSION_TEXT, entry.id)) return PERMISSION_TEXT[entry.id](params);
   if (kind === 'gate') return null;
-  if ((kind === 'review' || entry.id === 'other_tool_error') && Object.hasOwn(REVIEW_TEXT, entry.id)) return REVIEW_TEXT[entry.id](params);
+  if ((kind === 'review' || SHARED_TEXT.includes(entry.id)) && Object.hasOwn(REVIEW_TEXT, entry.id)) return REVIEW_TEXT[entry.id](params);
   if (kind === 'task') {
     const cleaned = cleanTaskParams(params);
     if (Object.hasOwn(TASK_TEXT, entry.id)) return TASK_TEXT[entry.id](cleaned);

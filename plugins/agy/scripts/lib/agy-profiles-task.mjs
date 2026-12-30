@@ -6,14 +6,15 @@ import { reviewProfile } from './agy-profiles-review.mjs';
 /**
  * The settings overlay that `--settings` applies to one session only, `profile.json` in the job folder.
  *
- * The overlay replaces each permission list that it names, so every profile carries the user's
- * lists of the read that yields the inheritance record. The read-only profile allows web reads and converts asks to denies.
+ * Only the read-only profiles have one, and it only restricts. The overlay replaces each permission
+ * list that it names, so a read-only profile carries the user's web read rules, the user's deny
+ * rules and the user's ask rules as deny rules. A write task runs under the user's own settings.
  *
  * @typedef {object} SettingsOverlay
- * @property {string} agentMode - The pinned agentMode: `accept-edits` for `task-write`, `""` (default mode) for the review and seed overlays.
- * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The pinned toolPermission; proceed-in-sandbox when sandboxed.
+ * @property {string} agentMode - The pinned agentMode: `""`, the default mode.
+ * @property {'request-review' | 'proceed-in-sandbox'} toolPermission - The pinned toolPermission; proceed-in-sandbox only where the user's own settings hold that value.
  * @property {false} allowNonWorkspaceAccess - The pinned outside access, always false.
- * @property {{allow?: readonly string[], ask?: readonly string[], deny: readonly string[]}} permissions - `task-write` copies the user's three lists unchanged; the review and seed overlays hold their fixed deny rules with the user's deny rules appended.
+ * @property {{allow?: readonly string[], ask?: readonly string[], deny: readonly string[]}} permissions - The fixed deny rules with the user's deny rules appended.
  */
 
 /**
@@ -26,7 +27,7 @@ import { reviewProfile } from './agy-profiles-review.mjs';
  * @typedef {object} TaskExpectations
  * @property {'task-write' | 'task-read-only'} profile - The profile name.
  * @property {string} version - The agy version of the run.
- * @property {'request-review' | 'proceed-in-sandbox'} permissionMode - The expected init mode, which is always proceed-in-sandbox for writes.
+ * @property {'request-review' | 'proceed-in-sandbox' | null} permissionMode - The expected init mode; null for a write task, which runs under the user's own mode.
  * @property {readonly string[]} conflictModes - The reported permission modes that end at K4 after excluding accepted values.
  * @property {false | object} probe - The required permissions for sandboxed read-only tasks, otherwise false.
  * @property {readonly string[]} [acceptedModes] - Accepted saved values.
@@ -61,8 +62,6 @@ import { reviewProfile } from './agy-profiles-review.mjs';
 
 /** The init permission modes that end a run at K4 when its profile does not accept them. */
 export const K4_PERMISSION_MODES = Object.freeze(['strict', 'always-proceed']);
-
-const TERMINAL_SANDBOX_MODE = 'proceed-in-sandbox';
 
 const DOTTED_VERSION = /^\d+(?:\.\d+)*$/;
 
@@ -126,30 +125,19 @@ export const printRequestTable = (profile, { allowsActions, askPermissionClass }
 
 const effortFlag = (runSpec) => (runSpec?.effort ? ['--effort', runSpec.effort] : []);
 
-/** The profile of a write task: `--mode accept-edits`, the same agentMode in the overlay and the user's three lists copied. */
+/** The profile of a write task: the user's own agy settings, and `--mode accept-edits` as the one grant that the request for edits needs. */
 export const taskWriteProfile = Object.freeze({
   name: 'task-write',
   /**
-   * Builds the overlay of a write task from the user's lists.
+   * Gives a write task no overlay, so agy applies the user's own settings, permission lists and sandbox choice.
    *
-   * The overlay copies the user's allow, ask and deny lists unchanged and adds no rule of its own,
-   * because it replaces each list that it names.
-   *
-   * @param {import('./agy-profiles.mjs').UserLists} userLists - The user's lists of the read that yields the inheritance record.
-   * @returns {SettingsOverlay} The overlay.
+   * @returns {null} No overlay.
    */
-  overlay: (userLists) => Object.freeze({
-    agentMode: 'accept-edits',
-    toolPermission: TERMINAL_SANDBOX_MODE,
-    allowNonWorkspaceAccess: false,
-    permissions: Object.freeze({
-      allow: Object.freeze([...(userLists.allow ?? [])]),
-      ask: Object.freeze([...(userLists.ask ?? [])]),
-      deny: Object.freeze([...(userLists.deny ?? [])]),
-    }),
-  }),
+  overlay: () => null,
   /**
    * Names the expected init facts of a write task for one agy version.
+   *
+   * Any permission mode of the user passes but strict, under which agy can do nothing without an approval that print mode cannot collect.
    *
    * @param {string} version - The agy version of the run.
    * @returns {TaskExpectations} The expectations.
@@ -157,8 +145,8 @@ export const taskWriteProfile = Object.freeze({
   expectations: (version) => Object.freeze({
     profile: 'task-write',
     version,
-    permissionMode: TERMINAL_SANDBOX_MODE,
-    conflictModes: K4_PERMISSION_MODES,
+    permissionMode: null,
+    conflictModes: Object.freeze(['strict']),
     probe: false,
     agentAbsent: true,
     cwdIsWorkspaceRoot: true,
@@ -171,12 +159,14 @@ export const taskWriteProfile = Object.freeze({
    */
   requestTable: () => printRequestTable('task-write', { allowsActions: true, askPermissionClass: null }),
   /**
-   * Returns the pinned flags of a write task: `--mode accept-edits`, `--sandbox` and the requested `--effort`.
+   * Returns the pinned flags of a write task: `--mode accept-edits` and the requested `--effort`.
+   *
+   * Print mode cannot ask before an edit, so without this mode agy refuses the edits that the user asked for.
    *
    * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
    * @returns {string[]} The flags.
    */
-  argv: (runSpec) => ['--mode', 'accept-edits', '--sandbox', ...effortFlag(runSpec)],
+  argv: (runSpec) => ['--mode', 'accept-edits', ...effortFlag(runSpec)],
 });
 
 /** The profile of a read-only task, which reuses the review overlay. */

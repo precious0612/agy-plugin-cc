@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EFFORT_LEVELS, checkTicket, parseTaskArgs, resumeCandidate, validateTaskRequest } from '../plugins/agy/scripts/lib/task-request.mjs';
+import { EFFORT_LEVELS, checkTicket, lateFlag, parseTaskArgs, resumeCandidate, validateTaskRequest } from '../plugins/agy/scripts/lib/task-request.mjs';
 import { forAll, randomString } from './generators.mjs';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -26,6 +26,7 @@ const flags = (overrides = {}) => ({
   background: false,
   resume: false,
   fresh: false,
+  write: false,
   readOnly: false,
   model: null,
   effort: null,
@@ -43,6 +44,7 @@ const facts = (overrides = {}) => ({
   ticketId: idAt('task', Date.parse(MINTED)),
   mintedAt: MINTED,
   rawArguments: 'fix the failing test',
+  writeOnlyInFile: false,
   ...overrides,
 });
 
@@ -52,6 +54,7 @@ const candidate = (overrides = {}) => ({
   predecessorId: 'task-b-2',
   cwd: '/work/repo',
   agyVersion: '1.5.25',
+  write: true,
   driver: 'idle',
   ...overrides,
 });
@@ -64,6 +67,8 @@ test('parseTaskArgs keeps the task text after the leading flags verbatim', () =>
     background: false,
     resume: true,
     fresh: false,
+    write: false,
+    readOnly: false,
     model: 'gemini-3-pro',
     effort: 'high',
     taskText: "fix the 'quoted' $(touch x) `y` bug --terminal-sandbox --background",
@@ -72,8 +77,19 @@ test('parseTaskArgs keeps the task text after the leading flags verbatim', () =>
   assert.equal(parseTaskArgs('--wait').value.wait, true);
 });
 
-test('Rescue arguments: the args file cannot carry --read-only, and malformed flags end with usage_error', () => {
-  for (const text of ['--read-only explain the code', '--wait --wait fix it', '--model /etc/passwd fix it', '--effort', '--unknown fix it', '--terminal-sandbox --wait fix it', '--wait --terminal-sandbox fix it', '--resume --terminal-sandbox']) {
+test('Rescue arguments: --write and --read-only count only among the leading flags; a trailing flag stays text and gets named', () => {
+  const pair = (text) => { const { write, readOnly, taskText } = parseTaskArgs(text).value; return [write, readOnly, taskText]; };
+  assert.deepEqual(pair('--write fix it'), [true, false, 'fix it']);
+  assert.deepEqual(pair('--read-only explain the code'), [false, true, 'explain the code']);
+  assert.deepEqual(pair('fix it --write'), [false, false, 'fix it --write'], 'a flag inside the request authorizes nothing');
+  for (const [text, flag] of [['fix it --write', '--write'], ['fix it --background  ', '--background'], ['fix it --model gemini-3-pro', '--model'], ['look\n--read-only', '--read-only']]) {
+    assert.equal(lateFlag(text), flag, text);
+  }
+  for (const text of ['fix it', 'explain the --write flag of the tool', 'fix --writer', '--write', 'use --unknown']) assert.equal(lateFlag(text), null, text);
+});
+
+test('Rescue arguments: malformed flags end with usage_error', () => {
+  for (const text of ['--write --write fix it', '--wait --wait fix it', '--model /etc/passwd fix it', '--effort', '--unknown fix it', '--terminal-sandbox --wait fix it', '--wait --terminal-sandbox fix it', '--resume --terminal-sandbox']) {
     const parsed = parseTaskArgs(text);
     assert.equal(parsed.ok, false, text);
     assert.equal(parsed.error.type, 'usage_error', text);
@@ -98,6 +114,7 @@ test('validateTaskRequest refuses the call contexts and the contradicting choice
     [flags(), facts({ stateRootInside: true }), 'invalid_state_root'],
     [flags({ wait: true, background: true }), facts(), 'usage_error'],
     [flags({ resume: true, fresh: true }), facts({ candidate: candidate() }), 'usage_error'],
+    [flags({ write: true, readOnly: true }), facts(), 'usage_error'],
     [flags({ taskText: '   ' }), facts(), 'usage_error'],
     [flags({ resume: true }), facts(), 'usage_error'],
   ];
@@ -118,8 +135,8 @@ test('One driver per conversation: a follow-up of a driven or ticketed conversat
   }
 });
 
-test('a fresh request freezes the write profile, the wait default and the workspace root as cwd', () => {
-  const verdict = validateTaskRequest(flags({ model: 'gemini-3-pro' }), facts());
+test('a fresh request with --write freezes the write profile, the wait default and the workspace root as cwd', () => {
+  const verdict = validateTaskRequest(flags({ write: true, model: 'gemini-3-pro' }), facts());
   assert.equal(verdict.ok, true);
   assert.deepEqual(
     { ...verdict.value, flags: undefined },
@@ -146,15 +163,26 @@ test('a fresh request freezes the write profile, the wait default and the worksp
     },
   );
   assert.equal(validateTaskRequest(flags({ background: true }), facts()).value.wait, false);
-  const readOnly = validateTaskRequest(flags({ readOnly: true }), facts()).value;
-  assert.equal(readOnly.profile, 'task-read-only');
-  assert.equal(readOnly.write, false);
+  for (const readOnly of [true, false]) {
+    const { profile, write } = validateTaskRequest(flags({ readOnly }), facts()).value;
+    assert.deepEqual([profile, write], ['task-read-only', false], 'without --write a rescue only reads');
+  }
+});
+
+test('a follow-up never inherits the access of the earlier run', () => {
+  for (const earlier of [true, false, null]) {
+    const callFacts = facts({ candidate: candidate({ write: earlier }) });
+    const plain = validateTaskRequest(flags({ resume: true, taskText: 'apply the top fix' }), callFacts).value;
+    assert.deepEqual([plain.profile, plain.write, plain.followUp.write], ['task-read-only', false, earlier]);
+    const asked = validateTaskRequest(flags({ resume: true, write: true, taskText: 'apply the top fix' }), callFacts).value;
+    assert.deepEqual([asked.profile, asked.write, asked.followUp.write], ['task-write', true, earlier]);
+  }
 });
 
 test('a follow-up names the newest job of the conversation, keeps its cwd and accepts an empty task text', () => {
   const verdict = validateTaskRequest(flags({ resume: true, taskText: '' }), facts({ candidate: candidate({ cwd: '/work/repo' }) }));
   assert.equal(verdict.ok, true);
-  assert.deepEqual(verdict.value.followUp, { predecessorId: 'task-b-2', conversationId: 'conv-1', cwd: '/work/repo', agyVersion: '1.5.25' });
+  assert.deepEqual(verdict.value.followUp, { predecessorId: 'task-b-2', conversationId: 'conv-1', cwd: '/work/repo', agyVersion: '1.5.25', write: true });
   assert.equal(verdict.value.resume, 'conv-1');
   assert.equal(verdict.value.taskText, '');
 });
@@ -168,22 +196,22 @@ test('generative: every accepted request has consistent choices and every refusa
       background: random() < 0.3,
       resume: random() < 0.4,
       fresh: random() < 0.3,
-      readOnly: random() < 0.4,
+      write: random() < 0.4,
+      readOnly: random() < 0.3,
       effort: pick([null, ...EFFORT_LEVELS, 'none', 'minimal']),
       model: pick([null, randomString(random, 'abc-123', 8) || null]),
       taskText: pick(words),
     });
-    const { readOnly, ...rawFlags } = requestFlags;
-    const { wait, background, resume, fresh, model, effort, taskText } = rawFlags;
+    const { wait, background, resume, fresh, write, readOnly, model, effort, taskText } = requestFlags;
     const raw = [
-      wait && '--wait', background && '--background', resume && '--resume', fresh && '--fresh',
+      wait && '--wait', background && '--background', resume && '--resume', fresh && '--fresh', write && '--write', readOnly && '--read-only',
       model && `--model ${model}`, effort && `--effort ${effort}`, taskText,
     ].filter(Boolean).join(' ');
     const parsed = parseTaskArgs(raw);
     if (model?.startsWith('-')) {
       assert.deepEqual(parsed, { ok: false, error: { type: 'usage_error', message: '--model needs a value.' } });
     } else {
-      assert.deepEqual(parsed, { ok: true, value: { ...rawFlags, taskText: taskText.trimEnd() } });
+      assert.deepEqual(parsed, { ok: true, value: { ...requestFlags, taskText: taskText.trimEnd() } });
     }
     const callFacts = facts({
       delegated: random() < 0.1,
@@ -198,12 +226,13 @@ test('generative: every accepted request has consistent choices and every refusa
       !callFacts.stateRootInside &&
       !(requestFlags.wait && requestFlags.background) &&
       !(requestFlags.resume && requestFlags.fresh) &&
+      !(write && readOnly) &&
       (requestFlags.effort === null || EFFORT_LEVELS.includes(requestFlags.effort)) &&
       (requestFlags.resume || requestFlags.taskText.trim() !== '') &&
       (!requestFlags.resume || callFacts.candidate?.driver === 'idle');
     assert.equal(verdict.ok, acceptable);
     if (verdict.ok) {
-      assert.equal(verdict.value.profile, readOnly ? 'task-read-only' : 'task-write');
+      assert.deepEqual([verdict.value.profile, verdict.value.write], [write ? 'task-write' : 'task-read-only', write]);
       assert.equal(verdict.value.wait, !requestFlags.background);
       assert.equal(verdict.value.resume !== null, requestFlags.resume);
     } else {

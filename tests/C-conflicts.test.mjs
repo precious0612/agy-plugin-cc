@@ -2,6 +2,9 @@
 /** @file Checks the conflict facts K1 to K11 and the denial sources that the pure attribution derives from synthetic records and run facts. */
 
 import assert from 'node:assert/strict';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
 import {
   PART_LABELS,
@@ -18,6 +21,7 @@ import { mergeDenials } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { confirm } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
 import { attributeRun } from '../plugins/agy/scripts/lib/preflight.mjs';
 import { forAll, randomString } from './generators.mjs';
+import { makeTempDir } from './helpers.mjs';
 
 const SETTINGS_LABEL = '~/.gemini/antigravity-cli/settings.json';
 const ROOT = '/work/repo';
@@ -341,8 +345,7 @@ test('attribution uses saved permission counts and profile-specific approval rul
   const approval = 'approval_unavailable';
   for (const target of [null, 'https://example.invalid/']) {
     const { label, conflict } = classify('read_url', approval, readOnly, target);
-    assert.equal(label, 'inherited conflict');
-    assert.deepEqual([conflict.scope, conflict.fileLabel, conflict.confidence], ['outside the inheritance record', null, 'candidate']);
+    assert.deepEqual([label, conflict], ['approval needed', null], 'the plugin grants no web read, so a refused one contradicts no rule');
   }
   assert.equal(classify(null, approval).label, 'approval needed');
   assert.equal(classify('custom', approval, readOnly, null, 'Try custom(tool:search_web)').allowRule, null);
@@ -366,6 +369,62 @@ test('attributeRun passes the read-only command mode to denial attribution', () 
     const { denialSources: sources } = attributeRun(facts, { record: record(), commandMode }, request);
     assert.deepEqual(sources.map((source) => source.label), [label], commandMode);
   }
+});
+
+test('denial attribution treats a read of its own saved command output like a workspace read', { skip: process.platform === 'win32' }, (t) => {
+  const base = makeTempDir(t);
+  const home = join(base, 'home');
+  const linkedHome = join(base, 'linked-home');
+  const root = join(base, 'repo');
+  const conversationId = '11111111-1111-4111-8111-111111111111';
+  const otherId = '22222222-2222-4222-8222-222222222222';
+  const brain = join(home, '.gemini', 'antigravity-cli', 'brain');
+  const own = join(brain, conversationId);
+  const output = join(own, '.system_generated', 'steps', '4', 'output.txt');
+  const other = join(brain, otherId);
+  const outside = join(base, 'outside.txt');
+  const escape = join(own, 'escape.txt');
+  const deep = join(base, 'deep');
+  const linkedDir = join(own, 'linked-dir');
+  const workspaceFile = join(root, 'file.txt');
+  for (const folder of [linkedHome, root, dirname(output), other, deep]) mkdirSync(folder, { recursive: true });
+  for (const file of [output, outside, workspaceFile]) writeFileSync(file, 'output\n');
+  symlinkSync(join(home, '.gemini'), join(linkedHome, '.gemini'));
+  symlinkSync(outside, escape);
+  symlinkSync(deep, linkedDir);
+  const savedHome = process.env.HOME;
+  t.after(() => { process.env.HOME = savedHome; });
+  process.env.HOME = home;
+
+  const preflightResult = { record: record(), commandMode: 'sandboxed' };
+  const classify = (path, id, profile = 'review-read-only', action = 'read_file') => {
+    const denials = [approvalDenial(action, 4)];
+    const facts = runFacts({ conversationId: id, denials, toolSteps: [{ stepIndex: 4, path }] });
+    const request = { profile, cwd: root, resume: otherId, followUp: { conversationId: otherId } };
+    const result = attributeRun(facts, preflightResult, request);
+    return [result.denialSources[0].label, ids(result.runConflicts)];
+  };
+  const allowed = classify(workspaceFile, conversationId);
+  assert.deepEqual(allowed, ['inherited conflict', ['K8']]);
+  assert.deepEqual(classify(output, conversationId), allowed, 'own saved output');
+  assert.deepEqual(classify(output, conversationId, 'task-read-only'), allowed);
+  const approval = ['approval needed', []];
+  for (const path of [other, brain, `${own}/../${otherId}`, escape, outside, `${relative(root, linkedDir)}/../outside.txt`]) {
+    assert.deepEqual(classify(path, conversationId), approval, path);
+  }
+  for (const id of [null, '..', otherId]) assert.deepEqual(classify(output, id), approval, String(id));
+  const missing = '33333333-3333-4333-8333-333333333333';
+  assert.deepEqual(classify(join(brain, missing, 'output.txt'), missing), approval, 'missing conversation folder');
+  assert.deepEqual(classify(output, conversationId, 'task-write'), approval);
+  assert.deepEqual(classify(output, conversationId, 'transfer-seed'), ['profile', []]);
+  assert.deepEqual(classify(output, conversationId, 'task-write', 'write_file'), approval);
+  assert.equal(denialSources([approvalDenial('read_file', 4)], preflightResult.record, 'review-read-only', {
+    root, toolSteps: [{ stepIndex: 4, path: output }],
+  })[0].label, 'approval needed', 'no predicate in the context');
+  process.env.HOME = '';
+  assert.deepEqual(classify(output, conversationId), approval, 'empty home');
+  process.env.HOME = linkedHome;
+  assert.deepEqual(classify(output, conversationId), allowed, 'linked .gemini');
 });
 
 test('denial sources label every generated denial once, and only an inherited conflict carries a fact', () => {

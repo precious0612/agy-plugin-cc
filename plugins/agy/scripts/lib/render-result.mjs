@@ -20,7 +20,7 @@ const KINDS_WITH_RESUME = new Set(['review', 'task', 'seed', 'gate']);
 // WHY: the review renderer prints its own diagnostics, so the additions leave them out to avoid a second copy.
 const KINDS_WITH_DIAGNOSTICS = new Set(['review']);
 const LOG_NAMES = ['agy-log.txt', 'reap-agy-log.txt', 'stderr.log', 'events.ndjson', 'worker.log'];
-const PROBE_LOG_NAMES = ['probe-log.txt', 'probe-denied-log.txt', 'reap-probe-log.txt', 'reap-probe-denied-log.txt'];
+const PROBE_LOG_NAMES = ['probe-log.txt', 'probe-selective-log.txt', 'probe-denied-log.txt', 'reap-probe-log.txt', 'reap-probe-selective-log.txt', 'reap-probe-denied-log.txt'];
 const PROBE_KINDS = new Set(['review', 'gate', 'seed', 'task']);
 
 const jobOutcomeLines = (view) => [
@@ -81,22 +81,41 @@ export const renderStored = (records, view, fresh, nonce) => {
   return result.rendered;
 };
 
+const withoutDenialText = (denial) => {
+  if (!denial || typeof denial !== 'object' || Array.isArray(denial)) return denial;
+  const { text, ...fields } = denial;
+  return fields;
+};
+
 /**
  * Builds the `--json` payload of a finished job, with every delegate field under `untrusted`.
+ *
+ * A null field was not recorded, and `truncated` names a cut of the stored record, so neither reads as an empty result.
  *
  * @param {import('./job-control.mjs').JobView} view - The job view.
  * @param {import('./job-control.mjs').JobRecords} records - The records of the job folder.
  * @returns {object} The JSON payload.
  */
-export const resultPayload = (view, records) => ({
-  ok: true,
-  job: view,
-  outcome: records.result?.outcome ?? null,
-  // WHY: every field under this key comes from agy or the repository, so consumers must treat it as data.
-  untrusted: records.result
-    ? { review: records.result.review ?? null, conversationId: records.result.facts?.conversationId ?? null, agyVersion: records.result.facts?.agyVersion ?? null }
-    : null,
-});
+export const resultPayload = (view, records) => {
+  const { result } = records;
+  const denials = result?.task?.denials ?? result?.facts?.denials ?? null;
+  return {
+    ok: true,
+    job: view,
+    outcome: result?.outcome ?? null,
+    truncated: result?.truncated ?? null,
+    // WHY: every field under this key comes from agy or the repository, so consumers must treat it as data.
+    untrusted: result
+      ? {
+          review: result.review ?? null,
+          response: result.task?.response ?? result.facts?.response ?? null,
+          denials: Array.isArray(denials) ? denials.map(withoutDenialText) : withoutDenialText(denials),
+          conversationId: result.facts?.conversationId ?? null,
+          agyVersion: result.facts?.agyVersion ?? null,
+        }
+      : null,
+  };
+};
 
 const tail = (value, limit) => {
   const text = clean(value, Number.MAX_SAFE_INTEGER);
@@ -228,4 +247,20 @@ export const renderResult = (record, view, nonce, additionsNonce = nonce) => {
     ...(added.notices.length > 0 ? ['Notices:', ...added.notices.map((notice) => `- ${notice}`)] : []),
   ];
   return `${lines.join('\n')}\n`;
+};
+
+/**
+ * Renders the result view of one finished job from the records of its folder.
+ *
+ * The Stop entry records a gate decision beside the result, and the gate view names it.
+ *
+ * @param {import('./job-control.mjs').JobRecords} records - The records of the job folder.
+ * @param {import('./job-control-status.mjs').DetailedView} view - The job view with its per-call context.
+ * @param {string} nonce - The rendering nonce that the shell drew.
+ * @param {string} additionsNonce - The nonce of the additions block.
+ * @returns {string} The rendered result, ending with a line break.
+ */
+export const renderFinished = (records, view, nonce, additionsNonce) => {
+  const record = view.source === 'reap' ? records.reap : records.result && { ...records.result, ...(records.gateDecision ? { gateDecision: records.gateDecision } : {}) };
+  return renderResult(record, view, nonce, additionsNonce);
 };

@@ -3,8 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { consumeTicket, createTicket, listTickets, pruneTickets, readTicket, revokeTicket } from '../plugins/agy/scripts/lib/state-tickets.mjs';
@@ -87,6 +89,30 @@ test('pruneTickets removes the tickets whose expiry lies before the cutoff, unde
   consumeTicket(root, KEY, 'task-a-000002');
   assert.deepEqual(pruneTickets(root, KEY, '2026-12-09T09:10:00.000Z').toSorted(), ['task-a-000001', 'task-a-000002']);
   assert.deepEqual(ticketFiles(root), ['task-a-000003.json']);
+});
+
+test('Pruning keeps a consumed ticket and propagates a refused failed-launch record write', (t) => {
+  const root = makeTempDir(t);
+  const id = 'task-a-000001';
+  const ticket = ticketOf(id, { mintedAt: '2000-01-01T00:00:00.000Z', expiresAt: '2000-01-01T00:10:00.000Z' });
+  assert.equal(createTicket(root, ticket).ok, true);
+  assert.equal(consumeTicket(root, KEY, id).ok, true);
+  const dir = join(root, 'workspaces', KEY, 'jobs', id);
+  const refused = Object.assign(new Error('Failed-launch record write refused'), { code: 'EROFS' });
+  const open = fs.openSync;
+  const patch = t.mock.method(fs, 'openSync', (path, flags, ...args) => {
+    if (flags === 'wx' && dirname(String(path)) === dir) throw refused;
+    return open(path, flags, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    patch.mock.restore();
+    syncBuiltinESMExports();
+  });
+  assert.throws(() => pruneTickets(root, KEY, '2000-01-02T00:00:00.000Z'), (error) => error === refused);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual(ticketFiles(root), [`${id}.consumed`]);
+  assert.deepEqual(readTicket(root, KEY, id), { state: 'consumed', ticket });
 });
 
 /**

@@ -475,8 +475,9 @@ const pluginParts = (bases, plugins) =>
 
 const sharedConfig = (bases, target) =>
   withJson(target, (config, opened) => {
-    const grants = strings(config?.permissions?.allow).length + strings(config?.userSettings?.globalPermissionGrants?.allow).length;
-    const shared = { part: 'grants', scope: target.scope, fileLabel: target.label, linked: opened.linked, counts: { sharedAllow: grants } };
+    const grants = [...strings(config?.permissions?.allow), ...strings(config?.userSettings?.globalPermissionGrants?.allow)];
+    const counts = { sharedAllow: grants.length, sharedCommandAllow: grants.filter((rule) => /^command/i.test(rule.trim())).length };
+    const shared = { part: 'grants', scope: target.scope, fileLabel: target.label, linked: opened.linked, counts };
     const plugins = pluginParts(bases, pluginList(isObject(config) ? config.plugins : undefined));
     return { parts: [shared, ...plugins.parts], readErrors: plugins.readErrors };
   });

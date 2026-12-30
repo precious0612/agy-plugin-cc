@@ -1,59 +1,123 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the facts that the first stage of the launch gate collects in temporary folders before it writes anything. */
+/** @file Checks the exclusion entry of direct companion calls before the launch gate writes state. */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
-import { launcherKey } from '../plugins/agy/scripts/lib/launcher-registry.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, makeTempDir, runNode } from './helpers.mjs';
 
-const COMPANION = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
-const SESSION = '11111111-1111-4111-8111-111111111111';
-const HOST_VARIABLES = ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_PLUGIN_DATA', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'AGYCC_DELEGATED', 'SANDBOX_RUNTIME', 'SRT_SSH_PROXY_COMMAND'];
+const POSIX = process.platform !== 'win32';
 
-/**
- * Writes the registry entry of a plugin root, as the SessionStart hook writes it, and returns the real root path.
- *
- * @param {string} dataFolder - The plugin data folder.
- * @param {string} root - The plugin root, which the function creates.
- * @returns {string} The real path of the root.
- */
-const register = (dataFolder, root) => {
-  mkdirSync(root, { recursive: true });
-  const real = realpathSync(root);
-  mkdirSync(join(dataFolder, 'launcher', 'roots'), { recursive: true });
-  writeFileSync(join(dataFolder, 'launcher', 'roots', `${launcherKey(real)}.json`), JSON.stringify({ root: real }));
-  return real;
+const sandboxFixture = (t) => {
+  const base = makeTempDir(t);
+  const root = join(base, 'installed', 'agy');
+  const repo = join(base, 'workspace', 'repo');
+  const tmp = join(base, 'tmp');
+  const config = join(base, 'config');
+  const data = join(config, 'plugins', 'data', 'agy-inline');
+  const state = join(data, 'state');
+  for (const dir of [repo, tmp, data, join(root, '..')]) mkdirSync(dir, { recursive: true });
+  cpSync(PLUGIN_ROOT, root, { recursive: true });
+  execFileSync('git', ['init', '-q', repo], { env: process.env });
+  writeFileSync(join(repo, 'notes.txt'), 'a working-tree change\n');
+  const env = { ...process.env, TMPDIR: tmp, AGYCC_AGY_PATH: FAKE_AGY, AGYCC_DELEGATED: '', CLAUDE_CONFIG_DIR: config, SANDBOX_RUNTIME: '1' };
+  const call = (action, script) => {
+    const run = runNode(script, [action, '--state-root', state], { cwd: repo, env });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stdout, /^sandbox_retry: this call ran inside the Claude Code sandbox/, run.stderr);
+    assert.deepEqual(readdirSync(data), []);
+    return run.stdout;
+  };
+  return { base, root, repo, call };
 };
 
-test('M5-transfer-setup-env#4: a sandboxed setup or review reads the launcher registry, so its sandbox_retry withholds the entry while a registered root lies in the working folder', (t) => {
+const companionAt = (root) => join(root, 'scripts', 'agy-companion.mjs');
+
+const assertWithheldAt = (output, root) => {
+  assert.ok(output.split('\n').includes(`No exclusion entry is shown: sandboxed commands can write the folder of this plugin or a part of it (${root}).`), output);
+  assert.doesNotMatch(output, /excludedCommands/);
+};
+
+test('sandboxed setup and review withhold the entry for a workspace link reached through a linked parent', { skip: !POSIX }, (t) => {
+  const { base, root, repo, call } = sandboxFixture(t);
+  const alias = join(base, 'workspace-alias');
+  symlinkSync(join(base, 'workspace'), alias);
+  symlinkSync(root, join(repo, 'agy-link'));
+  const invokedRoot = join(alias, 'repo', 'agy-link');
+  for (const action of ['setup', 'review']) assertWithheldAt(call(action, companionAt(invokedRoot)), invokedRoot);
+});
+
+test('the entry is withheld when the invoked plugin folder is in the workspace and the real folder is outside', { skip: !POSIX }, (t) => {
+  const { root, repo, call } = sandboxFixture(t);
+  const invokedRoot = join(repo, 'agy-link');
+  symlinkSync(root, invokedRoot);
+  assertWithheldAt(call('setup', companionAt(invokedRoot)), invokedRoot);
+});
+
+test('an entry for a companion invoked through a file link uses the installed script path', { skip: !POSIX }, (t) => {
+  const { root, repo, call } = sandboxFixture(t);
+  const script = companionAt(root);
+  const fileLink = join(repo, 'setup-link.mjs');
+  symlinkSync(script, fileLink);
+  const output = call('setup', fileLink);
+  const block = JSON.parse(output.slice(output.indexOf('{'), output.lastIndexOf('}') + 1));
+  assert.deepEqual(block.sandbox.excludedCommands, [`node "${script}" *`]);
+  assert.ok(!output.includes(fileLink), output);
+});
+
+test('a link outside the workspace that points to a second link inside it withholds the entry', { skip: !POSIX }, (t) => {
+  const { base, root, repo, call } = sandboxFixture(t);
+  const invokedRoot = join(base, 'agy-link');
+  const innerLink = join(repo, 'agy-link');
+  symlinkSync(root, innerLink);
+  symlinkSync(relative(base, innerLink), invokedRoot);
+  assertWithheldAt(call('review', companionAt(invokedRoot)), invokedRoot);
+});
+
+test('the printed entry starts the actual setup line, including a linked path with spaces and non-ASCII characters', { skip: !POSIX }, (t) => {
   const base = makeTempDir(t);
+  const root = join(base, 'plugins', 'agy');
+  const alias = join(base, 'config liée');
   const repo = join(base, 'repo');
-  const dataFolder = join(base, 'config', 'plugins', 'data', 'agy-inline');
-  const stateRoot = join(dataFolder, 'state');
-  mkdirSync(join(base, 'home'));
-  mkdirSync(join(base, 'tmp'));
-  spawnSync('git', ['init', '-q', repo], { env: { ...process.env, HOME: join(base, 'home') } });
-  // WHY: a review resolves its target before the gate, and an untracked file gives it a working-tree target.
-  writeFileSync(join(repo, 'notes.txt'), 'one change\n');
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
-  // WHY: TMPDIR names a folder of its own, so only the working folder makes the first root sandbox-writable.
-  const env = { ...inherited, HOME: join(base, 'home'), TMPDIR: join(base, 'tmp'), AGYCC_AGY_PATH: FAKE_AGY, SANDBOX_RUNTIME: '1' };
-  const call = (subcommand) => runNode(COMPANION, [subcommand, '--state-root', stateRoot, '--session', SESSION, '--args', ''], { cwd: repo, env });
-  const risky = register(dataFolder, join(repo, 'plugins', 'agy'));
-  for (const subcommand of ['setup', 'review']) {
-    const run = call(subcommand);
-    assert.match(run.stdout, /^sandbox_retry: this call ran inside the Claude Code sandbox/, `${subcommand}: ${run.stdout}${run.stderr}`);
-    assert.ok(run.stdout.includes(`No exclusion entry is shown: a registered plugin root lies in a folder that sandboxed commands can write (${risky}).`), `${subcommand}: ${run.stdout}`);
-    assert.ok(!run.stdout.includes('excludedCommands'), `${subcommand} prints no exclusion entry`);
-  }
-  assert.deepEqual(readdirSync(dataFolder), ['launcher'], 'the first stage writes no state root');
-  rmSync(join(dataFolder, 'launcher'), { recursive: true });
-  register(dataFolder, join(base, 'elsewhere', 'agy'));
-  const safe = call('review');
-  assert.match(safe.stdout, /^sandbox_retry: /);
-  assert.ok(safe.stdout.includes('excludedCommands'), `a root outside every sandbox-writable folder keeps the entry: ${safe.stdout}`);
+  const tmp = join(base, 'tmp');
+  const config = join(base, 'config');
+  const data = join(config, 'plugins', 'data', 'agy-inline');
+  const state = join(data, 'state');
+  for (const dir of [repo, tmp, data, join(root, '..')]) mkdirSync(dir, { recursive: true });
+  cpSync(PLUGIN_ROOT, root, { recursive: true });
+  symlinkSync(join(base, 'plugins'), alias, 'junction');
+  execFileSync('git', ['init', '-q', repo], { env: process.env });
+  writeFileSync(join(repo, 'notes.txt'), 'a working-tree change\n');
+
+  const linkedRoot = join(alias, 'agy');
+  const companion = join(linkedRoot, 'scripts', 'agy-companion.mjs');
+  const env = { ...process.env, TMPDIR: tmp, AGYCC_AGY_PATH: FAKE_AGY, AGYCC_DELEGATED: '', CLAUDE_CONFIG_DIR: config, SANDBOX_RUNTIME: '1' };
+  const call = (action, cwd = repo, extra = {}, script = companion) =>
+    runNode(script, [action, '--state-root', state], { cwd, env: { ...env, ...extra } });
+  const line = `node "${companion}" setup --state-root '${state}'`;
+  const ready = call('setup', repo, {}, `${linkedRoot}/scripts/../scripts/agy-companion.mjs`);
+  assert.match(ready.stdout, /^sandbox_retry: this call ran inside the Claude Code sandbox/);
+  const block = JSON.parse(ready.stdout.slice(ready.stdout.indexOf('{'), ready.stdout.lastIndexOf('}') + 1));
+  const [entry] = block.sandbox.excludedCommands;
+  assert.equal(entry, `node "${companion}" *`);
+  assert.ok(line.startsWith(entry.slice(0, -2)));
+  assert.ok(ready.stdout.split('\n').includes(`To check agy now, run this line in your own terminal: ${line}`));
+  assert.deepEqual(readdirSync(data), []);
+
+  const withheld = `No exclusion entry is shown: sandboxed commands can write the folder of this plugin or a part of it (${linkedRoot}).`;
+  const assertWithheld = (run) => {
+    assert.match(run.stdout, /^sandbox_retry: this call ran inside the Claude Code sandbox/);
+    assert.ok(run.stdout.split('\n').includes(withheld), run.stdout);
+    assert.doesNotMatch(run.stdout, /excludedCommands/);
+    assert.deepEqual(readdirSync(data), []);
+  };
+  assertWithheld(call('setup', base));
+  assertWithheld(call('setup', repo, { TMPDIR: alias }));
+  // The grant covers the real plugin path while leaving its command-line spelling outside the grant.
+  writeFileSync(join(config, 'settings.json'), JSON.stringify({ sandbox: { filesystem: { allowWrite: [join(base, 'plugins')] } } }));
+  assertWithheld(call('setup'));
+  assertWithheld(call('review'));
 });

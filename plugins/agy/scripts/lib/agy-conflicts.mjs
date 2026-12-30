@@ -87,6 +87,7 @@ export const SIGNATURES = Object.freeze({
  * @property {{stop?: {trigger: string, phase: string} | null, earlyProcesses?: {identity?: {command: string}, command?: string}[]} | null} [supervision] - The startup stop of the run and the early ledger entries that lived when it began, for K6.
  * @property {string | null} [root] - The workspace root of the run, for the reads and writes that a profile allows.
  * @property {string | null} [contextDir] - The context folder of a review, whose reads the review profile allows too.
+ * @property {(path: string) => boolean} [isOwnOutputRead] - Whether a read target lies in the run's own output folder.
  * @property {{stepIndex: number | null, path: string | null}[]} [toolSteps] - The tool steps of the run, for the target of a denial whose text names none.
  * @property {number | null} [firstStepDelayMs] - The delay from the user event to the first step, for the K10 slow-start notice.
  * @property {Record<string, {unknownModel: RegExp | null, hookError: RegExp | null}>} [signatures] - The signature table; `SIGNATURES` when absent.
@@ -397,14 +398,15 @@ const targetOf = (denial, kind, context, readOnlyApproval) => {
 };
 
 const allows = (profile, kind, target, context) =>
-  Boolean(kind && target && (ALLOWED_INSIDE[profile] ?? []).includes(kind) && (insideFolder(target, context.root) || insideFolder(target, context.contextDir)));
+  Boolean(kind && target && (ALLOWED_INSIDE[profile] ?? []).includes(kind)
+    && (insideFolder(target, context.root) || insideFolder(target, context.contextDir) || (kind === 'read_file' && context.isOwnOutputRead?.(target))));
 
 const readOnlyProfile = (profile) => profile === 'review-read-only' || profile === 'task-read-only';
 
 const fixedDenyKinds = (profile, commandMode) => {
   const part = Object.hasOwn(PROFILES, profile) ? PROFILES[profile] : null;
   if (!part) return new Set();
-  const deny = part.overlay({ allow: [], ask: [], deny: [] }, { commandMode }).permissions?.deny ?? [];
+  const deny = part.overlay({ allow: [], ask: [], deny: [] }, { commandMode })?.permissions.deny ?? [];
   return new Set(deny.map((rule) => /^([a-z_]+)\(\*\)$/.exec(rule)?.[1]).filter(Boolean));
 };
 
@@ -465,7 +467,7 @@ export const denialSources = (denials, record, profile, context = {}) => {
     if (requested) return legacyConflict ? source('inherited conflict', { conflict: k8Fact(record, kind) }) : source('answer table');
     if (fixed.has(kind)) return source('profile');
     if (!approval) return source(denyLabel(kind, record, readOnly));
-    if (readOnly ? inside || kind === 'read_url' : legacyConflict) {
+    if (readOnly ? inside : legacyConflict) {
       return source('inherited conflict', { conflict: k8Fact(record, kind, readOnly) });
     }
     const allowRule = denial.source === 'notice' && !readOnly && kind && kind !== 'custom' ? RULE_PATTERN.exec(denial.text ?? '')?.[0] ?? null : null;

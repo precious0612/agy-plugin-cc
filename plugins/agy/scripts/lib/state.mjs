@@ -15,12 +15,13 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
   appendFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import process from 'node:process';
 
 /** The identifier that the root marker of this plugin holds. */
@@ -43,6 +44,15 @@ const SMALL_RECORD_BYTES = 256 * 1024;
 export const RESULT_RECORD_BYTES = 16 * 1024 * 1024;
 const REAP_ATTEMPT_NAME = /^reap-attempt-(\d+)\.json$/;
 const TRANSIENT_OPEN_ERRORS = new Set(['EACCES', 'EPERM', 'EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE']);
+const WRITE_REFUSALS = new Set(['EACCES', 'EPERM', 'EROFS']);
+
+/**
+ * Checks whether a write was refused by the filesystem or sandbox.
+ *
+ * @param {unknown} error - The error from the attempted write.
+ * @returns {boolean} Whether the caller can defer the write.
+ */
+export const isWriteRefused = (error) => WRITE_REFUSALS.has(error?.code);
 
 /**
  * A typed failure of a state-root operation.
@@ -116,23 +126,38 @@ const flushFolder = (dir) => {
   }
 };
 
-/**
- * Names the data-folder base name that a plugin root implies.
- *
- * A root inside the plugin cache of Claude Code implies `agy-<marketplace>`. Any other root, a
- * `--plugin-dir` load or a local path that loads in place, implies only the `agy-` prefix.
- *
- * @param {string} pluginRoot - The plugin root folder.
- * @returns {{exact?: string, prefix?: string}} The exact base name, or the required prefix.
- */
-export const expectedDataName = (pluginRoot) => {
-  const parts = pluginRoot.split(/[\\/]+/);
-  const cache = parts.findLastIndex((part, at) => part === 'cache' && parts[at - 1] === 'plugins');
-  return cache >= 0 && parts[cache + 1] ? { exact: `agy-${parts[cache + 1]}` } : { prefix: 'agy-' };
+const cacheLocation = (pluginRoot) => {
+  const parts = [...pluginRoot.matchAll(POSIX ? /[^/]+/g : /[^\\/]+/g)];
+  const endsInAgyCache = parts.at(-4)?.[0] === 'cache' && parts.at(-2)?.[0] === 'agy';
+  const installedAt = endsInAgyCache ? parts.length - 5 : parts.findLastIndex(([name], index) =>
+    name === 'plugins' && parts[index + 1]?.[0] === 'cache' && index + 3 < parts.length,
+  );
+  const plugins = parts[installedAt];
+  if (plugins?.[0] === 'plugins') {
+    return {
+      pluginsFolder: pluginRoot.slice(0, plugins.index + plugins[0].length),
+      marketplace: parts[installedAt + 2][0],
+    };
+  }
+  return endsInAgyCache ? { pluginsFolder: null, marketplace: parts.at(-3)[0] } : null;
+};
+
+const dataNameFor = (cache) => (cache ? { exact: `agy@${cache.marketplace}`.replace(/[^A-Za-z0-9_-]/gu, '-') } : { prefix: 'agy-' });
+
+const realFolder = (folder) => {
+  try {
+    return realpathSync.native(folder);
+  } catch (error) {
+    const parent = dirname(folder);
+    if (error.code !== 'ENOENT' || parent === folder) throw error;
+    return join(realFolder(parent), basename(folder));
+  }
 };
 
 /**
- * Checks the `--state-root` argument before any file access.
+ * Checks the `--state-root` argument before the caller can write state.
+ *
+ * A cached plugin requires the data-folder name derived from `agy@<marketplace>`. Other plugins require the `agy-` prefix.
  *
  * @param {string | undefined} stateRoot - The argument value.
  * @param {string} pluginRoot - The plugin root of the running companion.
@@ -143,11 +168,30 @@ export const checkStateRootArgument = (stateRoot, pluginRoot) => {
   if (stateRoot.includes('$')) return failure('invalid_state_root', 'The --state-root argument is not substituted.');
   if (!isAbsolute(stateRoot)) return failure('invalid_state_root', 'The --state-root argument is not an absolute path.');
   if (basename(stateRoot) !== 'state') return failure('invalid_state_root', 'The --state-root argument must name the state folder of the plugin data folder.');
-  const dataName = basename(dirname(stateRoot));
-  const expected = expectedDataName(pluginRoot);
+  const dataFolder = dirname(stateRoot);
+  const dataName = basename(dataFolder);
+  const cache = cacheLocation(pluginRoot);
+  const expected = dataNameFor(cache);
   const matches = expected.exact ? dataName === expected.exact : dataName.startsWith(expected.prefix);
   if (!matches) {
     return failure('invalid_state_root', `The data folder ${dataName || '(none)'} does not belong to this plugin.`);
+  }
+  try {
+    // WHY: a trailing separator makes lstat follow a directory link on its last component.
+    const stateFolder = stateRoot.replace(POSIX ? /\/+$/ : /[\\/]+$/, '');
+    const cacheParent = cache?.pluginsFolder ? realFolder(join(cache.pluginsFolder, 'data')) : null;
+    // WHY: record paths built with join also resolve dot segments lexically.
+    for (const folder of new Set([stateFolder, normalize(stateFolder)])) {
+      const data = dirname(folder);
+      if (lstatOrNull(data)?.isSymbolicLink() || lstatOrNull(folder)?.isSymbolicLink()) {
+        return failure('invalid_state_root', 'The plugin data folder and its state folder cannot be symbolic links.');
+      }
+      if (cacheParent && realFolder(dirname(data)) !== cacheParent) {
+        return failure('invalid_state_root', `The data folder ${dataFolder} does not belong to this plugin cache.`);
+      }
+    }
+  } catch (error) {
+    return failure('invalid_state_root', `The state root could not be checked (${error.code ?? 'UNKNOWN'}).`);
   }
   return { ok: true };
 };
@@ -217,7 +261,7 @@ export const probeWritable = (root) => {
       'sandbox_retry',
       `sandbox_retry: the state folder ${root} refused a write (${error.code ?? error.message}). ` +
         'Possible causes: a sandbox that a source the plugin cannot read enables, another sandbox, or folder permissions. ' +
-        'Run the same line once more with the sandbox disabled.',
+        'The call stopped at the write check and changed nothing.',
     );
   }
 };

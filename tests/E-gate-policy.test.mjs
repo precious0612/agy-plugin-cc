@@ -142,7 +142,7 @@ test('IT6 Consent version: a changed gate disclosure allows without a run, one n
   assert.deepEqual(guard(passing({ sessionState: first.nextState, gate: gateWith(GATE_VERSIONS[0], '2026-12-09T00:00:00.000Z') })), { pendingStep: 13 });
 });
 
-test('gate guard step 5 accepts both consent versions and rejects a partial match', () => {
+test('gate guard step 5 accepts each consent version and rejects a partial match', () => {
   for (const stored of GATE_VERSIONS) {
     assert.deepEqual(guard(passing({ gate: gateWith(stored) })), { pendingStep: 13 });
     const partial = decided(passing({ gate: gateWith(stored.slice(0, -1)) }));

@@ -13,7 +13,7 @@ import { LIMITS, clean, delegateBlock, oneLine } from './render-text.mjs';
  * The values that the gate result view needs, from `result.json` and `request.json` of the gate job.
  *
  * The view never holds patch content or Claude's message. It prints the resume lines whenever a
- * conversation id exists, also after the opt-in cleanup removed the conversation.
+ * conversation id exists.
  *
  * @typedef {object} GateRenderInput
  * @property {string} jobId - The gate job id.

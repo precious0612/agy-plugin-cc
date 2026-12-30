@@ -5,9 +5,7 @@
 import { dirname, join } from 'node:path';
 import { LAUNCH_BOUND_MS, isoToMs, jobView, reapDecision } from './job-control.mjs';
 import { pidAlive } from './process.mjs';
-import { SCHEMA_VERSION, createReapedJob, createTerminal, exists, readJobFiles, readRecord } from './state.mjs';
-
-const PERMISSION_DENIED = new Set(['EACCES', 'EPERM', 'EROFS']);
+import { SCHEMA_VERSION, createReapedJob, createTerminal, exists, isWriteRefused, readJobFiles, readRecord } from './state.mjs';
 
 /**
  * One observation of a job folder.
@@ -31,13 +29,14 @@ const conversationLease = (dir, view) => {
   return view.terminal ? 'held' : 'live';
 };
 
-const readerFacts = (dir, files, known, nowMs) => {
+const readerFacts = (dir, files, known, nowMs, query) => {
   const pid = files.launch?.workerPid ?? files.state?.worker?.pid ?? null;
   const base = {
     nowMs,
     workerAlive: pid === null ? null : pidAlive(pid),
     workerIdentity: 'unchecked',
-    liveEntry: exists(join(stateRootOf(dir), 'live', `${files.id}.json`)),
+    // WHY: status and result can read the job without the index. Other callers keep their existing index checks.
+    liveEntry: !query && exists(join(stateRootOf(dir), 'live', `${files.id}.json`)),
     conversationLease: 'none',
     ...known,
   };
@@ -54,7 +53,7 @@ const writeReap = (dir, view, decision, facts, ageMs) => {
     });
     return { pending: false, created };
   } catch (error) {
-    if (PERMISSION_DENIED.has(error.code)) return { pending: true, created: false };
+    if (isWriteRefused(error)) return { pending: true, created: false };
     if (error.code === 'ENOENT') return { pending: false, created: false };
     throw error;
   }
@@ -70,13 +69,13 @@ const writeReap = (dir, view, decision, facts, ageMs) => {
  *
  * @param {string} dir - The job folder.
  * @param {string} id - The job id.
- * @param {{write: boolean, identityRead: boolean}} options - Whether the reader may write `reap.json`, and whether the caller read the worker identity in this call.
+ * @param {{write: boolean, identityRead: boolean, query?: boolean}} options - Whether the reader may write `reap.json`, whether the caller read the worker identity, and whether the call is a status or result query.
  * @param {Partial<import('./job-control.mjs').ReaderFacts>} [known] - Reader facts that the caller already holds, such as the identity read or the clock.
  * @returns {Observation} The view, the files it folds, and the reap facts.
  */
-export const observeJob = (dir, id, { write }, known = {}) => {
+export const observeJob = (dir, id, { write, query = false }, known = {}) => {
   const files = readJobFiles(dir, id);
-  const facts = readerFacts(dir, files, known, known.nowMs ?? Date.now());
+  const facts = readerFacts(dir, files, known, known.nowMs ?? Date.now(), query);
   const view = jobView(files, facts);
   const ageMs = facts.nowMs - files.createdMs;
   const decision =
@@ -123,19 +122,25 @@ const ticketRequest = (ticket) => ({
  *
  * @param {string} workspaceDir - The workspace folder.
  * @param {{state: 'pending' | 'consumed' | 'revoked', ticket: import('./state-tickets.mjs').Ticket}} entry - The ticket and the name it holds.
- * @param {{write: boolean}} options - Whether the reader may create the folder.
+ * @param {{write: boolean, deferRefusedWrite?: boolean, query?: boolean}} options - Whether the reader may create the folder, whether a refused write leaves the reap pending, and whether the call is a status or result query.
  * @param {number} [nowMs] - The clock of the reader in epoch milliseconds.
  * @returns {Observation} The ticket view, or the view of the folder that exists after the call.
  */
-export const observeTicket = (workspaceDir, { state, ticket }, { write }, nowMs = Date.now()) => {
+export const observeTicket = (workspaceDir, { state, ticket }, { write, deferRefusedWrite, query = false }, nowMs = Date.now()) => {
   const dir = join(workspaceDir, 'jobs', ticket.jobId);
-  if (exists(dir)) return observeJob(dir, ticket.jobId, { write, identityRead: false }, { nowMs });
+  if (exists(dir)) return observeJob(dir, ticket.jobId, { write, identityRead: false, query }, { nowMs });
   const files = { ...readJobFiles(dir, ticket.jobId), ticket: { record: ticket, status: state }, createdMs: isoToMs(ticket.mintedAt) ?? nowMs };
   const view = jobView(files, { nowMs, workerAlive: null, workerIdentity: 'unchecked', liveEntry: false, conversationLease: 'none' });
   const failed = state === 'consumed' && (isoToMs(ticket.expiresAt) ?? 0) + LAUNCH_BOUND_MS < nowMs;
   if (!failed) return { view, records: files, reapPending: false, wroteReap: false };
   if (!write) return { view, records: files, reapPending: true, wroteReap: false };
   const reap = { schemaVersion: SCHEMA_VERSION, state: 'failed', failureClass: 'launch_failed', at: new Date(nowMs).toISOString(), evidence: { ticket: 'consumed', expiresAt: ticket.expiresAt } };
-  createReapedJob(workspaceDir, ticket.jobId, ticketRequest(ticket), reap);
-  return observeJob(dir, ticket.jobId, { write: false, identityRead: false }, { nowMs });
+  try {
+    createReapedJob(workspaceDir, ticket.jobId, ticketRequest(ticket), reap);
+  } catch (error) {
+    if (!deferRefusedWrite || !isWriteRefused(error)) throw error;
+    // WHY: the folder claim still belongs to the winner of mkdir, even if the records could not be written.
+    return { view, records: files, reapPending: true, wroteReap: false };
+  }
+  return observeJob(dir, ticket.jobId, { write: false, identityRead: false, query }, { nowMs });
 };

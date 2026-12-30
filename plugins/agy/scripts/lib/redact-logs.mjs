@@ -144,13 +144,14 @@ const endingWithLineFeed = (text) => (text === '' || text.endsWith('\n') ? text 
  *
  * @param {string} path - The raw log.
  * @param {string | null} homePrefix - The home-folder prefix that the mask shows as `~`.
+ * @param {number} [extraOpenFlags] - Additional flags for opening the raw log.
  * @returns {string | null} The masked text with a note on the raw bytes between head and tail, or null when no regular file exists.
  */
-const maskedCopyOf = (path, homePrefix) => {
+const maskedCopyOf = (path, homePrefix, extraOpenFlags = 0) => {
   let fd;
   try {
     // SAFETY: O_NOFOLLOW refuses a link in place of the raw log, so the copy never holds another file; Windows lacks the flag.
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | extraOpenFlags);
   } catch (error) {
     if (['ENOENT', 'ELOOP', 'EMLINK'].includes(error.code)) return null;
     throw error;
@@ -190,6 +191,27 @@ export const readRunLog = (dir) => {
   } finally {
     closeSync(fd);
   }
+};
+
+/**
+ * Saves the bounded, masked selective probe log before another probe can use its raw path.
+ *
+ * @param {string} dir - The job folder.
+ * @param {string | null} homePrefix - The home-folder prefix to mask.
+ * @returns {void}
+ * @throws {Error} When a present raw log cannot be read or the masked record cannot be created.
+ */
+export const maskSelectiveProbeLog = (dir, homePrefix) => {
+  const raw = join(dir, 'probe-denied.log');
+  const name = 'probe-selective-log.txt';
+  // WHY: a FIFO must fail the regular-file check without waiting for a writer.
+  const text = maskedCopyOf(raw, homePrefix, constants.O_NONBLOCK ?? 0);
+  if (text === null) {
+    if (exists(raw)) throw new Error('The selective probe log is not a readable regular file.');
+    return;
+  }
+  if (!createExclusive(join(dir, name), text)) throw new Error(`The ${name} record already exists.`);
+  unlinkSync(raw);
 };
 
 /**

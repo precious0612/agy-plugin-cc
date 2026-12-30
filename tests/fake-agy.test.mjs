@@ -75,6 +75,18 @@ test('the permissions probe answers with the deny list of the settings overlay',
   assert.equal(envelope.response, 'global\tdeny\twrite_file(*)\nglobal\tdeny\tcommand(*)\n');
 });
 
+test('the permissions probe records its working folder', (t) => {
+  const cwd = makeTempDir(t);
+  const record = makeTempDir(t);
+  const out = runNode(FAKE_AGY, ['-p', '/permissions', '--output-format', 'json'], {
+    cwd,
+    env: fakeAgyEnv({ fixture: '1.5.25/permissions-sp06b', record }),
+  });
+  assert.equal(out.status, 0);
+  const calls = parseNdjson(readFileSync(join(record, 'calls.ndjson'), 'utf8'));
+  assert.equal(calls.find(({ kind }) => kind === 'permissions')?.cwd, cwd);
+});
+
 test('the SP-09 cancel scenario waits for SIGINT, then reports an interrupted result', { skip: process.platform === 'win32' }, async (t) => {
   const cwd = makeTempDir(t);
   const record = makeTempDir(t);

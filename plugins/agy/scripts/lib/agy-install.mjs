@@ -262,8 +262,7 @@ export const resolve = (env, platform, options = {}) => {
 /**
  * Lists the ways to start agy in resolution order: the candidates of `resolve` that pass its name and file rules.
  *
- * The worker and the conversation cleanup start agy from this list, so they follow the rules that
- * setup and the launch gate apply: the copy under `~/.gemini/bin` is ignored, and an override
+ * The worker starts agy from this list, so it follows the rules that setup and the launch gate apply: the copy under `~/.gemini/bin` is ignored, and an override
  * that fails the name or file rules is skipped. No version probe runs.
  *
  * @param {Record<string, string | undefined>} env - The environment to resolve from.

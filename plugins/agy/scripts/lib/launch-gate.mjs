@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Collects the readiness facts of one companion call and applies the launch gate before any write that starts a job. */
 
-import { realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve as resolvePath, sep } from 'node:path';
 import process from 'node:process';
 import { DELEGATION_MARKER } from './agy-env.mjs';
 import { cachedInstallation, resolve } from './agy-install.mjs';
-import { PLUGIN_ROOT } from './assets.mjs';
+import { invokedCompanion, PLUGIN_ROOT } from './assets.mjs';
 import { envPolicies, probeBind, probeRoot, sandboxSignals } from './context.mjs';
 import { readHostSettings } from './host-settings.mjs';
-import { isRegistered, registeredRoots } from './launcher-registry.mjs';
+import { beforeFirstGlob } from './readiness-gate.mjs';
 import { launchGate } from './readiness.mjs';
 import { checkRootAcl } from './state-defaults.mjs';
 import { checkStateRootArgument, openRoot } from './state.mjs';
@@ -32,6 +32,46 @@ const resolvedPath = (path) => {
   }
 };
 
+const SEPARATORS = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+
+const companionPlaces = (script) => {
+  try {
+    const { root } = parse(script);
+    let parent = realpathSync.native(root);
+    const places = [parent];
+    let pending = script.slice(root.length).split(SEPARATORS);
+    let links = 0;
+    while (pending.length > 0) {
+      const name = pending.shift();
+      if (name === '') continue;
+      const place = join(parent, name);
+      const stats = lstatSync(place);
+      places.push(place);
+      if (stats.isSymbolicLink()) {
+        // WHY: a link can change during inspection, so bound the walk even if the script resolved earlier.
+        if (++links > 64) return null;
+        const target = readlinkSync(place);
+        const { root: targetRoot } = parse(target);
+        if (targetRoot) {
+          if (!isAbsolute(target)) return null;
+          parent = realpathSync.native(resolvePath(parent, targetRoot));
+          places.push(parent);
+        }
+        // WHY: a target can name another link before a "..", so keep its components in order.
+        pending = [...target.slice(targetRoot.length).split(SEPARATORS), ...pending];
+      } else if (pending.length === 0) {
+        return stats.isFile() && realpathSync.native(place) === realpathSync.native(script) ? places : null;
+      } else {
+        if (!stats.isDirectory()) return null;
+        parent = realpathSync.native(place);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
 /**
  * Lists the working folder, the temporary folder and the folders that the host settings name, each with its real path.
  *
@@ -46,16 +86,12 @@ export const folderFacts = (cwd, settings, env) => {
   return {
     workingFolder: resolvedPath(cwd),
     tmpdir: temp ? resolvedPath(temp) : null,
-    realPaths: Object.fromEntries(listed.map((folder) => [folder, resolvedPath(folder).realPath])),
+    realPaths: Object.fromEntries(listed.map((folder) => [folder, resolvedPath(beforeFirstGlob(folder, sep) || folder).realPath])),
   };
 };
 
 /**
- * Collects the facts that the launch gate reads before any probe or write: the platform, the delegation marker, the name signals, the host settings, the folders, the launcher registry and the agy candidates.
- *
- * The registry read only reads the data folder, which sandboxed calls can read. A `sandbox_retry`
- * of this first stage therefore withholds the exclusion entry while a registered plugin root lies
- * in a folder that sandboxed commands can write, as the full setup check does.
+ * Collects the host, folder and agy facts that the launch gate needs before any probe or write.
  *
  * @param {string} stateRoot - The checked `--state-root` value.
  * @param {Record<string, string | undefined>} env - The environment of the call.
@@ -66,6 +102,7 @@ export const baseFacts = (stateRoot, env, { cwd = process.cwd(), platform = proc
   const workspace = workspaceKey(cwd);
   const settings = readHostSettings(stateRoot, env.CLAUDE_CONFIG_DIR ?? null, workspace.root, platform, { home: env.HOME ?? null, ...settingsOptions });
   const dataFolder = dirname(stateRoot);
+  const companion = invokedCompanion();
   return {
     platform,
     nodeVersion: process.versions.node,
@@ -79,8 +116,9 @@ export const baseFacts = (stateRoot, env, { cwd = process.cwd(), platform = proc
     envPolicies: envPolicies(env),
     dataFolder,
     stateRoot,
+    companion,
+    pluginFolder: { path: dirname(dirname(companion)), realPath: PLUGIN_ROOT, places: companionPlaces(companion) },
     folders: folderFacts(cwd, settings, env),
-    launcher: { registered: isRegistered(dataFolder, PLUGIN_ROOT), roots: registeredRoots(dataFolder) },
     candidates: resolve(env, platform),
   };
 };

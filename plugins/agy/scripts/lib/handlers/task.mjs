@@ -42,7 +42,7 @@ const REFUSALS = Object.freeze({
   noTicket: unauthorized('missing', 'A rescue job starts only with a launch ticket from /agy:rescue or the agy-rescue subagent.'),
   missing: unauthorized('missing', 'No launch ticket with this id exists in this workspace. Start the task with /agy:rescue.'),
   revoked: unauthorized('revoked', 'The launch ticket was cancelled. Start the task again with /agy:rescue.'),
-  used: { type: 'ticket_used', message: 'The launch ticket already started its job.' },
+  used: { type: 'ticket_used', message: 'The launch ticket already started its job, and nothing was started again. Check that job with /agy:status and the id of the ticket.' },
 });
 
 /**

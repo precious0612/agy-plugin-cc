@@ -58,7 +58,7 @@ const ended = async (runtime, jobId) => {
 };
 
 /**
- * Runs one rescue through `task-ticket` and `task`, as the rescue body and its forwarder do, and waits for the job.
+ * Runs one write rescue through `task-ticket` and `task`, as the rescue body and its forwarder do, and waits for the job.
  *
  * @param {object} runtime - The runtime.
  * @param {string} text - The task text of the arguments file.
@@ -68,7 +68,7 @@ const ended = async (runtime, jobId) => {
 const rescue = async (runtime, text, flags = ['--fresh']) => {
   const argsFile = join(runtime.scratch, `agy-args-${Math.random().toString(36).slice(2, 10)}.txt`);
   writeFileSync(argsFile, text);
-  const minted = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', SESSION, '--args-file', argsFile, ...flags, '--json']);
+  const minted = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', SESSION, '--args-file', argsFile, '--write', ...flags, '--json']);
   assert.equal(minted.status, 0, minted.stderr + minted.stdout);
   const ticket = JSON.parse(minted.stdout).ticket.jobId;
   const launched = runCompanion(runtime, ['task', '--state-root', runtime.stateRoot, '--session', SESSION, '--ticket', ticket, '--json']);
@@ -134,7 +134,7 @@ test('IT4 check Fields of QA-13: every job holds each field or an explicit absen
   const text = resultText(runtime, jobId);
   const run = text.match(/^Run: agy (\S+); model (.+); effort (.+); mode (.+); permission mode (.+); fallback warning: (.+)$/m);
   assert.ok(run, text);
-  assert.deepEqual([run[1], run[2], run[5]], ['1.5.25', 'gemini-3-pro', 'proceed-in-sandbox']);
+  assert.deepEqual([run[1], run[2], run[5]], ['1.5.25', 'gemini-3-pro', 'request-review'], 'the write task ran under the saved mode of the user');
   assert.equal(run[3], 'agy default, not reported', 'an effort that the request left out names its absence');
   assert.equal(run[4], 'accept-edits', 'the write task records the mode that its profile pins');
   assert.equal(run[6], 'none recorded');

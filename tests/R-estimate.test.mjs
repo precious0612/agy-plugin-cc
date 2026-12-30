@@ -2,12 +2,16 @@
 /** @file Checks the review estimate through the companion: the counts, the recommendation, the load disclosure and the flag rules. */
 
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import childProcess, { execFile, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { text as disclosureText } from '../plugins/agy/scripts/lib/disclosure.mjs';
+import { run as review } from '../plugins/agy/scripts/lib/handlers/review.mjs';
+import { workspaceKey } from '../plugins/agy/scripts/lib/workspace.mjs';
+import { captureRun } from './fixtures/state/G-view-fixtures.mjs';
 import { COMPANION, jobDirs, makeRuntime, readJson, runCompanion, settleJobs } from './runtime-fixture.mjs';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -111,6 +115,36 @@ test('without a mode flag a direct call waits one slice, as the reference compan
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /^Outcome: completed/m);
   assert.equal(readJson(join(jobDirs(runtime.stateRoot)[0], 'request.json')).wait, true);
+});
+
+test('a waiting review reports when its job folder vanishes', async (t) => {
+  const runtime = committed(t);
+  const workspace = workspaceKey(runtime.repo);
+  const spawn = childProcess.spawn;
+  let jobDir;
+  const patch = t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    if (command !== process.execPath || args[0] !== COMPANION || args[1] !== 'worker') return spawn(command, args, options);
+    const dir = join(runtime.stateRoot, 'workspaces', workspace.key, 'jobs', args.at(-1));
+    jobDir = dir;
+    // The handler reads the queued job before yielding to the event loop.
+    setImmediate(() => rmSync(dir, { recursive: true }));
+    return { pid: process.pid, once() {}, unref() {} };
+  });
+  syncBuiltinESMExports();
+  try {
+    const options = { 'state-root': runtime.stateRoot, session: SESSION, args: '--wait --scope working-tree' };
+    const output = await captureRun(() => review(options, { ...runtime.env, BASH_DEFAULT_TIMEOUT_MS: '21000' }), runtime.repo);
+    assert.ok(jobDir, output.stderr);
+    assert.equal(existsSync(jobDir), false);
+    assert.deepEqual(output, {
+      code: 1,
+      stdout: '',
+      stderr: `usage_error: The record of job ${basename(jobDir)} no longer exists. A retention limit or a removal by hand took it, so its result cannot be shown.\n`,
+    });
+  } finally {
+    patch.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('a JSON review leaves the notice for one of two concurrent text reviews of either variant', async (t) => {

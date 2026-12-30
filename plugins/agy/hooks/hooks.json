@@ -1,6 +1,6 @@
 {
   "$comment": "Adapted from a reference plugin under the Apache License 2.0; see NOTICE. Changed for the agy plugin.",
-  "description": "Session records, the stable launcher and the opt-in stop-time review gate.",
+  "description": "Session records and the opt-in stop-time review gate.",
   "hooks": {
     "SessionStart": [
       {

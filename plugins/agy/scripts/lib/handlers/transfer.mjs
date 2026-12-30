@@ -66,6 +66,7 @@ const runConfirm = async (call, transferId, wait, env, json) => {
     return reportLaunch(json, { ok: true, job: { id: jobId, state: 'queued' } }, `Agy transfer seed job ${jobId} started in the background.\nCheck it with: status --args '${jobId}'\n`, call.stateRoot, takeNotice);
   }
   const waited = await waitLaunched(jobDir, jobId, env);
+  if (waited.error) return fail(json, waited.error);
   const { view, records } = waited.observation;
   if (!view.terminal) {
     return reportLaunch(json, { ok: true, job: view }, `Agy transfer seed job ${jobId} started.\n${renderWaitNotice(view, waited.slice, waited.pollMs)}`, call.stateRoot, takeNotice);
@@ -92,7 +93,7 @@ const runDiscard = (call, transferId, json) => {
  */
 export const run = async (options, env, ports = {}) => {
   const json = Boolean(options.json);
-  // WHY: the gate refuses before the arguments file is consumed, so the retry outside the sandbox still finds it.
+  // WHY: the gate refuses before the arguments file is consumed, so a refused call leaves the request in place.
   const gate = await gateLaunch('transfer', options, env);
   if (!gate.verdict.ok) return fail(json, gate.verdict.error);
   const raw = rawArgumentsOf(options, env);

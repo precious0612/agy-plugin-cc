@@ -3,8 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { CANCEL_PROVIDERS, run } from '../plugins/agy/scripts/lib/handlers/cancel.mjs';
@@ -165,6 +167,38 @@ test('Failed launch (cancel part): a cancel that finds a consumed ticket without
   assert.deepEqual([request.jobId, request.kind, request.sessionId, request.taskText], [id, 'task', SESSIONS.a, 'fix it']);
   assert.deepEqual([reap.state, reap.failureClass], ['cancelled', null]);
   assert.match(output.stdout, new RegExp(`^Cancel requested for ${id} \\(rescue\\)\\.`, 'm'));
+});
+
+test('Cancel propagates a refused failed-launch record write from another ticket in its scan', async (t) => {
+  const root = makeViewRoot(t);
+  const target = runningJob(root);
+  const id = jobIdOf('task', BASE_MS - 1);
+  const dir = join(root.jobsDir, id);
+  const refused = Object.assign(new Error('Failed-launch record write refused'), { code: 'EPERM' });
+  const open = fs.openSync;
+  const patch = t.mock.method(fs, 'openSync', (path, flags, ...args) => {
+    if (flags === 'wx' && dirname(String(path)) === dir) throw refused;
+    return open(path, flags, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    patch.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const entry = ticketEntry('consumed', id);
+  entry.ticket.expiresAt = '2000-01-01T00:00:00.000Z';
+  const { providers } = cancelProviders(() => ({
+    tickets: () => [entry],
+    // WHY: cancel scans read-only, so the provider requests the write to exercise a refusal at the shared scan boundary.
+    observeTicket: (stateRoot, key, ticket, write, deferRefusedWrite) => {
+      assert.equal(write, false);
+      return CANCEL_PROVIDERS.observeTicket(stateRoot, key, ticket, true, deferRefusedWrite);
+    },
+    ackWaitMs: 0,
+  }));
+  await assert.rejects(cancel(root, providers, target.id), (error) => error === refused);
+  assert.ok(existsSync(dir));
+  assert.equal(existsSync(join(target.dir, 'cancel.json')), false);
 });
 
 test('Ticket race (cancel part): a revocation that loses to the consumption, and a folder create that loses to the launcher, take the job path', async (t) => {

@@ -93,7 +93,7 @@ const jobViews = (stateRoot, key, pins, sizeOnly) =>
       series: key,
       order: files.createdMs,
       sizeBytes: folded.terminal ? terminalSize(files, path) : null,
-      // WHY: an unreadable record or an unknown live index could hide running processes, so such a job stays.
+      // WHY: an unreadable record or an unknown live index could hide running processes.
       pinned: !folded.terminal || files.unreadable.length > 0 || !pins.known || pins.jobIds.has(name),
       sizeOnly,
     });
@@ -162,9 +162,12 @@ const stateViews = (stateRoot) => [
 
 const pinsOf = (stateRoot, keys, sources) => {
   try {
-    const live = sources.listLive(stateRoot).entries.map((entry) => entry.jobId);
+    const index = sources.listLive(stateRoot);
+    // WHY: the name of a live entry is the job id, so an entry whose content cannot be read still names the job that it protects.
+    const live = [...index.entries.map((entry) => entry.jobId), ...(index.invalid ?? []).map((entry) => basename(entry.name, '.json'))];
     const leases = [...keys.flatMap((key) => sources.listLeases(stateRoot, key)), ...sources.listLeases(stateRoot, null)];
-    const leased = leases.map((lease) => lease.record?.jobId);
+    if (leases.some((lease) => lease.record === null)) throw new Error('a lease record is unreadable');
+    const leased = leases.map((lease) => lease.record.jobId);
     return { known: true, jobIds: new Set([...live, ...leased].filter(Boolean)), skipped: [] };
   } catch (error) {
     const reason = `live index or leases unreadable; every job folder kept (${error.message})`;

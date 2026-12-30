@@ -184,6 +184,7 @@ const ISO_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\
  * @property {number | null} workerPid - The recorded worker pid.
  * @property {'reap' | 'state' | 'result' | 'queued' | 'ticket'} source - The record that decided the state.
  * @property {string | null} [workspaceKey] - The workspace key of the job.
+ * @property {boolean} [reapPending] - Whether the reader found an end that could not be recorded.
  * @property {boolean} [cancelRequested] - Whether `cancel.json` exists.
  * @property {string | null} [recordedState] - The state that `state.json` records, before the cancel display rule.
  * @property {string[]} [qualifications] - The safety classes that the outcome keeps beside a cancelled state.
@@ -411,7 +412,15 @@ const selectByFilter = (views, { sessionId, all }) =>
 const ownershipNotices = (view, lineage) =>
   view.sessionId !== null && !inLineage(view.id, view.sessionId, lineage) ? [`Job ${view.id} belongs to another session ${shortId(view.sessionId)}`] : [];
 
-const matchReference = (views, reference) => {
+/**
+ * Matches an exact id before considering a unique prefix.
+ *
+ * @template {{id: string}} Entry
+ * @param {Entry[]} views - The entries with ids in the scan.
+ * @param {string} reference - The checked job reference.
+ * @returns {{ok: true, view: Entry} | {ok: false, error: import('./handlers/cli-contract.mjs').CommandError}} The match or the usage error.
+ */
+export const matchReference = (views, reference) => {
   const exact = views.find((view) => view.id === reference);
   if (exact) return { ok: true, view: exact };
   const matches = views.filter((view) => view.id.startsWith(reference));
@@ -420,7 +429,9 @@ const matchReference = (views, reference) => {
   return { ok: false, error: usage(`The prefix ${reference} matches ${matches.length} jobs; type a longer job id.`) };
 };
 
-const activeError = (view) => usage(`Job ${view.id} has not finished. Check /agy:status ${view.id}.`);
+const activeError = (view) => usage(view.reapPending
+  ? `Job ${view.id} ended without a recorded result. Check /agy:status ${view.id}.`
+  : `Job ${view.id} has not finished. Check /agy:status ${view.id}.`);
 
 const isActive = (view) => !view.terminal;
 
@@ -435,7 +446,8 @@ const resultByDefault = (members) => {
 const selectWithReference = (views, lineage, reference, purpose) => {
   const match = matchReference(views, reference);
   if (!match.ok) return match;
-  if (purpose === 'result' && (isActive(match.view) || match.view.source === 'ticket')) return { ok: false, error: activeError(match.view) };
+  if (purpose === 'result' && (match.view.reapPending || isActive(match.view))) return { ok: false, error: activeError(match.view) };
+  if (purpose === 'result' && match.view.source === 'ticket') return { ok: false, error: usage(`Job ${match.view.id} never started, so it has no result. Its launch ticket is ${match.view.state}.`) };
   return { ok: true, jobs: [match.view], others: [], notices: ownershipNotices(match.view, lineage) };
 };
 

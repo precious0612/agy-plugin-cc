@@ -30,13 +30,15 @@ const problem = (fact, expected, found) => ({ fact, expected, found });
  *
  * The review part names its permitted and saved modes directly. The task and seed parts name one
  * expected mode, the saved modes that they accept and whether a schema or an agent may appear; a
- * denied read-only task accepts the same saved modes as a denied review.
+ * denied read-only task accepts the same saved modes as a denied review. A write task names no mode
+ * and runs under the mode of the user.
  *
  * @param {object} part - The expectations of a profile part for one agy version.
- * @returns {{permissionModes: readonly string[], savedPermissionModes: readonly string[], schema: boolean, schemaAbsent: boolean, agent: null}} The init expectations.
+ * @returns {{ownMode?: boolean, permissionModes: readonly string[], savedPermissionModes: readonly string[], schema: boolean, schemaAbsent: boolean, agent: null}} The init expectations.
  */
 const initExpectations = (part) =>
   part.init ?? {
+    ownMode: part.permissionMode === null,
     permissionModes: part.permissionMode ? [part.permissionMode] : [],
     savedPermissionModes: part.acceptedModes ?? [],
     schema: false,
@@ -62,33 +64,33 @@ const probeExpectations = (part) => {
  *
  * @param {object} expectations - The resolved expectations, or the init-check record `{profile, cwd, schema, conversationId, commandMode}` of a kind.
  * @param {Partial<import('./backend.mjs').RunSpec>} runSpec - The RunSpec, for its profile and the version of its spawn.
- * @returns {{init: object, probe: object | null, check: object}} The expectations with the init-check record under `check`.
+ * @returns {{profile: string, init: object, probe: object | null, check: object}} The expectations with the profile name and the init-check record.
  */
 const resolve = (expectations, runSpec) => {
-  if (expectations?.init || expectations?.probe) return { ...expectations, check: expectations.check ?? {} };
-  const name = expectations?.profile ?? runSpec?.permissionProfile;
-  if (!Object.hasOwn(PARTS, name)) throw new Error(`The permission profile ${name} is not available.`);
+  const profile = expectations?.profile ?? expectations?.check?.profile ?? runSpec?.permissionProfile;
+  if (expectations?.init || expectations?.probe) return { ...expectations, profile, check: expectations.check ?? {} };
+  if (!Object.hasOwn(PARTS, profile)) throw new Error(`The permission profile ${profile} is not available.`);
   const version = runSpec?.spawn?.version ?? runSpec?.installation?.version ?? runSpec?.probeFacts?.version ?? 'unknown';
-  const part = PARTS[name].expectations(version, { commandMode: expectations?.commandMode });
-  return { init: initExpectations(part), probe: probeExpectations(part), check: expectations ?? {} };
+  const part = PARTS[profile].expectations(version, { commandMode: expectations?.commandMode });
+  return { profile, init: initExpectations(part), probe: probeExpectations(part), check: expectations ?? {} };
 };
 
 const sameIdentity = (left, right) =>
   Boolean(left && right) && left.size === right.size && left.mtimeMs === right.mtimeMs && left.dev === right.dev && left.ino === right.ino;
 
-const exactList = (fact, expected, found = []) => {
-  if (expected === undefined) return [];
-  const actual = new Set(found);
-  return found.length === expected.length && actual.size === found.length && expected.every((rule) => actual.has(rule))
-    ? [] : [problem(fact, 'the exact overlay list', 'different global rules')];
+// WHY: A rule outside the overlay can widen a read-only run. A web grant can open the network to sandboxed commands.
+const extraRules = (fact, allowedAction, expected, found = []) => {
+  const wanted = new Set((expected ?? []).map((rule) => rule.trim()));
+  return found.every((rule) => ruleSummary(rule).action === allowedAction && wanted.has(rule.trim()))
+    ? [] : [problem(fact, 'no rule beyond the overlay list', 'further global rules')];
 };
 
 const isUnsandboxed = (rule) => ruleSummary(rule).action === 'unsandboxed';
 
-const probeProblems = (expected, facts) => {
+const probeProblems = (expected, facts, profile) => {
   if (facts.missedBound) return [problem('probe.result', 'a probe result within the bound', 'no probe result within the bound')];
   if (!facts.readable) return [problem('probe.output', 'readable probe output', 'unreadable probe output')];
-  const wanted = facts.expectedDeny ?? expected.deny ?? [];
+  const wanted = facts.ordinaryDeny ?? facts.expectedDeny ?? expected.deny ?? [];
   const reportedDeny = facts.globalDeny ?? [];
   const found = new Set(reportedDeny);
   // WHY: Accounts that ignore this action omit it everywhere. Any reported rule for it means the overlay must deny it.
@@ -99,13 +101,18 @@ const probeProblems = (expected, facts) => {
     ...(String(facts.status ?? '').toUpperCase() === expected.status ? [] : [problem('probe.status', expected.status, facts.status ?? null)]),
     ...(facts.numTurns === expected.numTurns ? [] : [problem('probe.num_turns', expected.numTurns, facts.numTurns ?? null)]),
     ...((facts.conversationId ?? '') === expected.conversationId ? [] : [problem('probe.conversation_id', 'empty', 'a conversation id')]),
-    ...exactList('probe.global_allow', facts.expectedAllow ?? expected.allow, facts.globalAllow),
-    ...exactList('probe.global_ask', facts.expectedAsk ?? expected.ask, facts.globalAsk),
+    ...(profile === seedProfile.name ? [] : [
+      ...extraRules('probe.global_allow', 'read_url', facts.expectedAllow, facts.globalAllow),
+      ...extraRules('probe.global_ask', null, facts.expectedAsk, facts.globalAsk),
+    ]),
     ...(missing.length === 0 ? [] : [problem('probe.global_deny', missing, 'rules missing from the global deny list')]),
   ];
 };
 
 const modeVerdict = (expected, mode) => {
+  if (expected.ownMode) {
+    return mode === 'strict' ? { problems: [problem('init.permission_mode', 'a mode other than strict', mode)], savedPermission: mode } : { problems: [], savedPermission: null };
+  }
   if (expected.permissionModes.includes(mode)) return { problems: [], savedPermission: null };
   if (expected.savedPermissionModes.includes(mode)) return { problems: [], savedPermission: mode };
   return {
@@ -152,7 +159,7 @@ const identityProblems = (probeFacts, runSpec) => [
 export const confirmProbe = (expectations, probeFacts, runSpec) => {
   const resolved = resolve(expectations, runSpec);
   if (!resolved.probe) throw new Error('The permission profile has no permissions probe.');
-  const problems = probeProblems(resolved.probe, probeFacts);
+  const problems = probeProblems(resolved.probe, probeFacts, resolved.profile);
   return { ok: problems.length === 0, problems, savedPermission: null };
 };
 
@@ -176,6 +183,6 @@ export const confirmProbe = (expectations, probeFacts, runSpec) => {
 export const confirm = (expectations, probeFacts, initFacts, runSpec) => {
   const resolved = resolve(expectations, runSpec);
   const init = initVerdict(resolved.init, resolved.check, initFacts, runSpec);
-  const problems = [...(probeFacts && resolved.probe ? probeProblems(resolved.probe, probeFacts) : []), ...init.problems, ...identityProblems(probeFacts, runSpec)];
+  const problems = [...(probeFacts && resolved.probe ? probeProblems(resolved.probe, probeFacts, resolved.profile) : []), ...init.problems, ...identityProblems(probeFacts, runSpec)];
   return { ok: problems.length === 0, problems, savedPermission: init.savedPermission };
 };

@@ -158,6 +158,46 @@ test('a job context folder widens the readable folders only as a plain folder, n
   assert.deepEqual(placed(join(base, 'job-inline'), join(base, 'job-inline', 'context', 'x.md')), [false], 'a job without a context folder reads none');
 });
 
+test('review and gate reads may use the saved command output of their conversation', { skip: !POSIX }, (t) => {
+  const base = makeTempDir(t);
+  const home = join(base, 'home');
+  const linkedHome = join(base, 'linked-home');
+  const root = join(base, 'repo');
+  const brain = join(home, '.gemini', 'antigravity-cli', 'brain');
+  const own = join(brain, SESSION);
+  const output = join(own, '.system_generated', 'steps', '4', 'output.txt');
+  const other = join(brain, '22222222-2222-4222-8222-222222222222');
+  const outside = join(base, 'outside.txt');
+  const escape = join(own, 'escape.txt');
+  const deep = join(base, 'deep');
+  const linkedDir = join(own, 'linked-dir');
+  for (const dir of [linkedHome, root, path.dirname(output), other, deep]) mkdirSync(dir, { recursive: true });
+  for (const file of [output, outside]) writeFileSync(file, 'output\n');
+  symlinkSync(join(home, '.gemini'), join(linkedHome, '.gemini'));
+  symlinkSync(outside, escape);
+  symlinkSync(deep, linkedDir);
+  const savedHome = process.env.HOME;
+  t.after(() => { process.env.HOME = savedHome; });
+  process.env.HOME = home;
+  const place = (named, conversationId = SESSION) =>
+    jobReadPaths({ dir: join(base, 'job'), request: { workspaceRoot: root } }, { conversationId, toolSteps: [readStep(4, named)] })[0].inside;
+  assert.equal(place(output), true, 'own saved output');
+  for (const named of [other, brain, `${own}/../${path.basename(other)}`, escape, outside, `${path.relative(root, linkedDir)}/../outside.txt`]) {
+    assert.equal(place(named), false, named);
+  }
+  for (const id of [null, '..', path.basename(other)]) {
+    assert.equal(place(output, id), false, String(id));
+  }
+  const missing = '33333333-3333-4333-8333-333333333333';
+  assert.equal(place(join(brain, missing, 'output.txt'), missing), false, 'missing conversation folder');
+  symlinkSync(other, join(brain, missing));
+  assert.equal(place(other, missing), false, 'a linked id cannot claim another conversation');
+  process.env.HOME = '';
+  assert.equal(place(output), false, 'empty home');
+  process.env.HOME = linkedHome;
+  assert.equal(place(output), true, 'linked .gemini');
+});
+
 /**
  * Writes a scenario of the outside-read fixture whose outside read is replaced by one read step that ends in ERROR at a path through a regular file.
  *

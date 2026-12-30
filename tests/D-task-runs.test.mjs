@@ -2,7 +2,7 @@
 /** @file Checks rescue task runs end to end through task-ticket, task, the worker and the fake agy: supervision rows, cancels, the run arguments, the init check, the terminal sandbox and the ticket race. */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readPromptTemplate } from '../plugins/agy/scripts/lib/assets.mjs';
@@ -49,10 +49,10 @@ const scratchpadOf = (runtime) => {
  *
  * @param {object} runtime - The test runtime.
  * @param {string} text - The raw rescue arguments.
- * @param {string[]} [flags] - The flags of the task-ticket line, such as `--read-only`.
+ * @param {string[]} [flags] - The flags of the task-ticket line; a write task when absent.
  * @returns {string} The ticket id.
  */
-const mintTicket = (runtime, text, flags = []) => {
+const mintTicket = (runtime, text, flags = ['--write']) => {
   const file = join(scratchpadOf(runtime), `agy-args-${Math.random().toString(36).slice(2, 10)}.txt`);
   writeFileSync(file, text);
   const minted = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', SESSION, '--args-file', file, ...flags, '--json']);
@@ -65,10 +65,10 @@ const mintTicket = (runtime, text, flags = []) => {
  *
  * @param {object} runtime - The test runtime.
  * @param {string} text - The raw rescue arguments.
- * @param {string[]} [flags] - The flags of the task-ticket line.
+ * @param {string[]} [flags] - The flags of the task-ticket line; a write task when absent.
  * @returns {{jobId: string, dir: string}} The job.
  */
-const startTask = (runtime, text, flags = []) => launchTask(runtime, mintTicket(runtime, text, flags));
+const startTask = (runtime, text, flags) => launchTask(runtime, mintTicket(runtime, text, flags));
 
 const launchTask = (runtime, jobId) => {
   const launched = runCompanion(runtime, ['task', '--state-root', runtime.stateRoot, '--session', SESSION, '--ticket', jobId, '--json']);
@@ -178,11 +178,25 @@ test('T23 and IT3 check Cancel of a read-only task: a cancel in an open run_comm
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-test('IT3 check Run arguments: the task-write argv pins accept-edits, the overlay copies the user lists, and no forbidden flag appears', { skip: !POSIX }, async (t) => {
+/**
+ * Writes the agy settings file of the user into the home folder of the test.
+ *
+ * @param {object} runtime - The test runtime.
+ * @param {object} settings - The settings.
+ * @returns {string} The path of the file.
+ */
+const saveAgySettings = (runtime, settings) => {
+  const folder = join(runtime.home, '.gemini', 'antigravity-cli');
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, 'settings.json');
+  writeFileSync(path, `${JSON.stringify(settings)}\n`);
+  return path;
+};
+
+test('IT3 check Run arguments: the task-write argv pins accept-edits, passes no settings overlay, and no forbidden flag appears', { skip: !POSIX }, async (t) => {
   const runtime = bRuntime(t, { fixture: '1.5.20/D-t1-inside-write', mode: null, shorter: FAST });
-  const userLists = { allow: ['command(npm test)'], ask: ['write_file(/etc/*)'], deny: ['read_file(/secret/*)'] };
-  mkdirSync(join(runtime.home, '.gemini', 'antigravity-cli'), { recursive: true });
-  writeFileSync(join(runtime.home, '.gemini', 'antigravity-cli', 'settings.json'), `${JSON.stringify({ permissions: userLists })}\n`);
+  const settings = saveAgySettings(runtime, { permissions: { allow: ['command(npm test)'], ask: ['write_file(/etc/*)'], deny: ['read_file(/secret/*)'] } });
+  const before = readFileSync(settings, 'utf8');
   const { dir } = startTask(runtime, '--model gemini-3-pro --effort high fix it');
   await terminalResult(dir);
   const stream = callsOf(runtime).find((call) => call.kind === 'stream');
@@ -190,25 +204,24 @@ test('IT3 check Run arguments: the task-write argv pins accept-edits, the overla
   const pair = (flag) => argv[argv.indexOf(flag) + 1];
   assert.deepEqual([pair('--mode'), pair('--model'), pair('--effort'), pair('--input-format'), pair('--output-format')], ['accept-edits', 'gemini-3-pro', 'high', 'stream-json', 'stream-json']);
   assert.ok(argv.includes('--disable-slash-commands'));
-  assert.ok(argv.includes('--sandbox'));
-  for (const forbidden of ['--dangerously-skip-permissions', '--continue', '--agent', '-p', '--json-schema']) assert.ok(!argv.includes(forbidden), forbidden);
+  for (const forbidden of ['--dangerously-skip-permissions', '--continue', '--agent', '-p', '--json-schema', '--settings', '--sandbox']) assert.ok(!argv.includes(forbidden), forbidden);
   assert.ok(!argv.includes('auto'), 'no --mode auto');
   assert.equal(stream.cwd, realpathSync(runtime.repo));
   assert.doesNotMatch(argv.join(' '), /fix it/, 'the task text travels on stdin only');
-  const overlay = JSON.parse(readFileSync(join(dir, 'profile.json'), 'utf8'));
-  assert.deepEqual([overlay.agentMode, overlay.toolPermission, overlay.allowNonWorkspaceAccess], ['accept-edits', 'proceed-in-sandbox', false]);
-  assert.deepEqual(overlay.permissions, userLists);
+  assert.equal(existsSync(join(dir, 'profile.json')), false);
+  assert.equal(readFileSync(settings, 'utf8'), before, 'the settings of the user stay unchanged');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
-for (const version of ['1.5.25', '1.5.32']) {
-  test(`Write rescue on agy ${version}: fresh and resumed runs use the sandbox and send the preamble`, { skip: !POSIX }, async (t) => {
+for (const [version, saved] of [['1.5.25', 'request-review'], ['1.5.32', 'proceed-in-sandbox']]) {
+  test(`Write rescue on agy ${version} under the user's own ${saved}: fresh and resumed runs send the preamble, and only a saved sandbox choice leads the PATH with system folders`, { skip: !POSIX }, async (t) => {
     const runtime = bRuntime(t, {
       fixture: '1.5.20/D-t1-inside-write',
       mode: 'D-record-path',
       shorter: FAST,
-      extra: { FAKE_AGY_VERSION: version },
+      extra: { FAKE_AGY_VERSION: version, FAKE_AGY_INIT_MODE: saved },
     });
+    saveAgySettings(runtime, { toolPermission: saved });
     const taskText = 'fix {{X}} with --terminal-sandbox';
     const fresh = startTask(runtime, `--effort high ${taskText}`);
     const first = await terminalResult(fresh.dir);
@@ -225,24 +238,21 @@ for (const version of ['1.5.25', '1.5.32']) {
       const result = [first, second][index];
       assert.deepEqual(outcomeOf(result), ['completed', null]);
       assert.equal(result.facts.promptSent, true);
-      assert.equal(result.facts.init.permissionMode, 'proceed-in-sandbox');
+      assert.equal(result.facts.init.permissionMode, saved);
       assert.equal(result.facts.confirmation.ok, true);
       const { argv, stdin } = streams[index];
-      assert.deepEqual(argv.slice(argv.indexOf('--mode'), argv.indexOf('--mode') + 3), ['--mode', 'accept-edits', '--sandbox']);
+      assert.deepEqual(argv.slice(argv.indexOf('--mode'), argv.indexOf('--mode') + 2), ['--mode', 'accept-edits']);
+      assert.ok(!argv.includes('--sandbox') && !argv.includes('--settings'));
       assert.equal(argv[argv.indexOf('--effort') + 1], index === 0 ? 'high' : 'max');
       assert.equal(argv.includes('--conversation'), index === 1);
       assert.equal(JSON.parse(stdin).message.content, preamble + (index === 0 ? taskText : continuation));
       assert.equal(readFileSync(join(dir, 'assets', 'write-task.md'), 'utf8'), preamble);
-      const expectedPath = [SYSTEM_PATH, runtime.env.PATH].filter(Boolean).join(':');
+      const expectedPath = [...(saved === 'proceed-in-sandbox' ? [SYSTEM_PATH] : []), runtime.env.PATH].filter(Boolean).join(':');
       assert.equal(paths[index].path, expectedPath);
-      assert.deepEqual(readJson(join(dir, 'profile.json')), {
-        agentMode: 'accept-edits', toolPermission: 'proceed-in-sandbox', allowNonWorkspaceAccess: false,
-        permissions: { allow: [], ask: [], deny: [] },
-      });
+      assert.equal(existsSync(join(dir, 'profile.json')), false);
       const state = readJson(join(dir, 'state.json'));
       assert.equal(state.agy.version, version);
-      assert.equal(state.preflight.pinned.terminalSandbox, true);
-      assert.equal(state.preflight.pinned.toolPermission, 'proceed-in-sandbox');
+      assert.equal(state.preflight.pinned?.toolPermission ?? null, null, 'the plugin pins no permission for a write task');
     }
     assert.equal(streams[1].argv[streams[1].argv.indexOf('--conversation') + 1], first.facts.conversationId);
     assert.deepEqual(await settleLeaks(runtime), []);
@@ -268,7 +278,7 @@ for (const legacy of [true, false, undefined]) {
     const first = await terminalResult(dir);
     assert.deepEqual(outcomeOf(first), ['completed', null]);
     const stream = callsOf(runtime).find((call) => call.kind === 'stream');
-    assert.ok(stream.argv.includes('--sandbox'));
+    assert.ok(!stream.argv.includes('--sandbox'), 'an old field of a stored request turns no removed mode back on');
     assert.equal(JSON.parse(stream.stdin).message.content, readPromptTemplate('write-task') + 'fix it');
     const saved = readJson(join(dir, 'request.json'));
     assert.equal(saved.terminalSandbox, legacy);

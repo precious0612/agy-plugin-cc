@@ -130,7 +130,7 @@ test('GAP2#2: a rescue run whose stderr cut falls at a credential renders a resu
   createStartRecord(runtime.stateRoot, session, { schemaVersion: 1, sessionId: session, source: 'startup', transcriptPath: null, scratchpadDir: scratch, cwd: runtime.repo, workspaceKey: null, hostPid: process.pid, at: new Date().toISOString() });
   const argsFile = join(scratch, 'agy-args-stderredge.txt');
   writeFileSync(argsFile, 'fix the parser');
-  const ticketed = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', session, '--args-file', argsFile, '--fresh', '--json']);
+  const ticketed = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', session, '--args-file', argsFile, '--fresh', '--write', '--json']);
   assert.equal(ticketed.status, 0, ticketed.stderr + ticketed.stdout);
   const jobId = JSON.parse(ticketed.stdout).ticket.jobId;
   const launched = runCompanion(runtime, ['task', '--state-root', runtime.stateRoot, '--session', session, '--ticket', jobId, '--json']);

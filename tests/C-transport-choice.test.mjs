@@ -49,8 +49,8 @@ test('the needs of each class name the overlay, the schema and the probe where t
   assert.ok(!needs('seed', {}).required.includes('outputSchema'), 'the seed sends no schema');
   const write = needs('task-write', { resume: 'id', model: 'm', effort: 'max' });
   assert.deepEqual(write.preferred, ['protocolCancel']);
-  for (const need of ['resume', 'model', 'effort', 'terminalSandbox', 'tokenUsage']) assert.ok(write.required.includes(need), need);
-  assert.ok(CLASS_NEEDS['task-write'].includes('terminalSandbox'));
+  for (const need of ['resume', 'model', 'effort', 'tokenUsage']) assert.ok(write.required.includes(need), need);
+  for (const need of ['settingsOverlay', 'terminalSandbox']) assert.ok(!CLASS_NEEDS['task-write'].includes(need), `a write task runs under the user's own ${need}`);
   assert.deepEqual(needs('task-write', {}).required, [...CLASS_NEEDS['task-write']]);
   for (const jobClass of JOB_CLASSES.filter((name) => name !== 'task-write')) assert.deepEqual(needs(jobClass, { model: 'm' }).preferred, []);
   assert.deepEqual(needs('unknown', {}), { jobClass: 'unknown', required: [], preferred: [] });

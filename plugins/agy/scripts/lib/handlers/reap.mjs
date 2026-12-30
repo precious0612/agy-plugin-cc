@@ -21,7 +21,7 @@ const namesSandbox = (env) => Object.values(sandboxSignals(env)).some(Boolean);
 
 const SANDBOX_RETRY = Object.freeze({
   type: 'sandbox_retry',
-  message: 'sandbox_retry: the reaper must run outside the Claude Code sandbox, because a sandboxed reaper may fail to signal. Run the same line once more with the sandbox disabled.',
+  message: 'sandbox_retry: the reaper did not run, because it was started inside the Claude Code sandbox, where it may fail to signal. It wrote nothing and signalled nothing.',
 });
 
 /**

@@ -106,7 +106,7 @@ const examples = [
   ['commands_off_version', denied('version', { installation: { version: '1.5.31' } }), null, { version: '1.5.31' },
     'Commands stay off in this read-only job, because agy 1.5.31 is older than 1.5.32.'],
   ['commands_off_saved_mode', denied('saved_mode'), null, {},
-    'Commands stay off in this read-only job, because your saved Tool Permission always-proceed would let agy run them outside its sandbox.'],
+    'Commands stay off in this read-only job, because your saved agy Tool Permission is not proceed-in-sandbox, and the plugin adds no permission of its own.'],
   ['commands_off_location', denied('location_temp'), null, { location: 'temp' },
     "Commands stay off in this read-only job, because the workspace lies in or contains a temporary folder that agy's sandbox lets commands write."],
   ['commands_off_location', denied('location_cache'), null, { location: 'cache' },
@@ -192,7 +192,7 @@ test('generated hostile permission parameters render only fixed text and allowed
       const template = {
         commands_off_version: sentence.replace('1.5.31', expected.version),
         commands_off_location: sentence.replace(/(?:temporary|build-cache) folder/, `${expected.location} folder`),
-        stopped_mode: sentence.replace('request-review', expected.value).replace('proceed-in-sandbox', expected.expected),
+        stopped_mode: sentence.replace('request-review', expected.value).replace(' instead of proceed-in-sandbox', params.expected === null ? '' : ` instead of ${expected.expected}`),
         saved_permission_accepted: sentence.replace('always-proceed', expected.value),
       };
       assert.equal(renderNotice({ id, params }, pick(random, READ_ONLY_KINDS)), template[id] ?? sentence);

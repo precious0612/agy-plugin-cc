@@ -7,7 +7,7 @@ import { agyEnv } from './agy-env.mjs';
 import { encodeTurn as encodeUserEvent, noticeOf, toEvent, toFacts } from './agy-events.mjs';
 import { binaryIdentity, candidates, probeVersion, sameIdentity } from './agy-install.mjs';
 import { readUserLists } from './agy-inventory.mjs';
-import { confirm, hasProfile, overlay, profileArgv } from './agy-profiles.mjs';
+import { confirm, hasOverlay, hasProfile, overlay, profileArgv } from './agy-profiles.mjs';
 import { startupFacts } from './agy-signatures.mjs';
 import { commandTool } from './agy-tools.mjs';
 import { AdapterError } from './backend-error.mjs';
@@ -78,7 +78,7 @@ const POLL_MS = 50;
  *
  * The argv carries no prompt text, never `--mode auto`, `--dangerously-skip-permissions` or
  * `--continue`, and always `--disable-slash-commands`. The permission profile adds the flags that
- * it pins, such as the mode of a write task.
+ * it pins, such as the mode of a write task. Only a profile with an overlay passes `--settings`.
  *
  * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
  * @returns {string[]} The agy arguments.
@@ -88,8 +88,7 @@ export const buildArgv = (runSpec) => [
   'stream-json',
   '--output-format',
   'stream-json',
-  '--settings',
-  runSpec.settingsPath,
+  ...(hasOverlay(runSpec.permissionProfile) ? ['--settings', runSpec.settingsPath] : []),
   ...(runSpec.schemaPath ? ['--json-schema', runSpec.schemaPath] : []),
   '--disable-slash-commands',
   ...profileArgv(runSpec.permissionProfile, runSpec),
@@ -118,7 +117,7 @@ export const encodeTurn = (runSpec) => encodeUserEvent(runSpec.turnText);
  *
  * @param {import('./backend.mjs').RunSpec} runSpec - The RunSpec.
  * @param {Record<string, string | undefined>} env - The environment of the worker.
- * @returns {object} The overlay that `--settings` applies to the session only.
+ * @returns {object | null} The overlay that `--settings` applies to the session only, or null for a write task.
  * @throws {AdapterError} When the profile is unknown or the user's settings file cannot be read.
  */
 export const settingsOverlay = (runSpec, env) => {
@@ -546,8 +545,9 @@ export const start = async (runSpec, onEvent, options = {}) => {
   const installation = runSpec.installation ?? pickInstallation(env);
   const { candidate, identity: binary, version } = installation;
   const argv = buildArgv(runSpec);
-  const childEnv = agyEnv(env, platform, jobClassOf(runSpec), runSpec.defaults ?? null, { sandbox: argv.includes('--sandbox') });
-  createExclusive(runSpec.settingsPath, settingsOverlay(runSpec, env));
+  const childEnv = agyEnv(env, platform, jobClassOf(runSpec), runSpec.defaults ?? null, { sandbox: argv.includes('--sandbox') || runSpec.ownSandbox === true });
+  const restrictions = settingsOverlay(runSpec, env);
+  if (restrictions) createExclusive(runSpec.settingsPath, restrictions);
   checkInstallation(installation);
   const child = spawnDetached(candidate.command, [...candidate.prefix, ...argv], {
     cwd: runSpec.cwd,

@@ -33,10 +33,10 @@ const FAST = Object.freeze({
  *
  * @param {object} runtime - The test runtime.
  * @param {string} text - The raw rescue arguments.
- * @param {string[]} [flags] - The flags of the task-ticket line, such as `--read-only`.
+ * @param {string[]} [flags] - The flags of the task-ticket line; a write task when absent.
  * @returns {{jobId: string, dir: string}} The launched job.
  */
-const launchRescue = (runtime, text, flags = []) => {
+const launchRescue = (runtime, text, flags = ['--write']) => {
   openRoot(runtime.stateRoot, { create: true });
   const scratch = join(runtime.base, 'scratch');
   mkdirSync(scratch, { recursive: true });

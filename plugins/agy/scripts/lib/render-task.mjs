@@ -5,6 +5,7 @@
 import { candidateLines } from './render-inherited.mjs';
 import { renderNotice } from './render-notice.mjs';
 import { FAILURE_TEXT, LIMITS, clean, delegateBlock, oneLine } from './render-text.mjs';
+import { lateFlag } from './task-request.mjs';
 
 /**
  * The values that a rendering of a rescue result needs; `result.json` keeps them as `renderInput`.
@@ -99,21 +100,37 @@ export const resumeLineTexts = (root, conversationId) => {
 };
 
 /**
- * Renders the output of `task-ticket`: the job id that the forwarder launches, the profile, fresh or follow-up, and the wait choice.
+ * Names what a rescue may do to the workspace, and any difference from the earlier run of its conversation.
  *
- * The output holds plugin text and the job id only.
+ * @param {boolean} write - Whether the run may change files.
+ * @param {boolean | null | undefined} before - Whether the earlier run could; null or undefined when no record tells.
+ * @returns {string} The access text.
+ */
+const accessText = (write, before) => {
+  if (write) return before === false ? 'may change files; the earlier run of this conversation was read-only' : 'may change files';
+  return before === true ? 'read-only, although the earlier run could change files; a follow-up that asks for changes needs --write' : 'read-only; a request that asks for changes needs --write';
+};
+
+/**
+ * Renders the output of `task-ticket`: the job id that the forwarder launches, the profile with its access, fresh or follow-up, and the wait choice.
+ *
+ * The output holds plugin text and the job id only. A rescue flag at the end of the task text gets a
+ * note, because the flag counts as text there.
  *
  * @param {import('./state-tickets.mjs').Ticket} ticket - The ticket record that `task-ticket` wrote.
  * @returns {string} The rendered output, ending with a line break.
  */
 export const renderTicket = (ticket) => {
   const { request, followUp, jobId, expiresAt } = ticket;
+  const late = lateFlag(request.taskText ?? '');
   return [
     `Rescue ticket: ${jobId}`,
     `Profile: ${request.profile}`,
+    `Access: ${accessText(request.write, followUp?.write)}`,
     `Conversation: ${followUp ? `follow-up of job ${followUp.predecessorId}` : 'new'}`,
     `Wait: ${request.wait ? 'yes' : 'no, the job runs in the background'}`,
     `Expires: ${expiresAt}`,
+    ...(late ? [`Note: the request ends with ${late}, which counts as task text. Options work only before the task text.`] : []),
     '',
   ].join('\n');
 };
@@ -219,7 +236,7 @@ export const renderTask = (outcome, nonce) => {
     ...(delegate.length > 0 ? delegateBlock(delegate, nonce, RESCUE_NOTE) : []),
     'Notices:',
     ...allNotices.map((text) => `- ${text}`),
-    ...(result?.conversationId ? ['Continue with /agy:rescue --resume'] : []),
+    ...(result?.conversationId ? [`Continue with /agy:rescue --resume${outcome.profile === 'task-write' ? ', and add --write when the follow-up asks for more changes' : ''}`] : []),
     ...(completedWrite ? ['Review the changes with /agy:review --wait'] : []),
     '',
   ].join('\n');

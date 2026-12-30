@@ -129,7 +129,7 @@ const checkNextNotice = async (gate) => {
   assert.ok(!next.systemMessage.includes(firstNotice));
 };
 
-test('the hook starts a review for either accepted consent and skips unsupported or partial versions', async (t) => {
+test('the hook starts a review for every accepted consent and skips unsupported or partial versions', async (t) => {
   const accepted = acceptedVersions('gate');
   for (const stored of [...accepted, 'unsupported', accepted[1].slice(0, -1)]) {
     const gate = await makeGate(t, { disclosureVersion: stored });

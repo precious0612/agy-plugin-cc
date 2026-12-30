@@ -42,7 +42,7 @@ test('the first unmet condition alone determines the command mode and reason', (
     const unmet = [
       [platform !== 'darwin', 'platform'],
       [/^1\.5\.(?:2[5-9]|3[01])$/.test(version), 'version'],
-      [toolPermission === 'always-proceed', 'saved_mode'],
+      [toolPermission !== 'proceed-in-sandbox', 'saved_mode'],
       [overlaps(workspace, tempRoots), 'location_temp'],
       [overlaps(workspace, cacheRoots), 'location_cache'],
       [unresolvedTemp || unresolvedCache, 'location_unresolved'],
@@ -53,8 +53,16 @@ test('the first unmet condition alone determines the command mode and reason', (
 });
 
 const decideLocation = (workspace, tempRoots, cacheRoots) => decideCommandMode({
-  platform: 'darwin', version: '1.5.32', toolPermission: null, workspace, tempRoots, cacheRoots,
+  platform: 'darwin', version: '1.5.32', toolPermission: 'proceed-in-sandbox', workspace, tempRoots, cacheRoots,
   readUrlDeny: false, readUrlAsk: false,
+});
+
+test('commands stay off unless the user saved proceed-in-sandbox, because the plugin adds no permission of its own', () => {
+  const inputs = { platform: 'darwin', version: '1.6.2', workspace: '/work/repo', tempRoots: ['/tmp'], cacheRoots: [], readUrlDeny: false, readUrlAsk: false };
+  for (const toolPermission of [null, undefined, '', 'request-review', 'always-proceed', 'strict', 'a-later-mode']) {
+    assert.deepEqual(decideCommandMode({ ...inputs, toolPermission }), { commandMode: 'denied', commandModeReason: 'saved_mode' }, String(toolPermission));
+  }
+  assert.deepEqual(decideCommandMode({ ...inputs, toolPermission: 'proceed-in-sandbox' }), { commandMode: 'sandboxed', commandModeReason: null });
 });
 
 test('commands stay off when the workspace contains a cache root', () => {
@@ -76,16 +84,16 @@ test('a shared path prefix leaves commands on unless a folder overlaps', () => {
 
 const fixed = (mode) => ['write_file(*)', ...(mode === 'denied' ? ['command(*)'] : []), 'mcp(*)', 'execute_url(*)', 'unsandboxed(*)'];
 
-test('all user denies and asks survive in order with only the web grant and no plugin command deny when sandboxed', () => {
+test('all user denies and asks survive in order, of the allow rules only the web reads, and no plugin command deny when sandboxed', () => {
   forAll(1000, 3264, (random) => {
-    const rule = () => pick(random, ['command(*)', 'read_url(*)', 'read_file(*)', 'write_file(*)', 'mcp(*)',
+    const rule = () => pick(random, ['command(*)', 'read_url(*)', 'read_url(docs.example)', 'read_file(*)', 'write_file(*)', 'mcp(*)',
       randomString(random, 'abc_* ()\n\t😀\0', 40), String.fromCodePoint(Math.floor(random() * 0x110000))]);
     const list = () => Array.from({ length: Math.floor(random() * 14) }, rule);
     const lists = { allow: list(), ask: list(), deny: list() };
     for (const commandMode of ['denied', 'sandboxed']) {
       for (const name of ['task-read-only', 'review-read-only']) {
         const { permissions } = overlay(name, lists, { commandMode });
-        assert.deepEqual(permissions, { allow: ['read_url(*)'], ask: [], deny: [...new Set([...fixed(commandMode), ...lists.deny, ...lists.ask])] });
+        assert.deepEqual(permissions, { allow: [...new Set(lists.allow)].filter((one) => one.startsWith('read_url(')), ask: [], deny: [...new Set([...fixed(commandMode), ...lists.deny, ...lists.ask])] });
         assert.equal(permissions.deny.includes('command(*)'), commandMode === 'denied' || [...lists.deny, ...lists.ask].includes('command(*)'));
       }
     }
@@ -104,7 +112,7 @@ for (const variant of ['review', 'adversarial-review', 'gate', 'task']) {
         const permissionMode = sandbox ? 'proceed-in-sandbox' : 'request-review';
         assert.deepEqual(overlay(profile, {}, spec), {
           agentMode: '', toolPermission: permissionMode, allowNonWorkspaceAccess: false,
-          permissions: { allow: ['read_url(*)'], ask: [], deny: fixed(commandMode) },
+          permissions: { allow: [], ask: [], deny: fixed(commandMode) },
         });
         const argv = buildArgv(spec);
         assert.deepEqual(argv.slice(argv.indexOf('--disable-slash-commands') + 1, argv.indexOf('--print-timeout')),

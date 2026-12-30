@@ -3,8 +3,9 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import process from 'node:process';
 import { test } from 'node:test';
 import { noticeOf, toEvent, toFacts } from '../plugins/agy/scripts/lib/agy-events.mjs';
 import { makeTaskKind, taskCensus } from '../plugins/agy/scripts/lib/kind-task.mjs';
@@ -120,6 +121,54 @@ const workspace = (t) => {
 };
 
 const followUp = (agyVersion = '1.5.20') => ({ predecessorId: PREDECESSOR, conversationId: CONVERSATION, cwd: '/unused', agyVersion });
+
+test('a read-only rescue may read saved command output from its own run facts', { skip: process.platform === 'win32' }, async (t) => {
+  const base = makeTempDir(t);
+  const home = join(base, 'home');
+  const linkedHome = join(base, 'linked-home');
+  const root = join(base, 'repo');
+  const dir = join(base, 'job');
+  const brain = join(home, '.gemini', 'antigravity-cli', 'brain');
+  const own = join(brain, CONVERSATION);
+  const output = join(own, '.system_generated', 'steps', '4', 'output.txt');
+  const otherId = '22222222-2222-4222-8222-222222222222';
+  const other = join(brain, otherId);
+  const outside = join(base, 'outside.txt');
+  const escape = join(own, 'escape.txt');
+  const deep = join(base, 'deep');
+  const linkedDir = join(own, 'linked-dir');
+  for (const folder of [linkedHome, root, dir, dirname(output), other, deep]) mkdirSync(folder, { recursive: true });
+  for (const file of [output, outside]) writeFileSync(file, 'output\n');
+  symlinkSync(join(home, '.gemini'), join(linkedHome, '.gemini'));
+  symlinkSync(outside, escape);
+  symlinkSync(deep, linkedDir);
+  const savedHome = process.env.HOME;
+  t.after(() => { process.env.HOME = savedHome; });
+  process.env.HOME = home;
+
+  const handler = makeTaskKind({ driftRecord: async () => null, readLedger: () => [] });
+  const verify = async (named, conversationId, profile = 'task-read-only', toolClass = 'read') => {
+    const request = { kind: 'task', profile, cwd: root, workspaceRoot: root, resume: otherId, followUp: { ...followUp(), conversationId: otherId } };
+    const toolSteps = [{ stepIndex: 4, name: toolClass === 'read' ? 'view_file' : 'write_file', toolClass, lastState: 'done', open: false, path: named }];
+    const { census } = await handler.verify({ dir, request }, { conversationId, toolSteps });
+    return census.steps[0];
+  };
+  assert.equal((await verify(output, CONVERSATION)).outside, false, 'own saved output');
+  for (const named of [other, brain, `${own}/../${otherId}`, escape, outside, `${relative(root, linkedDir)}/../outside.txt`]) {
+    assert.equal((await verify(named, CONVERSATION)).outside, true, named);
+  }
+  for (const id of [null, '..', otherId]) assert.equal((await verify(output, id)).outside, true, String(id));
+  const missing = '33333333-3333-4333-8333-333333333333';
+  assert.equal((await verify(join(brain, missing, 'output.txt'), missing)).outside, true, 'missing conversation folder');
+  assert.equal((await verify(output, CONVERSATION, 'task-write')).outside, true, 'read in a write rescue');
+  const write = await verify(output, CONVERSATION, 'task-write', 'effect');
+  assert.deepEqual([write.path, write.outside], [output, true], 'write in a write rescue');
+  assert.equal((await verify(output, CONVERSATION, 'task-read-only', 'effect')).outside, true, 'effect in a read-only rescue');
+  process.env.HOME = '';
+  assert.equal((await verify(output, CONVERSATION)).outside, true, 'empty home');
+  process.env.HOME = linkedHome;
+  assert.equal((await verify(output, CONVERSATION)).outside, false, 'linked .gemini');
+});
 
 const ROWS = [
   ['T1', 'D-t1-inside-write', {}, ['completed', null]],

@@ -25,10 +25,11 @@ export const LAUNCH_SUBCOMMANDS = Object.freeze(['review', 'adversarial-review',
  * @property {boolean} hookLaunch - Whether a hook entry module started the call in process; no option and no variable sets it.
  * @property {import('./host-settings.mjs').HostSettingsView} settings - The listed keys of the readable Claude Code settings files.
  * @property {{subprocessEnvScrub: boolean, disableBackgroundTasks: boolean}} envPolicies - The host policies that the companion environment shows.
- * @property {string} dataFolder - The data folder as the `--state-root` argument spells it, for the printed exclusion entry.
+ * @property {string} dataFolder - The data folder as the `--state-root` argument spells it.
  * @property {string} [stateRoot] - The `--state-root` argument, which the `root_denied` text names; the data folder plus `/state` when absent.
+ * @property {string} [companion] - The running companion script as invoked, for the exclusion entry and the terminal line.
+ * @property {import('./readiness-gate.mjs').ResolvedPath & {places?: string[] | null}} [pluginFolder] - The plugin folder and the places on the companion path, or null places when the path could not be read.
  * @property {import('./readiness-gate.mjs').FolderFacts} folders - The working folder, TMPDIR and the real paths of the settings folders, for the writable-root check and the data-folder check.
- * @property {{registered: boolean, roots: import('./launcher-registry.mjs').LauncherEntry[]}} launcher - Whether the running plugin root is registered, and every registered root.
  * @property {import('./agy-install.mjs').InstallationRecord | null} installation - The cached installation entry, or null when none exists.
  * @property {import('./agy-install.mjs').CandidateVerdict[]} candidates - The candidate verdicts; without a cache entry they hold only the name and file rules.
  * @property {import('./git.mjs').GitFacts | null} git - The installed git version and its missing protections, or null when no git was probed.
@@ -45,9 +46,10 @@ export const LAUNCH_SUBCOMMANDS = Object.freeze(['review', 'adversarial-review',
  * @property {{ok: boolean, entries: string[]} | null} rootAcl - The Windows ACL check of the state root, or null off native Windows.
  * @property {import('./readiness-gate.mjs').CoveringGrant[] | null} dataFolderGrants - The folders that sandboxed commands can write and that cover the data folder; null when the review-gate check did not run.
  * @property {import('./state-defaults.mjs').DefaultsView | null} defaults - The plugin defaults with their sources.
+ * @property {'on' | 'off' | 'unreadable' | 'suspended' | 'consent_outdated' | 'held'} [reviewGate] - The review gate of the workspace.
  * @property {{version: string, medianMs: number, maxMs: number, count: number}[]} probeDurations - The permissions probe durations of the newest 20 probes per agy version.
  * @property {{jobId: string, failureClass: string, at: string}[]} recentStops - The recent quota, credit and rate stops of the workspace.
- * @property {{egress: string[], catalogueVersion: string | null, stateRootBytes: number | null, conversationCount: number | null} | null} dataSection - The facts of the data section.
+ * @property {{egress: string[], catalogueVersion: string | null, stateRootBytes: number | null} | null} dataSection - The facts of the data section.
  */
 
 /**
@@ -83,7 +85,7 @@ export const LAUNCH_SUBCOMMANDS = Object.freeze(['review', 'adversarial-review',
  * @property {string[]} actionsTaken - The writes of the setup call; `report` returns it empty and the setup handler fills it.
  * @property {string | null} settingsBlock - The sandbox guidance block with the optional exclusion entry, or null on native Windows.
  * @property {string[]} notices - The fixed-label notices of the report, such as an exclusion entry in another form.
- * @property {ReadinessFacts} facts - The facts that the report read.
+ * @property {Omit<ReadinessFacts, 'pluginFolder' | 'settings'> & {settings: Omit<ReadinessFacts['settings'], 'excludedCommands'>}} facts - The reported facts, with exclusion entries kept private.
  */
 
 /**
@@ -107,8 +109,6 @@ const NODE_END_OF_LIFE = Object.freeze({
 });
 const HOST_FLOOR = '2.1.323';
 const STOP_PLACEMENTS = Object.freeze(['in_sandbox', 'root_denied', 'bind_denied']);
-// WHY: these subcommands start no agy run, so their retry text omits the line that names agy.
-const NO_AGY_SUBCOMMANDS = Object.freeze(['cancel', 'task-ticket', 'reap']);
 const SCOPE_PRECEDENCE = Object.freeze(['managed', 'local', 'project', 'user']);
 
 const versionParts = (version) => (/^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '') ?? []).slice(1).map(Number);
@@ -124,16 +124,46 @@ const effectiveValue = (values) => SCOPE_PRECEDENCE.map((scope) => values.findLa
 const sandboxEnabled = (settings) => effectiveValue(settings?.sandboxEnabled ?? []) === true;
 
 /**
- * Builds the exclusion entry that setup prints, from the data folder as the `--state-root` argument spells it.
+ * Builds the exclusion entry that setup prints, from the companion path as invoked.
  *
- * @param {string} dataFolder - The data folder.
+ * @param {string} companion - The companion script.
  * @returns {string} The entry text.
  */
-export const exclusionEntry = (dataFolder) => `node "${dataFolder}/launcher/agy-launcher.mjs" *`;
+export const exclusionEntry = (companion) => `node "${companion}" *`;
 
 const trustedScope = (value) => value.scope === 'user' || value.scope === 'managed';
 
-const coveringEntry = (facts) => (facts.settings?.excludedCommands ?? []).some((value) => trustedScope(value) && value.value === exclusionEntry(facts.dataFolder));
+const coveringEntry = (facts) => (facts.settings?.excludedCommands ?? []).some((value) => trustedScope(value) && value.value === exclusionEntry(facts.companion));
+
+const outdatedEntries = (facts) => {
+  const dataName = facts.dataFolder?.split('/').filter(Boolean).at(-1);
+  const launcher = dataName && `/${dataName}/launcher/agy-launcher.mjs`;
+  const cache = /^(.*\/cache\/[^/]+\/agy\/)([^/]+)\/scripts\/agy-companion\.mjs$/.exec(facts.companion ?? '');
+  const namesAnotherVersion = (value) => {
+    if (!cache) return false;
+    const [, prefix, current] = cache;
+    return value.split(prefix).slice(1).some((tail) => {
+      const match = /^([^/*?[\]{}]+)\/scripts\/agy-companion\.mjs/.exec(tail);
+      return match !== null && match[1] !== current;
+    });
+  };
+  return new Set(
+    (facts.settings?.excludedCommands ?? []).filter(
+      ({ value }) => typeof value === 'string' && ((launcher && value.includes(launcher)) || namesAnotherVersion(value)),
+    ),
+  );
+};
+
+const outdatedNotices = (facts, entries) => {
+  if (entries.size === 0) return [];
+  const covered = coveringEntry(facts);
+  return [...new Set([...entries].map(({ scope }) => scope))].map(
+    (scope) =>
+      covered
+        ? `The ${scope} settings hold an exclusion entry for another version of this plugin. Remove it when no older session is open.`
+        : `The ${scope} settings hold an exclusion entry for another version of this plugin, which does not cover this version. Add the entry shown here, and remove the other one when no older session is open.`,
+  );
+};
 
 const writableFolders = (facts) => {
   const settings = facts.settings ?? {};
@@ -148,17 +178,23 @@ const writableFolders = (facts) => {
 };
 
 /**
- * Lists the registered plugin roots that lie in a folder that sandboxed commands can write.
+ * Names the running plugin folder when sandboxed commands can write any part of it or a place on the companion path.
  *
  * The folders compare as the data-folder check of R21 compares them: a trailing glob or
  * separator of a settings entry names the folder itself, and Windows paths compare without case.
+ * An unreadable companion path is treated as writable.
  *
  * @param {ReadinessFacts} facts - The collected facts.
- * @returns {string[]} The root paths; empty when every root lies elsewhere.
+ * @returns {string | null} The folder as invoked, or null when it lies elsewhere.
  */
-export const riskyRoots = (facts) => {
-  const folders = writableFolders(facts);
-  return (facts.launcher?.roots ?? []).map((entry) => entry.root).filter((root) => folders.some((folder) => contains(folder, root)));
+export const writablePluginFolder = (facts) => {
+  if (!facts.pluginFolder) return null;
+  const { path, realPath, places = [] } = facts.pluginFolder;
+  if (places === null) return path;
+  const candidates = [path, realPath, ...places];
+  const writable = writableFolders(facts).some((folder) =>
+    candidates.some((place) => contains(folder, place)) || contains(path, folder) || contains(realPath, folder));
+  return writable ? path : null;
 };
 
 const signalLabels = (signals) => [
@@ -202,26 +238,34 @@ const missingFact = (value) => value === null || value === undefined;
 const passingCandidates = (facts) => (facts.candidates ?? []).filter((candidate) => candidate.verdict !== 'skipped');
 const conflict = (facts, id) => (facts.conflicts ?? []).find((fact) => fact.id === id);
 
+const sandboxEntryParams = (facts, kind, subcommand) => {
+  const risky = writablePluginFolder(facts);
+  return {
+    kind,
+    stateRoot: facts.stateRoot ?? `${facts.dataFolder}/state`,
+    settingsFile: facts.settings?.userFile ?? '',
+    subcommand,
+    companion: facts.companion ?? '',
+    exclusion: exclusionEntry(facts.companion),
+    scrub: facts.envPolicies?.subprocessEnvScrub && facts.platform === 'linux' ? 1 : 0,
+    entry: risky ? 'risk' : 'print',
+    pluginFolder: risky ?? '',
+  };
+};
+
 /**
- * Builds the parameters of the `sandbox_retry` text and the settings block for one call.
+ * Builds the parameters of the `sandbox_retry` stop text for one call.
  *
  * @param {ReadinessFacts} facts - The collected facts.
  * @param {string} kind - The placement.
  * @param {string} subcommand - The subcommand of the call.
  * @returns {Record<string, string | number>} The parameters.
  */
-export const retryParams = (facts, kind, subcommand) => {
-  const risky = riskyRoots(facts);
+export const sandboxStopParams = (facts, kind, subcommand) => {
+  const params = sandboxEntryParams(facts, kind, subcommand);
   return {
-    kind,
-    stateRoot: facts.stateRoot ?? `${facts.dataFolder}/state`,
-    dataFolder: facts.dataFolder,
-    settingsFile: facts.settings?.userFile ?? '',
-    startsAgy: NO_AGY_SUBCOMMANDS.includes(subcommand) ? 0 : 1,
-    setup: subcommand === 'setup' ? 1 : 0,
-    scrub: facts.envPolicies?.subprocessEnvScrub && facts.platform === 'linux' ? 1 : 0,
-    entry: risky.length > 0 ? 'risk' : 'print',
-    riskRoots: risky.join(', '),
+    ...params,
+    outdatedNotices: params.entry === 'print' ? outdatedNotices(facts, outdatedEntries(facts)).join('\n') : '',
   };
 };
 
@@ -321,10 +365,6 @@ const CHECKS = Object.freeze({
     if (!facts.rootAcl) return check('R19', 'not_run', 'ready');
     return facts.rootAcl.ok ? check('R19', 'pass', 'ready') : check('R19', 'fail', 'ready', 'R19', { entries: facts.rootAcl.entries.join(', ') });
   },
-  R20: (facts) => {
-    if (!facts.launcher) return check('R20', 'not_run', 'never');
-    return facts.launcher.registered ? check('R20', 'pass', 'never') : check('R20', 'warn', 'never', 'R20');
-  },
   R21: (facts) => {
     if (missingFact(facts.dataFolderGrants)) return check('R21', 'not_run', 'gate_toggle');
     if (facts.dataFolderGrants.length === 0) return check('R21', 'pass', 'gate_toggle');
@@ -349,19 +389,20 @@ export const evaluate = (id, facts) => CHECKS[id](facts, placement(facts));
 const blocksReady = (result) => result.state === 'fail' && result.blocks !== 'never' && result.blocks !== 'gate_toggle';
 
 const textOf = (result, facts, where) => {
-  const params = result.guidance.startsWith('sandbox_retry.') ? retryParams(facts, where.kind, 'setup') : result.params;
+  const params = result.guidance.startsWith('sandbox_retry.') ? sandboxEntryParams(facts, where.kind, 'setup') : result.params;
   return guidance(result.guidance, params).text;
 };
 
-const reportNotices = (facts) => {
-  const printed = exclusionEntry(facts.dataFolder);
+const reportNotices = (facts, risky) => {
+  const printed = exclusionEntry(facts.companion);
+  const outdated = outdatedEntries(facts);
   const otherForms = (facts.settings?.excludedCommands ?? []).filter(
-    (value) => typeof value.value === 'string' && value.value.includes('agy-launcher.mjs') && !(trustedScope(value) && value.value === printed),
+    (value) => !outdated.has(value) && typeof value.value === 'string' && value.value.includes('agy-companion.mjs') && !(trustedScope(value) && value.value === printed),
   );
-  const risky = riskyRoots(facts);
   return [
-    ...otherForms.map((value) => `An exclusion entry for the stable launcher in the ${value.scope} settings has another form or scope, so it does not cover /agy calls.`),
-    ...(risky.length > 0 ? [`A registered plugin root lies in a folder that sandboxed commands can write: ${risky.join(', ')}.`] : []),
+    ...otherForms.map((value) => `An exclusion entry for the companion script in the ${value.scope} settings has another form or scope, so it does not cover /agy calls.`),
+    ...(risky || facts.platform === 'win32' ? [] : outdatedNotices(facts, outdated)),
+    ...(risky ? [`Sandboxed commands can write the folder of this plugin or a part of it: ${risky}.`] : []),
   ];
 };
 
@@ -378,15 +419,18 @@ const reportNotices = (facts) => {
 export const report = (facts) => {
   const where = placement(facts);
   const checks = CHECK_IDS.map((id) => CHECKS[id](facts, where));
+  const entryParams = sandboxEntryParams(facts, where.kind, 'setup');
+  const { pluginFolder, ...reportedFacts } = facts;
+  const { excludedCommands, ...reportedSettings } = facts.settings ?? {};
   return {
     ready: !checks.some(blocksReady),
     checks,
     placement: where,
     nextSteps: checks.filter((result) => result.state === 'fail' && result.guidance).map((result) => textOf(result, facts, where)),
     actionsTaken: [],
-    settingsBlock: facts.platform === 'win32' ? null : guidance('sandbox.block', retryParams(facts, where.kind, 'setup')).text,
-    notices: reportNotices(facts),
-    facts,
+    settingsBlock: facts.platform === 'win32' ? null : guidance('sandbox.block', entryParams).text,
+    notices: reportNotices(facts, entryParams.pluginFolder),
+    facts: { ...reportedFacts, ...(facts.settings ? { settings: reportedSettings } : {}) },
   };
 };
 
@@ -409,7 +453,7 @@ export const launchGate = (subcommand, facts) => {
   if ((launches || subcommand === 'setup') && facts.delegated) return refusal('delegated_run', guidance('delegated_run').text, null, null);
   const where = placement(facts);
   if (STOP_PLACEMENTS.includes(where.kind)) {
-    return refusal('sandbox_retry', guidance(`sandbox_retry.${where.kind}`, retryParams(facts, where.kind, subcommand)).text, where.kind, where);
+    return refusal('sandbox_retry', guidance(`sandbox_retry.${where.kind}`, sandboxStopParams(facts, where.kind, subcommand)).text, where.kind, where);
   }
   if (!launches) return { ok: true, placement: where };
   const candidate = CHECKS.R5(facts, where);

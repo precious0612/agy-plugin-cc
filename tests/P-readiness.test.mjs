@@ -4,10 +4,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GUIDANCE_IDS, INSTALL_COMMANDS, guidance } from '../plugins/agy/scripts/lib/guidance.mjs';
-import { CHECK_IDS, LAUNCH_SUBCOMMANDS, evaluate, exclusionEntry, launchGate, placement, report, retryParams } from '../plugins/agy/scripts/lib/readiness.mjs';
+import { CHECK_IDS, LAUNCH_SUBCOMMANDS, evaluate, exclusionEntry, launchGate, placement, report, sandboxStopParams } from '../plugins/agy/scripts/lib/readiness.mjs';
 import { forAll } from './generators.mjs';
 
 const DATA = '/home/u/.claude/plugins/data/agy-inline';
+const PLUGIN = '/home/u/.claude/plugins/cache/m/agy/0.1.0';
+const pluginFacts = (path = PLUGIN, realPath = path) => ({ companion: `${path}/scripts/agy-companion.mjs`, pluginFolder: { path, realPath } });
 const values = (scope, ...items) => items.map((value) => ({ scope, value }));
 const SETTINGS = {
   configDir: '/home/u/.claude',
@@ -48,7 +50,7 @@ const facts = (overrides = {}) => ({
   dataFolder: DATA,
   stateRoot: `${DATA}/state`,
   folders: { workingFolder: { path: '/work/repo', realPath: '/work/repo' }, tmpdir: { path: '/tmp', realPath: '/private/tmp' }, realPaths: {} },
-  launcher: { registered: true, roots: [{ root: '/home/u/.claude/plugins/cache/m/agy/0.1.0' }] },
+  ...pluginFacts(),
   installation: INSTALLATION,
   candidates: SELECTED,
   git: { gitVersion: '2.50.1', protections: { applied: [], missing: [] } },
@@ -76,7 +78,7 @@ const enabled = (scope = 'user') => ({ ...SETTINGS, sandboxEnabled: values(scope
 
 test('R1: Node.js meets the floor 22; the entry guard decides it and the report shows it passed', () => {
   assert.equal(stateOf('R1'), 'pass');
-  assert.deepEqual(CHECK_IDS, Array.from({ length: 21 }, (_, at) => `R${at + 1}`));
+  assert.deepEqual(CHECK_IDS, [...Array.from({ length: 19 }, (_, at) => `R${at + 1}`), 'R21']);
 });
 
 test('R2: a call inside the Claude Code sandbox stops before agy starts or the state root is written', () => {
@@ -196,18 +198,12 @@ test('R19: a Windows state root with a foreign write entry makes ready false and
   assert.equal(stateOf('R19', { platform: 'darwin', rootAcl: null }), 'pass');
 });
 
-test('R20: an unregistered plugin root asks for a new session or setup outside the sandbox', () => {
-  const result = evaluate('R20', facts({ launcher: { registered: false, roots: [] } }));
-  assert.deepEqual([result.state, result.blocks], ['warn', 'never']);
-  assert.match(guidance(result.guidance).text, /new session, or run \/agy:setup outside the sandbox/);
-});
-
 test('S2: a launch with SANDBOX_RUNTIME=1 stops with sandbox_retry and creates no job', () => {
   const verdict = launchGate('review', facts({ signals: { sandboxRuntime: true } }));
   assert.equal(verdict.ok, false);
   assert.equal(verdict.error.type, 'sandbox_retry');
   assert.match(verdict.error.message, /^sandbox_retry: this call ran inside the Claude Code sandbox/);
-  assert.ok(verdict.error.message.includes(exclusionEntry(DATA).replaceAll('"', '\\"')), 'the retry output carries the optional entry');
+  assert.ok(verdict.error.message.includes(exclusionEntry(pluginFacts().companion).replaceAll('"', '\\"')), 'the retry output carries the optional entry');
 });
 
 test('S3: sandbox enabled and no covering entry: the job records the unconfirmed placement', () => {
@@ -218,8 +214,7 @@ test('S3: sandbox enabled and no covering entry: the job records the unconfirmed
 test('S4: a denied bind without a readable sandbox source stops with sandbox_retry and two causes', () => {
   const verdict = launchGate('task', facts({ bindProbe: { ok: false, code: 'EPERM' } }));
   assert.equal(verdict.placement.kind, 'bind_denied');
-  assert.match(verdict.error.message, /a sandbox that a source the plugin cannot read enables, or another sandbox\./);
-  assert.match(verdict.error.message, /the remaining cause is another sandbox/);
+  assert.match(verdict.error.message, /a sandbox that a source the plugin cannot read enables, or another sandbox\. The call stopped at the listen check\./);
 });
 
 test('IT5 Sandbox detection: name signals and probes yield in_sandbox, root_denied or bind_denied', () => {
@@ -230,9 +225,11 @@ test('IT5 Sandbox detection: name signals and probes yield in_sandbox, root_deni
 });
 
 test('IT5 Placement: excluded, unconfirmed, no_sandbox and hook with their recorded disclosures', () => {
-  const entry = exclusionEntry(DATA);
+  const entry = exclusionEntry(pluginFacts().companion);
   assert.equal(placement(facts({ settings: { ...enabled(), excludedCommands: values('user', entry) } })).kind, 'excluded');
+  assert.equal(placement(facts({ settings: { ...enabled(), excludedCommands: values('managed', entry) } })).kind, 'excluded');
   assert.equal(placement(facts({ settings: { ...enabled(), excludedCommands: values('project', entry) } })).kind, 'unconfirmed');
+  assert.equal(launchGate('setup', facts({ settings: { ...enabled(), excludedCommands: values('user', entry) } })).placement.kind, 'excluded');
   assert.equal(placement(facts({ platform: 'win32', signals: { sandboxRuntime: true } })).kind, 'no_sandbox');
   const unread = placement(facts());
   assert.deepEqual([unread.kind, unread.unreadableSources.length], ['no_sandbox', 3]);
@@ -257,11 +254,41 @@ test('IT5 Sandbox stops: setup and every writing subcommand end with sandbox_ret
     for (const subcommand of ['setup', ...LAUNCH_SUBCOMMANDS, 'cancel', 'reap']) {
       const verdict = launchGate(subcommand, facts(overrides));
       assert.deepEqual([verdict.ok, verdict.error.type, verdict.error.reason], [false, 'sandbox_retry', kind], `${kind} ${subcommand}`);
-      assert.equal(verdict.error.message.includes('The retry runs agy outside'), !['cancel', 'task-ticket', 'reap'].includes(subcommand), subcommand);
+      const { message } = verdict.error;
+      assert.match(message, { in_sandbox: /placement check/, root_denied: /write check/, bind_denied: /listen check/ }[kind], `${kind} ${subcommand} names the failed check`);
+      const outcome = kind === 'bind_denied'
+        ? subcommand === 'setup' ? 'The call did not check agy.' : 'The call started no job and no agy run.'
+        : { cancel: 'The call changed nothing, so no job was cancelled.', setup: 'The call changed nothing and did not check agy.' }[subcommand]
+          ?? 'The call changed nothing and started no agy run.';
+      assert.ok(message.split('\n').includes(outcome), `${kind} ${subcommand} names the outcome`);
+      assert.ok(message.includes('The sandbox decision of the host stands.'), subcommand);
+      assert.doesNotMatch(message, /run the same line|once more|dangerouslyDisableSandbox|with the sandbox disabled/, `${kind} ${subcommand} asks for no second run`);
     }
   }
-  assert.match(launchGate('setup', facts(stops.root_denied)).error.message, /refused a write.*folder permissions\..*\/agy:setup always takes this retry/s);
-  assert.match(launchGate('review', facts(stops.root_denied)).error.message, /remaining causes are another sandbox or folder permissions/);
+  assert.match(launchGate('review', facts(stops.root_denied)).error.message, /refused a write\. Possible causes: .*another sandbox, or folder permissions/);
+  const safe = pluginFacts('/plugins/agy ü');
+  const line = `To check agy now, run this line in your own terminal: node "${safe.companion}" setup --state-root '${DATA}/state'`;
+  assert.ok(launchGate('setup', facts({ ...stops.in_sandbox, ...safe })).error.message.split('\n').includes(line));
+  assert.doesNotMatch(launchGate('review', facts({ ...stops.in_sandbox, ...safe })).error.message, /own terminal/);
+});
+
+test('a setup stop with a writable plugin withholds the terminal command', () => {
+  const unsafe = pluginFacts('/work/repo/plugin');
+  const risky = launchGate('setup', facts({ signals: { sandboxRuntime: true }, ...unsafe })).error.message;
+  assert.doesNotMatch(risky, /To check agy now, run this line in your own terminal:/);
+  assert.match(risky, /No exclusion entry is shown/);
+  assert.doesNotMatch(risky, /entry below/);
+});
+
+test('an invoked or real plugin descendant that can be written withholds the exclusion entry', () => {
+  const plugin = pluginFacts('/as invoked/agy', '/real/target/agy');
+  for (const folder of ['/as invoked/agy/lib/private', '/real/target/agy/lib/private']) {
+    const settings = { ...SETTINGS, allowWrite: values('user', folder) };
+    const built = report(facts({ ...plugin, settings }));
+    assert.ok(!built.settingsBlock.includes('excludedCommands'), folder);
+    assert.ok(built.settingsBlock.split('\n').includes('No exclusion entry is shown: sandboxed commands can write the folder of this plugin or a part of it (/as invoked/agy).'));
+    assert.deepEqual(built.notices, ['Sandboxed commands can write the folder of this plugin or a part of it: /as invoked/agy.']);
+  }
 });
 
 test('IT5 One set of checks: report and launchGate agree on R2 to R6 for every launch subcommand', () => {
@@ -281,37 +308,146 @@ test('IT5 One set of checks: report and launchGate agree on R2 to R6 for every l
   });
 });
 
-test('IT5 Guidance entry: every load kind yields the same launcher entry; the block parses as JSON', () => {
-  const roots = ['/home/u/.claude/plugins/cache/m/agy/0.1.0', '/home/u/src/agy-plugin', '/opt/plugin-dir/agy'];
-  const blocks = roots.map((root) => report(facts({ launcher: { registered: true, roots: [{ root }] } })).settingsBlock);
-  assert.equal(new Set(blocks).size, 1);
-  const json = JSON.parse(blocks[0].slice(blocks[0].indexOf('{'), blocks[0].lastIndexOf('}') + 1));
-  assert.deepEqual(json.sandbox.excludedCommands, [`node "${DATA}/launcher/agy-launcher.mjs" *`]);
-  assert.ok(blocks[0].includes('/home/u/.claude/settings.json'));
-  const wildcard = report(facts({ settings: { ...enabled(), excludedCommands: values('user', `node "${DATA}/*/agy-launcher.mjs" *`) } }));
-  assert.equal(wildcard.placement.kind, 'unconfirmed');
-  assert.equal(wildcard.notices.length, 1);
+const otherForm = (scope) => `An exclusion entry for the companion script in the ${scope} settings has another form or scope, so it does not cover /agy calls.`;
+const outdated = (scope, covered = false) => covered
+  ? `The ${scope} settings hold an exclusion entry for another version of this plugin. Remove it when no older session is open.`
+  : `The ${scope} settings hold an exclusion entry for another version of this plugin, which does not cover this version. Add the entry shown here, and remove the other one when no older session is open.`;
+const legacy = '/former config/agy-inline/launcher/agy-launcher.mjs';
+const forVersion = (version) => pluginFacts(PLUGIN.replace('0.1.0', version)).companion;
+const withEntries = (...entries) => ({ ...enabled(), excludedCommands: entries.flat() });
+
+test('the exclusion entry changes with the companion location and the settings block parses as JSON', () => {
+  const locations = [PLUGIN, '/home/u/src/agy-plugin', '/opt/plugin-dir/agy'];
+  for (const path of locations) {
+    const plugin = pluginFacts(path);
+    const { settingsBlock, notices } = report(facts(plugin));
+    assert.equal(settingsBlock.split('\n')[0], 'Claude Code sandbox: inside it, /agy:status and /agy:result still show stored jobs. A call that would start agy or change something stops there, names the failed check and changes nothing.');
+    const json = JSON.parse(settingsBlock.slice(settingsBlock.indexOf('{'), settingsBlock.lastIndexOf('}') + 1));
+    assert.deepEqual(json.sandbox.excludedCommands, [`node "${plugin.companion}" *`]);
+    assert.ok(settingsBlock.includes('This optional entry in /home/u/.claude/settings.json runs every /agy command, /agy:setup included, outside the sandbox. Only you add it; the plugin and Claude never edit your settings:'));
+    assert.ok(settingsBlock.includes('The entry names this plugin version. After each update of the plugin, run /agy:setup and put the new entry in its place.'));
+    assert.deepEqual(notices, []);
+  }
+  for (const other of [`${PLUGIN}/*/agy-companion.mjs`, pluginFacts('/opt/plugin-dir/agy').companion]) {
+    const shown = report(facts({ settings: { ...enabled(), excludedCommands: values('user', exclusionEntry(other)) } }));
+    assert.equal(shown.placement.kind, 'unconfirmed');
+    assert.deepEqual(shown.notices, [otherForm('user')]);
+  }
+  const old = report(facts({ settings: { ...enabled(), excludedCommands: values('user', 'node "/old/launcher/agy-launcher.mjs" *') } }));
+  assert.equal(old.placement.kind, 'unconfirmed');
+  assert.deepEqual(old.notices, []);
 });
 
-test('IT5 Writable plugin root: a root in a sandbox-writable folder prints no entry and names the risk', () => {
-  const cases = [
-    { roots: ['/work/repo/plugin'] },
-    { roots: ['/private/tmp/plugin'] },
-    { roots: ['/extra/agy'], settings: { ...SETTINGS, additionalDirectories: values('user', '/extra') } },
-    { roots: ['/allowed/agy'], settings: { ...SETTINGS, allowWrite: values('user', '/allowed') } },
-    { roots: ['/edits/agy'], settings: { ...SETTINGS, editAllowPaths: values('project', '/edits') } },
-    { roots: ['/real/target/agy'], settings: { ...SETTINGS, allowWrite: values('user', '/link') }, realPaths: { '/link': '/real/target' } },
-  ];
-  for (const { roots, settings = SETTINGS, realPaths = {} } of cases) {
-    const built = report(facts({ settings, launcher: { registered: true, roots: roots.map((root) => ({ root })) }, folders: { ...facts().folders, realPaths } }));
-    assert.ok(!built.settingsBlock.includes('excludedCommands'), roots[0]);
-    assert.match(built.settingsBlock, /No exclusion entry is shown/, roots[0]);
-    assert.match(launchGate('review', facts({ settings, signals: { sandboxRuntime: true }, launcher: { registered: true, roots: roots.map((root) => ({ root })) }, folders: { ...facts().folders, realPaths } })).error.message, /No exclusion entry is shown/);
+test('exclusion entries are classified in each scope without changing coverage', () => {
+  const current = pluginFacts().companion;
+  for (const scope of ['user', 'project', 'local', 'managed']) {
+    const trusted = scope === 'user' || scope === 'managed';
+    const cases = [
+      ['legacy launcher', legacy, [outdated(scope)]],
+      ['legacy launcher with arguments', `node "${legacy}" "/old/plugin" task --state-root '/old/state' *`, [outdated(scope)]],
+      ['older companion', exclusionEntry(forVersion('0.0.9')), [outdated(scope)]],
+      ['newer companion', `bash -c 'node "${forVersion('0.1.1')}" review --option *'`, [outdated(scope)]],
+      ['current companion', exclusionEntry(current), trusted ? [] : [otherForm(scope)], trusted],
+      ['current companion with an action', `node "${current}" review *`, [otherForm(scope)]],
+      ['wildcard version', exclusionEntry(forVersion('*')), [otherForm(scope)]],
+      ['wildcard cache path', exclusionEntry(forVersion('0.0.9').replace('/cache/m/', '/cache/*/')), [otherForm(scope)]],
+      ['other plugin', exclusionEntry(forVersion('0.0.9').replace('/agy/', '/other/')), [otherForm(scope)]],
+      ['other marketplace', exclusionEntry(forVersion('0.0.9').replace('/cache/m/', '/cache/other/')), [otherForm(scope)]],
+      ['non-string', [forVersion('0.0.9')], []],
+      ['legacy launcher for another data folder', legacy.replace('agy-inline', 'agy-other'), []],
+    ];
+    for (const [label, value, notices, covered = false] of cases) {
+      const built = report(facts({ settings: withEntries(values(scope, value)) }));
+      assert.deepEqual(built.notices, notices, `${scope}: ${label}`);
+      assert.equal(built.placement.kind, covered ? 'excluded' : 'unconfirmed', `${scope}: ${label}`);
+    }
   }
 });
 
-test('IT5 Writable plugin root: trailing globs and separators of allowWrite and Edit rules name the folder itself', () => {
-  const roots = [{ root: '/home/u/dev/agy-plugin/plugins/agy' }];
+test('outdated entries produce one notice per scope and only trusted coverage changes its wording', () => {
+  for (const coveringScope of ['user', 'project', 'local', 'managed']) {
+    const covered = coveringScope === 'user' || coveringScope === 'managed';
+    const scopes = ['local', 'user', 'project', 'managed'];
+    const entries = scopes.flatMap((scope) => values(scope, legacy, exclusionEntry(forVersion('0.1.1')), legacy));
+    const sample = facts({ settings: withEntries(entries, values(coveringScope, exclusionEntry(pluginFacts().companion))) });
+    const notices = scopes.map((scope) => outdated(scope, covered));
+    const built = report(sample);
+    assert.deepEqual(built.notices, [
+      ...(covered ? [] : [otherForm(coveringScope)]),
+      ...notices,
+    ]);
+    const { message } = launchGate('review', { ...sample, signals: { sandboxRuntime: true } }).error;
+    assert.deepEqual(message.split('\n').filter((line) => line.includes('another version')), notices);
+  }
+});
+
+test('withholding the entry suppresses outdated notices in the report and each stop', () => {
+  const settings = { ...SETTINGS, excludedCommands: values('managed', legacy, exclusionEntry(forVersion('0.1.1'))) };
+  const unsafe = { ...pluginFacts(), folders: { workingFolder: { path: PLUGIN, realPath: PLUGIN } } };
+  const built = report(facts({ ...unsafe, settings }));
+  assert.deepEqual(built.notices, [`Sandboxed commands can write the folder of this plugin or a part of it: ${PLUGIN}.`]);
+  assert.match(built.settingsBlock, /No exclusion entry is shown/);
+  const stops = {
+    in_sandbox: { signals: { sandboxRuntime: true } },
+    root_denied: { rootProbe: { ok: false } },
+    bind_denied: { bindProbe: { ok: false } },
+  };
+  for (const [kind, stop] of Object.entries(stops)) {
+    const shown = launchGate('review', facts({ ...stop, settings }));
+    assert.equal(shown.error.reason, kind);
+    assert.ok(shown.error.message.split('\n').includes(outdated('managed')));
+    const verdict = launchGate('review', facts({ ...unsafe, ...stop, settings }));
+    assert.equal(verdict.error.type, 'sandbox_retry');
+    assert.equal(verdict.error.reason, kind);
+    assert.match(verdict.error.message, /No exclusion entry is shown/);
+    assert.doesNotMatch(verdict.error.message, /another version|another form or scope/);
+  }
+  assert.deepEqual(report(facts({ platform: 'win32', settings })).notices, []);
+});
+
+test('a plugin outside the cache recognizes only the old launcher', () => {
+  const settings = withEntries(values('local', exclusionEntry(forVersion('0.1.1'))), values('user', legacy));
+  const outside = facts({ ...pluginFacts('/opt/plugins/agy/0.1.0'), settings });
+  assert.deepEqual(report(outside).notices, [otherForm('local'), outdated('user')]);
+  const { message } = launchGate('review', { ...outside, signals: { sandboxRuntime: true } }).error;
+  assert.deepEqual(message.split('\n').filter((line) => line.includes('another version')), [outdated('user')]);
+});
+
+test('a plugin in a sandbox-writable folder prints no entry and names the folder as invoked', () => {
+  const cases = [
+    { plugin: pluginFacts('/work/repo/plugin') },
+    { plugin: pluginFacts('/private/tmp/plugin') },
+    { plugin: pluginFacts('/extra/agy'), settings: { ...SETTINGS, additionalDirectories: values('user', '/extra') } },
+    { plugin: pluginFacts('/allowed/agy'), settings: { ...SETTINGS, allowWrite: values('user', '/allowed') } },
+    { plugin: pluginFacts('/edits/agy'), settings: { ...SETTINGS, editAllowPaths: values('project', '/edits') } },
+    { plugin: pluginFacts('/as invoked/agy', '/real/target/agy'), settings: { ...SETTINGS, allowWrite: values('user', '/link') }, realPaths: { '/link': '/real/target' } },
+  ];
+  for (const { plugin, settings = SETTINGS, realPaths = {} } of cases) {
+    const entryFacts = facts({ settings, ...plugin, folders: { ...facts().folders, realPaths } });
+    const built = report(entryFacts);
+    const { path } = plugin.pluginFolder;
+    const withheld = `No exclusion entry is shown: sandboxed commands can write the folder of this plugin or a part of it (${path}).`;
+    assert.ok(!built.settingsBlock.includes('excludedCommands'), path);
+    assert.ok(built.settingsBlock.split('\n').includes(withheld), path);
+    assert.ok(built.settingsBlock.includes('A sandboxed command could rewrite its program, and Claude Code would then run it outside the sandbox with full access.'));
+    assert.deepEqual(built.notices, [`Sandboxed commands can write the folder of this plugin or a part of it: ${path}.`]);
+    assert.ok(launchGate('review', { ...entryFacts, signals: { sandboxRuntime: true } }).error.message.split('\n').includes(withheld), path);
+  }
+});
+
+test('a writable or unreadable place on the companion path withholds the entry and keeps its facts internal', () => {
+  const plugin = pluginFacts('/as invoked/agy', '/real/target/agy');
+  const priorKeys = Object.keys(report(facts(plugin)).facts);
+  for (const places of [['/work/repo/agy-link'], null]) {
+    const built = report(facts({ ...plugin, pluginFolder: { ...plugin.pluginFolder, places } }));
+    assert.ok(!built.settingsBlock.includes('excludedCommands'));
+    assert.deepEqual(built.notices, [`Sandboxed commands can write the folder of this plugin or a part of it: ${plugin.pluginFolder.path}.`]);
+    assert.deepEqual(Object.keys(built.facts), priorKeys);
+  }
+});
+
+test('trailing globs and separators of allowWrite and Edit rules name the folder itself', () => {
+  const plugin = pluginFacts('/home/u/dev/agy-plugin/plugins/agy');
   const cases = [
     { ...SETTINGS, editAllowPaths: values('user', '/home/u/dev/**') },
     { ...SETTINGS, editAllowPaths: values('project', '/home/u/dev/*') },
@@ -320,13 +456,13 @@ test('IT5 Writable plugin root: trailing globs and separators of allowWrite and 
     { ...SETTINGS, additionalDirectories: values('user', '/home/u/dev//') },
   ];
   for (const settings of cases) {
-    const listed = facts({ settings, launcher: { registered: true, roots } });
-    assert.equal(retryParams(listed, 'in_sandbox', 'review').entry, 'risk', JSON.stringify(settings));
+    const listed = facts({ settings, ...plugin });
+    assert.equal(sandboxStopParams(listed, 'in_sandbox', 'review').entry, 'risk', JSON.stringify(settings));
     assert.match(report(listed).settingsBlock, /No exclusion entry is shown/);
     assert.match(launchGate('review', { ...listed, signals: { sandboxRuntime: true } }).error.message, /No exclusion entry is shown/);
   }
-  const sibling = facts({ settings: { ...SETTINGS, editAllowPaths: values('user', '/home/u/de/**') }, launcher: { registered: true, roots } });
-  assert.equal(retryParams(sibling, 'in_sandbox', 'review').entry, 'print', 'a folder that only shares a name prefix covers nothing');
+  const sibling = facts({ settings: { ...SETTINGS, editAllowPaths: values('user', '/home/u/de/**') }, ...plugin });
+  assert.equal(sandboxStopParams(sibling, 'in_sandbox', 'review').entry, 'print', 'a folder that only shares a name prefix covers nothing');
 });
 
 test('IT5 Install text: no candidate shows four install commands; an old agy still launches', () => {
@@ -339,10 +475,10 @@ test('IT5 Install text: no candidate shows four install commands; an old agy sti
 });
 
 test('IT5 Guidance table: every class and command error has one entry; one fix per cause', () => {
-  const required = ['usage_error', 'invalid_state_root', 'delegated_run', 'node_unsupported', 'sandbox_retry.in_sandbox', 'sandbox_retry.root_denied', 'sandbox_retry.bind_denied', 'launcher_unregistered', 'capability_missing.agy_not_found', 'capability_missing.ide_launcher_only', 'sandbox_blocked', 'auth_required', 'network_error', 'startup_timeout', 'quota_exhausted', 'credit_exhausted', 'rate_limited', 'preparation_failed.agy_unavailable', 'profile_unconfirmed'];
+  const required = ['usage_error', 'invalid_state_root', 'delegated_run', 'node_unsupported', 'sandbox_retry.in_sandbox', 'sandbox_retry.root_denied', 'sandbox_retry.bind_denied', 'capability_missing.agy_not_found', 'capability_missing.ide_launcher_only', 'sandbox_blocked', 'auth_required', 'network_error', 'startup_timeout', 'quota_exhausted', 'credit_exhausted', 'rate_limited', 'preparation_failed.agy_unavailable', 'profile_unconfirmed'];
   for (const id of required) assert.ok(GUIDANCE_IDS.includes(id), id);
   for (const id of GUIDANCE_IDS) {
-    const entry = guidance(id, { version: '1.5.24', minimum: '1.5.25', channel: 'native', dataFolder: DATA, stateRoot: `${DATA}/state` });
+    const entry = guidance(id, { version: '1.5.24', minimum: '1.5.25', channel: 'native', exclusion: exclusionEntry(pluginFacts().companion), stateRoot: `${DATA}/state` });
     assert.ok(['sandbox', 'installation', 'sign-in', 'network', 'billing', 'configuration', 'state', 'host', 'usage'].includes(entry.family), id);
     assert.ok(['yes', 'no', 'after_fix'].includes(entry.retry), id);
     assert.ok(entry.text.length > 0, id);

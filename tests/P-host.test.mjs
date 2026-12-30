@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the context detector, the settings reader, the defaults files, the launcher registry, the agy resolution and the entry guards in temporary folders. */
+/** @file Checks the context detector, the settings reader, the defaults files, the agy resolution and the entry guards in temporary folders. */
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { cachedInstallation, probe, resolve } from '../plugins/agy/scripts/lib/agy-install.mjs';
 import { detect, hostVersion, probeBind, probeRoot, sandboxSignals } from '../plugins/agy/scripts/lib/context.mjs';
 import { readHostSettings } from '../plugins/agy/scripts/lib/host-settings.mjs';
-import { keepLauncher, launcherKey, registeredRoots } from '../plugins/agy/scripts/lib/launcher-registry.mjs';
-import { placement, riskyRoots } from '../plugins/agy/scripts/lib/readiness.mjs';
+import { placement, writablePluginFolder } from '../plugins/agy/scripts/lib/readiness.mjs';
 import { checkRootAcl, judgeAcl, probeFolder, readDefaults, writeDefault } from '../plugins/agy/scripts/lib/state-defaults.mjs';
 import { forAll, randomString } from './generators.mjs';
 import { FAKE_AGY, PLUGIN_ROOT, installFakeAgyOnPath, makeTempDir, parseNdjson, runNode } from './helpers.mjs';
@@ -108,9 +106,9 @@ test('IT5 Writable plugin root: the glob paths that the reader keeps for Edit ru
   mkdirSync(workspace);
   writeFileSync(join(base, 'config', 'settings.json'), JSON.stringify({ sandbox: { filesystem: { allowWrite: ['~/shared/**'] } }, permissions: { allow: ['Edit(~/dev/**)', 'Edit(//opt/plugins/**)'] } }));
   const settings = readHostSettings(stateRoot, null, workspace, 'linux', { managedDir: null, home: '/home/u' });
-  const roots = ['/home/u/dev/agy/plugins/agy', '/home/u/shared/agy', '/opt/plugins/agy', '/home/u/other/agy'].map((root) => ({ root }));
+  const roots = ['/home/u/dev/agy/plugins/agy', '/home/u/shared/agy', '/opt/plugins/agy', '/home/u/other/agy'];
   const folders = { workingFolder: { path: workspace, realPath: workspace }, tmpdir: null, realPaths: {} };
-  assert.deepEqual(riskyRoots({ settings, folders, launcher: { registered: true, roots } }), ['/home/u/dev/agy/plugins/agy', '/home/u/shared/agy', '/opt/plugins/agy']);
+  assert.deepEqual(roots.map((root) => writablePluginFolder({ settings, folders, pluginFolder: { path: root, realPath: root } })), [...roots.slice(0, 3), null]);
 });
 
 test('M5-transfer-setup-env#4: the settings reader anchors a "/path" Edit rule at its settings source and a "//path" rule at the file-system root', (t) => {
@@ -168,13 +166,13 @@ test('M5-transfer-setup-env#4: the writable-root check reads a "/path" Edit rule
   writeFileSync(join(base, 'config', 'settings.json'), JSON.stringify({ permissions: { allow: ['Edit(/plugins/**)'] } }));
   writeFileSync(join(workspace, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Edit(/tools/**)'] } }));
   const settings = readHostSettings(stateRoot, null, workspace, 'linux', { managedDir: null, home: '/home/u' });
-  const roots = [join(base, 'config', 'plugins', 'cache', 'm', 'agy', '0.1.0'), join(workspace, 'tools', 'agy'), '/plugins/cache/m/agy/0.1.0', '/tools/agy'].map((root) => ({ root }));
+  const roots = [join(base, 'config', 'plugins', 'cache', 'm', 'agy', '0.1.0'), join(workspace, 'tools', 'agy'), '/plugins/cache/m/agy/0.1.0', '/tools/agy'];
   const elsewhere = join(base, 'elsewhere');
   const folders = { workingFolder: { path: elsewhere, realPath: elsewhere }, tmpdir: null, realPaths: {} };
-  assert.deepEqual(riskyRoots({ settings, folders, launcher: { registered: true, roots } }), [roots[0].root, roots[1].root]);
+  assert.deepEqual(roots.map((root) => writablePluginFolder({ settings, folders, pluginFolder: { path: root, realPath: root } })), [roots[0], roots[1], null, null]);
 });
 
-test('IT5 Defaults files: three concurrent setups with three flags keep all three values', async (t) => {
+test('IT5 Defaults files: concurrent setups with two flags keep both values, and an old cleanup preference has no effect', async (t) => {
   const stateRoot = stateRootIn(makeTempDir(t));
   assert.deepEqual(readDefaults(stateRoot).values['max-parallel'], { value: 3, source: 'code' });
   const writer = (name, value) =>
@@ -182,12 +180,15 @@ test('IT5 Defaults files: three concurrent setups with three flags keep all thre
       const script = `import('${join(LIB, 'state-defaults.mjs')}').then((m) => m.writeDefault(${JSON.stringify(stateRoot)}, ${JSON.stringify(name)}, ${JSON.stringify(value)}))`;
       spawn(process.execPath, ['-e', script], { stdio: 'ignore' }).once('exit', done);
     });
-  await Promise.all([writer('max-parallel', 2), writer('update-hold', true), writer('conversation-cleanup', true)]);
+  await Promise.all([writer('max-parallel', 2), writer('update-hold', true)]);
+  const old = join(stateRoot, 'defaults', 'conversation-cleanup.json');
+  writeFileSync(old, JSON.stringify({ schemaVersion: 1, value: true }));
   const view = readDefaults(stateRoot);
+  assert.deepEqual([view.invalid, existsSync(old)], [[], true]);
+  assert.throws(() => writeDefault(stateRoot, 'conversation-cleanup', true));
   assert.deepEqual(Object.fromEntries(Object.entries(view.values).map(([name, entry]) => [name, [entry.value, entry.source]])), {
     'max-parallel': [2, 'setup'],
     'update-hold': [true, 'setup'],
-    'conversation-cleanup': [true, 'setup'],
   });
   writeFileSync(join(stateRoot, 'defaults', 'max-parallel.json'), JSON.stringify({ schemaVersion: 1, value: 9 }));
   assert.deepEqual([readDefaults(stateRoot).values['max-parallel'].value, readDefaults(stateRoot).invalid], [3, ['max-parallel']]);
@@ -217,99 +218,7 @@ test('IT5 Windows root check: a foreign allow entry with generic write rights fa
   assert.equal(judged(0x40000000, other, 'Deny').ok, true, 'a deny entry grants nothing');
 });
 
-test('IT5 Stable launcher: SessionStart and setup write it; sandboxed calls cannot; equal bytes', async (t) => {
-  const data = join(makeTempDir(t), 'agy-inline');
-  mkdirSync(data);
-  const keep = () =>
-    new Promise((done) => {
-      const script = `import('${join(LIB, 'launcher-registry.mjs')}').then((m) => m.keepLauncher(${JSON.stringify(PLUGIN_ROOT)}, ${JSON.stringify(data)}))`;
-      spawn(process.execPath, ['-e', script], { stdio: 'ignore' }).once('exit', done);
-    });
-  await Promise.all([keep(), keep()]);
-  assert.equal(readFileSync(join(data, 'launcher', 'agy-launcher.mjs'), 'utf8'), readFileSync(join(PLUGIN_ROOT, 'scripts', 'agy-launcher.mjs'), 'utf8'));
-  const [entry] = registeredRoots(data);
-  assert.deepEqual(Object.keys(entry), ['root', 'pluginVersion', 'schemaVersion']);
-  assert.equal(entry.pluginVersion, JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version);
-  writeFileSync(join(data, 'launcher', 'roots', 'ffffffffffffffff.json'), JSON.stringify({ root: entry.root }));
-  assert.equal(registeredRoots(data).length, 1, 'an entry under another key counts as absent');
-  if (POSIX && !ROOT_USER) {
-    const copy = join(data, '..', 'copy');
-    mkdirSync(join(copy, 'scripts'), { recursive: true });
-    writeFileSync(join(copy, 'scripts', 'agy-launcher.mjs'), readFileSync(join(PLUGIN_ROOT, 'scripts', 'agy-launcher.mjs')));
-    chmodSync(join(data, 'launcher', 'roots'), 0o500);
-    const sandboxed = (() => {
-      try {
-        keepLauncher(copy, data);
-        return null;
-      } catch (error) {
-        return error.code;
-      }
-    })();
-    chmodSync(join(data, 'launcher', 'roots'), 0o700);
-    assert.equal(sandboxed, 'EACCES', 'a call that cannot write the data folder cannot register a root');
-  }
-});
-
-test('IT5 Stable launcher: a stale entry that a concurrent call removes first counts as removed', (t) => {
-  const data = join(makeTempDir(t), 'agy-inline');
-  const roots = join(data, 'launcher', 'roots');
-  mkdirSync(roots, { recursive: true });
-  const stale = join(roots, '0000000000000000.json');
-  writeFileSync(stale, JSON.stringify({ root: join(data, 'removed-plugin-root') }));
-  const unlink = fs.unlinkSync;
-  // WHY: the other call wins the race, so the stale entry is gone when this call unlinks it.
-  fs.unlinkSync = (path) => {
-    if (path === stale && existsSync(path)) unlink(path);
-    return unlink(path);
-  };
-  syncBuiltinESMExports();
-  try {
-    keepLauncher(PLUGIN_ROOT, data);
-  } finally {
-    fs.unlinkSync = unlink;
-    syncBuiltinESMExports();
-  }
-  assert.deepEqual(readdirSync(roots), [`${launcherKey(realpathSync(PLUGIN_ROOT))}.json`]);
-});
-
-test('IT5 Stable launcher: concurrent calls prune the same stale entries without an error', async (t) => {
-  const data = join(makeTempDir(t), 'agy-inline');
-  const roots = join(data, 'launcher', 'roots');
-  mkdirSync(roots, { recursive: true });
-  for (let index = 0; index < 40; index += 1) writeFileSync(join(roots, `${String(index).padStart(16, '0')}.json`), JSON.stringify({ root: join(data, `gone-${index}`) }));
-  const keep = () =>
-    new Promise((done) => {
-      const script = `import('${join(LIB, 'launcher-registry.mjs')}').then((m) => m.keepLauncher(${JSON.stringify(PLUGIN_ROOT)}, ${JSON.stringify(data)}))`;
-      const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'ignore', 'pipe'] });
-      const errors = [];
-      child.stderr.on('data', (chunk) => errors.push(chunk));
-      child.once('close', (code) => done({ code, stderr: Buffer.concat(errors).toString('utf8') }));
-    });
-  const runs = await Promise.all(Array.from({ length: 6 }, keep));
-  assert.deepEqual(runs, Array.from({ length: 6 }, () => ({ code: 0, stderr: '' })));
-  assert.deepEqual(readdirSync(roots), [`${launcherKey(realpathSync(PLUGIN_ROOT))}.json`]);
-});
-
-test('IT5 Plugin update: the printed entry stays equal; an unregistered root ends launcher_unregistered', (t) => {
-  const data = join(makeTempDir(t), 'agy-inline');
-  mkdirSync(data);
-  keepLauncher(PLUGIN_ROOT, data);
-  const launcher = join(data, 'launcher', 'agy-launcher.mjs');
-  const other = join(data, '..', 'other-root');
-  mkdirSync(other);
-  const fixed = runNode(launcher, [other, 'status', '--json']);
-  assert.equal(fixed.status, 1);
-  assert.match(fixed.stdout, /"type":"launcher_unregistered"/);
-  assert.equal(launcherKey('/a').length, 16);
-});
-
-test('IT7-D13 (P part): launcher and companion guard exit 0 under --inject, launcher_unregistered too', (t) => {
-  const data = join(makeTempDir(t), 'agy-inline');
-  mkdirSync(data);
-  keepLauncher(PLUGIN_ROOT, data);
-  const injected = runNode(join(data, 'launcher', 'agy-launcher.mjs'), [join(data, '..'), 'status', '--inject']);
-  assert.deepEqual([injected.status, injected.stderr], [0, '']);
-  assert.match(injected.stdout, /^launcher_unregistered: /);
+test('the companion guard exits 0 and prints text under --inject', () => {
   const OLD_NODE = ['--import', 'data:text/javascript,Object.defineProperty(process.versions,"node",{value:"20.1.0"})'];
   const companion = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
   const oldInject = runNode(OLD_NODE[0], [OLD_NODE[1], companion, 'status', '--inject']);

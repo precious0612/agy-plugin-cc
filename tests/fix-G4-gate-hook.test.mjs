@@ -262,6 +262,25 @@ test('M4-gate#2: a probe whose facts contradict the profile stays an integrity f
   }
 });
 
+test('the gate takes startup evidence from the last recorded permissions probe', async (t) => {
+  const missed = JSON.stringify({ facts: { missedBound: true } });
+  const passed = CONFIRMED_PROBE;
+  for (const [probes, source, open] of [
+    [{ 'probe.json': passed, 'probe-selective.json': missed }, 'policy', true],
+    [{ 'probe.json': missed, 'probe-selective.json': passed }, 'integrity', false],
+    [{ 'probe.json': passed, 'probe-selective.json': missed, 'probe-denied.json': passed }, 'integrity', false],
+  ]) {
+    const gate = await makeGate(t);
+    gate.edit('src/calc.js', 'export const one = 2;\n');
+    const clock = newClock();
+    const launcher = fakeLauncher(gate, () => failed('profile_unconfirmed', probes));
+    await stop(gate, stopDeps(gate, clock, { launch: launcher.launch }), clock);
+    const decision = JSON.parse(readFileSync(join(launcher.launches[0].jobDir, 'gate-decision.json'), 'utf8'));
+    assert.equal(decision.source, source);
+    assert.equal(stateOf(gate)?.breaker.state === 'open', open);
+  }
+});
+
 test('M4-gate#4: the next mark carries the time of the window snapshot, so a task job that ends during the gate run keeps its attribution', async (t) => {
   const gate = await makeGate(t);
   gate.edit('src/calc.js', 'export const one = 2;\n');

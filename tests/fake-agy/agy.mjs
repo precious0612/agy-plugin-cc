@@ -160,14 +160,11 @@ const replay = async (argv, scenario) => {
   };
   const delay = Number(env.FAKE_AGY_DELAY_MS ?? 0);
   const limit = env.FAKE_AGY_TRUNCATE === undefined ? Infinity : Number(env.FAKE_AGY_TRUNCATE);
-  const sandboxedWrite = flagValue(argv, '--mode') === 'accept-edits' && argv.includes('--sandbox');
+  const ownMode = flagValue(argv, '--mode') === 'accept-edits' ? env.FAKE_AGY_INIT_MODE : undefined;
   const events = scenario.stream.map((event) => {
     const filled = echoSchema(fill(event, run), run.schema);
-    if (!sandboxedWrite || filled.event !== 'init') return filled;
-    // The sandbox changes the default write permission mode, so replay adapts the legacy default.
-    const recorded = filled.init.permission_mode;
-    const mode = env.FAKE_AGY_INIT_MODE ?? (recorded === 'request-review' ? 'proceed-in-sandbox' : recorded);
-    return { ...filled, init: { ...filled.init, permission_mode: mode } };
+    if (!ownMode || filled.event !== 'init') return filled;
+    return { ...filled, init: { ...filled.init, permission_mode: ownMode } };
   }).slice(0, limit);
   const interrupt = scenario.interrupt ?? (env.FAKE_AGY_HANG ? { result: null, exit: 1, stderr: 'error: interrupted\n' } : null);
   // WHY: the handlers exist before the first line, so a signal that follows any line never meets the default handler.
@@ -251,7 +248,7 @@ const main = async () => {
   }
   const scenario = loadScenario();
   if (flagValue(argv, '-p') !== undefined && flagValue(argv, '--output-format') === 'json') {
-    record({ kind: 'permissions', argv });
+    record({ kind: 'permissions', argv, cwd: process.cwd() });
     // WHY: review scenarios carry no envelope; the probe then answers with the recorded 1.5.25 envelope.
     answerPermissions(argv, scenario.envelope ? scenario : JSON.parse(readFileSync(join(FIXTURES, '1.5.25', 'permissions-sp06b.json'), 'utf8')));
     return 0;

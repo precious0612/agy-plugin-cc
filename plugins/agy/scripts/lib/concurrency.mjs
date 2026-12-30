@@ -42,6 +42,7 @@ import { bounds } from './supervision.mjs';
  * @property {boolean | null} jobTerminal - Whether the holding job is terminal; null for a lease without a job.
  * @property {boolean | null} liveEntry - Whether the live entry of the holding job exists; null for a lease without a job.
  * @property {boolean | null} agySurvivor - Whether a recorded agy process of the holding job still lives; null for a lease other than a conversation lease.
+ * @property {boolean} [agyUnknown] - Whether the recorded agy process of the terminal holding job is unknown while its live entry exists.
  * @property {number} ageMs - The age of the lease record.
  * @property {number} [staleAfterMs] - The age after which a reaper lease is stale; the reaper bound of 150 s when absent.
  */
@@ -87,8 +88,8 @@ export const admit = (job, leases, waiters) => {
  *
  * A reaper lease is stale after 150 s, so a reaper killed during its pass never blocks reaping.
  * Every other lease is stale only when its holder process is gone. A lease that a job holds also
- * needs a terminal job. A conversation lease also needs that the live entry of its job is gone and
- * that no recorded agy survivor lives, so a surviving agy keeps its conversation.
+ * needs a terminal job. An unknown agy process keeps the job's leases while its live entry exists.
+ * A conversation lease also needs the live entry to be gone and no recorded agy survivor to live.
  *
  * @param {Lease} lease - The held lease.
  * @param {HolderFacts} facts - The facts about its holder.
@@ -98,6 +99,7 @@ export const staleHolder = (lease, facts) => {
   if (lease.name === 'reaper') return facts.ageMs > (facts.staleAfterMs ?? REAPER_LEASE_STALE_MS);
   if (facts.holderAlive) return false;
   if (facts.jobTerminal === false) return false;
+  if (facts.agyUnknown) return false;
   if (lease.name.startsWith('conversation-')) return facts.jobTerminal === true && facts.liveEntry === false && facts.agySurvivor === false;
   return true;
 };

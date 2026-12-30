@@ -178,6 +178,7 @@ export const runReviewCall = async (call, options, env) => {
     );
   }
   const waited = await waitLaunched(jobDir, jobId, env);
+  if (waited.error) return fail(json, waited.error);
   const { view, records } = waited.observation;
   if (!view.terminal) {
     return reportLaunch(

@@ -102,14 +102,14 @@ test('Result content: review and gate results carry the overlay notice, rescue r
   assert.ok(notices.includes(RESCUE_NOTICE) && !notices.includes(OVERLAY_NOTICE));
 });
 
-test('C2: review and gate results keep their resume lines after the opt-in cleanup removed the conversation', () => {
+test('C2: review and gate results print both resume lines', () => {
   for (const kind of ['review', 'gate']) {
-    const record = { ...resultRecord('job-x', kind), cleanup: { target: 'conversation', entries: [{ id: CONVERSATION, outcome: 'cleaned' }] } };
+    const record = resultRecord('job-x', kind);
     const lines = conversationLines(viewFor(kind, record));
     assert.equal(lines.block.length, 2, kind);
     assert.match(lines.block[0], /^Resume \(POSIX\): /);
   }
-  const record = { ...resultRecord('job-x', 'review'), cleanup: { target: 'conversation', entries: [] } };
+  const record = resultRecord('job-x', 'review');
   assert.match(resultAdditions(record, viewFor('review', record)).block.join('\n'), /^Resume \(PowerShell\): /m);
 });
 

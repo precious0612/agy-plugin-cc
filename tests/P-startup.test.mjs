@@ -279,7 +279,6 @@ test('IT5 Update hold: every probe holds updates; job runs hold only while the h
   const on = { values: { 'update-hold': { value: true, source: 'setup' } }, invalid: [] };
   const off = { values: { 'update-hold': { value: false, source: 'code' } }, invalid: [] };
   assert.equal(agyProbeEnv(parent).AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
-  assert.equal(agyEnv(parent, 'darwin', 'cleanup', off).AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
   assert.equal(agyEnv(parent, 'darwin', 'review', on).AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
   assert.equal(agyEnv(parent, 'darwin', 'review', off).AGY_CLI_DISABLE_AUTO_UPDATE, 'false', 'the user value passes while the hold is off');
 });
@@ -291,6 +290,21 @@ test('IT5 Environment: the fake records the full environment plus AGYCC_DELEGATE
   assert.equal(agyEnv({ Path: 'C:\\bin' }, 'win32', 'task-write', null, { sandbox: true }).Path, 'C:\\bin');
   assert.equal(agyEnv(parent, 'linux', 'task-write').PATH, parent.PATH);
   assert.equal(agyEnv(parent, 'linux', 'review').SECRET, 'kept');
+});
+
+test('no agy process receives the variables of the Claude Code session or of its plugins; the variables of the user stay', () => {
+  const host = {
+    CLAUDECODE: '1', CLAUDE_PLUGIN_ROOT: '/plugins/other', CLAUDE_PLUGIN_DATA: '/data/other plugin', CLAUDE_CODE_OAUTH_TOKEN: 'secret', CLAUDE_CONFIG_DIR: '/c',
+    ANTHROPIC_API_KEY: 'secret', PLUGIN_ROOT: '/plugins/other', PLUGIN_DATA: '/data/other', claude_env_file: '/tmp/env',
+    OTHER_COMPANION_SESSION_ID: 's', OTHER_COMPANION_TRANSCRIPT_PATH: '/c/projects/t.jsonl',
+  };
+  const own = { PATH: '/bin', HOME: '/home/ü', GEMINI_API_KEY: 'own', MY_PLUGIN_DATA: 'own', COMPANION_NAME: 'own', XCLAUDE_X: 'own', NODE_EXTRA_CA_CERTS: '/ca.pem' };
+  for (const job of ['probe', 'review', 'gate', 'seed', 'task-read-only', 'task-write']) {
+    const { AGYCC_DELEGATED, AGY_CLI_DISABLE_AUTO_UPDATE, ...rest } = agyEnv({ ...host, ...own }, 'linux', job);
+    assert.equal(AGYCC_DELEGATED, '1');
+    assert.equal(AGY_CLI_DISABLE_AUTO_UPDATE, job === 'probe' ? 'true' : undefined);
+    assert.deepEqual(rest, own, job);
+  }
 });
 
 test('a sandbox flag puts system folders first for every job class on a defined non-Windows platform', () => {

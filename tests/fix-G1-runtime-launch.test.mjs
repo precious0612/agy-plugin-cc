@@ -2,12 +2,16 @@
 /** @file Checks that every launch runs the retention prune of its workspace and keeps the job it launched. */
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { launch } from '../plugins/agy/scripts/lib/launch.mjs';
+import { startReaper } from '../plugins/agy/scripts/lib/reaper.mjs';
 import { ensureWorkspace, openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { makeTempDir } from './helpers.mjs';
+import { COMPANION } from './runtime-fixture.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -33,6 +37,35 @@ const launchOnce = (t) => {
   writeFileSync(idle, '');
   return { stateRoot, workspace, jobsDir, start: () => launch({ stateRoot, workspace, request: { kind: 'review', sessionId: SESSION, createdAt: new Date().toISOString() }, assets: [], companionPath: idle }) };
 };
+
+test('worker and reaper spawns use the supplied state root and the exact option order', (t) => {
+  const base = makeTempDir(t);
+  const data = join(base, 'data');
+  const link = join(base, 'data link');
+  mkdirSync(data);
+  symlinkSync(data, link, 'junction');
+  const stateRoot = join(link, 'agy-fixture', 'state');
+  assert.equal(openRoot(stateRoot, { create: true }).ok, true);
+  assert.notEqual(realpathSync(stateRoot), stateRoot);
+  const captured = t.mock.method(childProcess, 'spawn', () => ({ pid: 1, once() {}, unref() {} }));
+  syncBuiltinESMExports();
+  try {
+    const { jobId } = launch({
+      stateRoot, workspace: { root: base, key: WORKSPACE.key }, companionPath: COMPANION, assets: [],
+      request: { kind: 'review', sessionId: SESSION, createdAt: new Date().toISOString() },
+    });
+    assert.equal(startReaper(stateRoot, WORKSPACE.key, jobId).started, true);
+    assert.equal(startReaper(stateRoot, WORKSPACE.key, null).started, true);
+    assert.deepEqual(captured.mock.calls.map(({ arguments: [command, argv] }) => [command, ...argv]), [
+      [process.execPath, COMPANION, 'worker', '--state-root', stateRoot, '--job', jobId],
+      [process.execPath, COMPANION, 'reap', '--state-root', stateRoot, '--workspace', WORKSPACE.key, '--job', jobId],
+      [process.execPath, COMPANION, 'reap', '--state-root', stateRoot, '--workspace', WORKSPACE.key],
+    ]);
+  } finally {
+    captured.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test('a launch removes the terminal job folders past the age rows and keeps the recent ones and the launched job', (t) => {
   const context = launchOnce(t);

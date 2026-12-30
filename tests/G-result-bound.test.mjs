@@ -40,8 +40,8 @@ const startRescue = (runtime) => {
   openRoot(runtime.stateRoot, { create: true });
   createStartRecord(runtime.stateRoot, SESSION, { schemaVersion: 1, sessionId: SESSION, source: 'startup', transcriptPath: null, scratchpadDir: scratch, cwd: runtime.repo, workspaceKey: null, hostPid: process.pid, at: new Date().toISOString() });
   const argsFile = join(scratch, 'agy-args-rescue.txt');
-  writeFileSync(argsFile, 'fix it');
-  const minted = companion(runtime, 'task-ticket', ['--args-file', argsFile, '--json']);
+  writeFileSync(argsFile, '--write fix it');
+  const minted = companion(runtime, 'task-ticket', ['--args-file', argsFile, '--write', '--json']);
   assert.equal(minted.status, 0, minted.stderr || minted.stdout);
   const jobId = JSON.parse(minted.stdout).ticket.jobId;
   const launched = companion(runtime, 'task', ['--ticket', jobId, '--json']);

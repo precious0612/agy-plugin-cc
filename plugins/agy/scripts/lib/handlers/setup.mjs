@@ -15,16 +15,16 @@ import * as disclosure from '../disclosure.mjs';
 import { protectionsFor, gitVersion } from '../git.mjs';
 import { guidance } from '../guidance.mjs';
 import { baseFacts } from '../launch-gate.mjs';
-import { isRegistered, keepLauncher, registeredRoots } from '../launcher-registry.mjs';
 import * as readinessGate from '../readiness-gate.mjs';
 import { launchGate, report as readinessReport } from '../readiness.mjs';
 import * as redaction from '../redact.mjs';
 import { renderSetup } from '../render-setup.mjs';
 import * as setupGate from '../setup-gate.mjs';
 import { checkRootAcl, probeFolder, readDefaults, writeDefault } from '../state-defaults.mjs';
+import { readGate, readSuspension } from '../state-gate.mjs';
 import * as statePrune from '../state-prune.mjs';
 import { readStartRecords } from '../state-sessions.mjs';
-import { checkStateRootArgument, listJobs, openRoot, readRecord } from '../state.mjs';
+import { checkStateRootArgument, openRoot } from '../state.mjs';
 import { workspaceKey } from '../workspace.mjs';
 import { COMMON_VALUES, fail, nonce, rawArgumentsOf, report, sessionOf, usageError } from './cli-contract.mjs';
 
@@ -39,8 +39,6 @@ export const rawGrammar = Object.freeze({
     'disable-review-gate',
     'enable-update-hold',
     'disable-update-hold',
-    'enable-conversation-cleanup',
-    'disable-conversation-cleanup',
     'usage',
     'json',
   ],
@@ -52,7 +50,6 @@ export const GATE_FLAGS = Object.freeze(['enable-review-gate', 'disable-review-g
 const PAIRS = Object.freeze([
   ['enable-review-gate', 'disable-review-gate'],
   ['enable-update-hold', 'disable-update-hold'],
-  ['enable-conversation-cleanup', 'disable-conversation-cleanup'],
 ]);
 
 /**
@@ -102,20 +99,6 @@ const resolvedPath = (path) => {
     return { path, realPath: null };
   }
 };
-
-/**
- * Counts the agy conversations that plugin jobs created and that the cleanup keeps: those of rescue and seed jobs.
- *
- * @param {string} stateRoot - The opened state root.
- * @returns {number} The count of distinct conversation ids.
- */
-const keptConversations = (stateRoot) =>
-  new Set(
-    listJobs(stateRoot)
-      .filter((job) => /^(?:task|seed)-/.test(job.id))
-      .map((job) => readRecord(join(job.dir, 'result.json'))?.facts?.conversationId)
-      .filter((id) => typeof id === 'string'),
-  ).size;
 
 // INVARIANT: an egress row of the catalogue reads `| job class | what the plugin sends | what agy can add | consent point | what stays local |`.
 const EGRESS_CELLS = 5;
@@ -249,8 +232,6 @@ const DEFAULT_FLAGS = Object.freeze([
   ['max-parallel', 'max-parallel', Number, (value) => `Set the run budget max-parallel to ${value}.`],
   ['enable-update-hold', 'update-hold', () => true, () => 'Turned the update hold on.'],
   ['disable-update-hold', 'update-hold', () => false, () => 'Turned the update hold off.'],
-  ['enable-conversation-cleanup', 'conversation-cleanup', () => true, () => 'Turned the conversation cleanup on.'],
-  ['disable-conversation-cleanup', 'conversation-cleanup', () => false, () => 'Turned the conversation cleanup off.'],
 ]);
 
 const writeDefaults = (stateRoot, flags) =>
@@ -277,16 +258,25 @@ const gateResult = async (flags, context, deps) => {
   return deps.applyGateFlags(gateFlags, context);
 };
 
+const gateState = (stateRoot, key, grants) => {
+  const { status, value } = readGate(stateRoot, key);
+  if (status === 'absent') return 'off';
+  if (status !== 'valid') return 'unreadable';
+  if (readSuspension(stateRoot, key, value.enabledAt).status === 'valid') return 'suspended';
+  if (!disclosure.acceptedVersions('gate').includes(value.disclosureVersion)) return 'consent_outdated';
+  return grants?.length ? 'held' : 'on';
+};
+
 const pruneLines = (stateRoot, now, deps) => {
   const pruned = deps.prune(stateRoot, null, now);
   return pruned.removed.length > 0 ? [`Pruned ${pruned.removed.length} expired records across every workspace.`] : [];
 };
 
 /**
- * Runs `setup` with replaceable effects: reports readiness, keeps the stable launcher and applies each setup flag of the raw arguments.
+ * Runs `setup` with replaceable effects: reports readiness and applies the setup flags of the raw arguments.
  *
  * Inside the Claude Code sandbox, and after a failed root-write or bind probe, setup stops with
- * `sandbox_retry` before any write or agy probe. Outside it keeps the stable launcher, probes agy,
+ * `sandbox_retry` before any write or agy probe. Outside it probes agy,
  * runs the sign-in probe and the quota view for the Google sign-in route, writes the defaults files
  * of its flags, hands the gate flags to the review-gate package and prunes every workspace.
  *
@@ -322,8 +312,7 @@ export const runSetup = async (options, env, overrides = {}) => {
   if (!gate.ok) return fail(json, gate.error);
 
   const notices = [];
-  keepLauncher(PLUGIN_ROOT, dataFolder);
-  const actions = ['Kept the stable launcher and the entry of this plugin root.'];
+  const actions = [];
   const candidates = resolve(env, process.platform, { versions: true });
   const selected = candidates.find((candidate) => candidate.verdict === 'selected');
   const probedInstallation = selected ? await probe(selected.candidate, { env, cwd: dataFolder, stateRoot, candidates, now: at }) : null;
@@ -373,7 +362,6 @@ export const runSetup = async (options, env, overrides = {}) => {
 
   const facts = {
     ...probed,
-    launcher: { registered: isRegistered(dataFolder, PLUGIN_ROOT), roots: registeredRoots(dataFolder) },
     installation,
     candidates,
     git,
@@ -390,6 +378,7 @@ export const runSetup = async (options, env, overrides = {}) => {
     rootAcl: process.platform === 'win32' ? checkRootAcl(stateRoot) : null,
     dataFolderGrants: grants,
     defaults: readDefaults(stateRoot),
+    reviewGate: gateState(stateRoot, workspace.key, grants),
     probeDurations: [],
     recentStops: [],
     dataSection: {
@@ -399,7 +388,6 @@ export const runSetup = async (options, env, overrides = {}) => {
         .map((entry) => egressLine(entry)),
       catalogueVersion: deps.catalogueVersion(),
       stateRootBytes: stateRootBytes(stateRoot),
-      conversationCount: keptConversations(stateRoot),
     },
   };
   const built = readinessReport(facts);
@@ -411,7 +399,7 @@ export const runSetup = async (options, env, overrides = {}) => {
 };
 
 /**
- * Runs `setup`: reports readiness, keeps the stable launcher and applies each setup flag of the raw arguments.
+ * Runs `setup`: reports readiness and applies the setup flags of the raw arguments.
  *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call.

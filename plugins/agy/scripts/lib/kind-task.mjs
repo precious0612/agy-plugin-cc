@@ -4,11 +4,13 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import * as agyTools from './agy-tools.mjs';
 import { driftRecord } from './git.mjs';
 import { renderPrompt } from './prompts.mjs';
 import { renderTask } from './render-task.mjs';
+import { homeOf, isOwnOutputPath, resolveOutputReadPath, SYSTEM_PORTS } from './review-read-paths.mjs';
 import { readLedger } from './state-containment.mjs';
 import { appendLine, createExclusive, findJobDir, readRecord } from './state.mjs';
 import { bounds } from './supervision.mjs';
@@ -128,21 +130,26 @@ const uriOutside = (uri, root) => {
  * @param {NonNullable<import('./agy-events.mjs').RunFacts['subagents']>} subagents - The agy subagents that the steps report.
  * @param {string} cwd - The working folder of the run.
  * @param {string} root - The real path of the workspace root.
+ * @param {{home: string, conversationId: string | null} | null} [ownRead] - The output folder inputs of a read-only rescue.
  * @returns {import('./outcome-task.mjs').Census} The census.
  */
-export const taskCensus = (toolSteps, subagents, cwd, root) => {
+export const taskCensus = (toolSteps, subagents, cwd, root, ownRead = null) => {
   const reported = new Set(subagents.map((subagent) => subagent.stepIndex).filter((index) => index !== null && index !== undefined));
   return Object.freeze({
     steps: toolSteps.map((step) => {
       const placed = typeof step.path === 'string' && step.path !== '' ? resolveStepPath(step.path, cwd, root) : null;
+      const output = placed?.outside && step.toolClass === 'read' && ownRead?.home && ownRead.conversationId
+        ? resolveOutputReadPath(step.path, cwd)
+        : null;
+      const ownOutput = ownRead && isOwnOutputPath(ownRead.home, ownRead.conversationId, output, SYSTEM_PORTS);
       return Object.freeze({
         stepIndex: step.stepIndex ?? null,
         name: step.name,
         toolClass: step.toolClass,
         lastState: step.lastState,
         open: step.open === true,
-        path: placed?.path ?? null,
-        outside: placed?.outside ?? false,
+        path: ownOutput ? output : placed?.path ?? null,
+        outside: Boolean(placed?.outside && !ownOutput),
         fanOut: step.toolClass === 'fanout' || reported.has(step.stepIndex),
       });
     }),
@@ -325,7 +332,8 @@ export const makeTaskKind = (ports) =>
     verify: async (job, facts) => {
       const { request } = job;
       const root = request.workspaceRoot;
-      const census = Array.isArray(facts?.toolSteps) ? taskCensus(facts.toolSteps, facts.subagents ?? [], request.cwd, root) : null;
+      const ownRead = request.profile === 'task-read-only' ? { home: homeOf(process.env), conversationId: facts?.conversationId ?? null } : null;
+      const census = Array.isArray(facts?.toolSteps) ? taskCensus(facts.toolSteps, facts.subagents ?? [], request.cwd, root, ownRead) : null;
       const records = readWriteRecords(job.dir);
       const insidePaths = unique(records.map((record) => record.path).filter((path) => !isAbsolute(path)));
       const final = Object.fromEntries(insidePaths.map((path) => [path, digestNoFollow(join(root, path))]));

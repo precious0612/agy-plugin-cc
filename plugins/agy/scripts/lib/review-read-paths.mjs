@@ -3,6 +3,8 @@
 
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import nodePath from 'node:path';
+import process from 'node:process';
+import { checkedConversationId } from './job-control-status.mjs';
 
 /**
  * The path functions and the file system reads of the read-path resolver.
@@ -13,12 +15,12 @@ import nodePath from 'node:path';
  * @typedef {object} ReadPathPorts
  * @property {import('node:path').PlatformPath} path - The path functions of the platform.
  * @property {(path: string) => boolean} exists - Whether the path exists; a link counts by its target.
- * @property {(path: string) => object | undefined} lstat - The entry of the path without following a link, or undefined when no entry exists.
+ * @property {(path: string) => {isDirectory: () => boolean} | undefined} lstat - The entry of the path without following a link, or undefined when no entry exists.
  * @property {(path: string) => string} realpath - The real path of an existing path.
  */
 
 /** @type {ReadPathPorts} */
-const SYSTEM_PORTS = Object.freeze({
+export const SYSTEM_PORTS = Object.freeze({
   path: nodePath,
   exists: existsSync,
   lstat: (path) => lstatSync(path, { throwIfNoEntry: false }),
@@ -58,6 +60,33 @@ const within = (target, folder, paths) => {
 };
 
 const insideOf = (target, folders, paths) => folders.some((folder) => folder && within(target, folder, paths));
+
+/**
+ * Returns the home folder that the worker and agy receive.
+ * @param {Record<string, string | undefined>} env - The environment of the run.
+ * @returns {string} The home folder, or an empty string if it is unset.
+ */
+export const homeOf = (env) => (process.platform === 'win32' ? env.USERPROFILE : env.HOME) ?? '';
+
+/**
+ * Tells whether a resolved path lies in the conversation's own output folder.
+ * @param {string} home - The home folder of the run.
+ * @param {string | null | undefined} conversationId - The id reported by the run.
+ * @param {string | null} resolved - The resolved path of the read.
+ * @param {ReadPathPorts} ports - The path functions and file system reads.
+ * @returns {boolean} Whether the path lies in the real output folder.
+ */
+export const isOwnOutputPath = (home, conversationId, resolved, ports) => {
+  const id = checkedConversationId(conversationId);
+  if (!home || !id || !resolved) return false;
+  const folder = ports.path.join(home, '.gemini', 'antigravity-cli', 'brain', id);
+  try {
+    // WHY: a link at the id could otherwise claim another conversation's folder as this run's own.
+    return Boolean(ports.lstat(folder)?.isDirectory() && within(resolved, ports.realpath(folder), ports.path));
+  } catch {
+    return false;
+  }
+};
 
 // WHY: the outside-read rule judges only reads that reached DONE or stayed open, so the census leaves failed reads unresolved.
 const reached = (entry) => entry.lastState === 'done' || Boolean(entry.open);
@@ -107,21 +136,39 @@ export const resolveReadPath = (path, root, ports = SYSTEM_PORTS) => {
 };
 
 /**
- * Resolves the path of every read step that reached DONE or stayed open, and tells whether it lies inside the repository root or the context folder.
+ * Resolves a read for comparison with the real output folder, keeping relative POSIX climbs after links.
+ * @param {string} path - The named read path.
+ * @param {string} root - The working folder of the run.
+ * @param {ReadPathPorts} [ports] - The path functions and file system reads.
+ * @returns {string | null} The resolved path, or null when it does not resolve.
+ */
+export const resolveOutputReadPath = (path, root, ports = SYSTEM_PORTS) =>
+  resolveReadPath(path && ports.path.sep === '/' && !ports.path.isAbsolute(path) ? `${root}/${path}` : path, root, ports);
+
+/**
+ * Resolves the path of every read step that reached DONE or stayed open, and tells whether it lies in a folder the run may read.
  *
  * @param {import('./agy-events.mjs').RunFacts | null} facts - The facts of the run.
  * @param {string} root - The real path of the repository root.
  * @param {string | null} contextDir - The context folder of the run, or null when the run has none.
  * @param {ReadPathPorts} [ports] - The path functions and file system reads; those of this platform by default.
+ * @param {string} [home] - The home folder of the run, if known.
  * @returns {{stepIndex: number | null, path: string, resolved: string | null, inside: boolean}[]} One entry per such read step; `inside` is false for a path that does not resolve.
  */
-export const readPathsOf = (facts, root, contextDir, ports = SYSTEM_PORTS) => {
+export const readPathsOf = (facts, root, contextDir, ports = SYSTEM_PORTS, home = '') => {
   const folders = [realOrSame(root, ports), contextDir ? realOrSame(contextDir, ports) : null];
   return (facts?.toolSteps ?? [])
     .filter((entry) => entry.toolClass === 'read' && entry.path && reached(entry))
     .map((entry) => {
       const resolved = resolveReadPath(entry.path, root, ports);
-      return { stepIndex: entry.stepIndex, path: entry.path, resolved, inside: resolved !== null && insideOf(resolved, folders, ports.path) };
+      const inside = resolved !== null && insideOf(resolved, folders, ports.path);
+      if (!inside && home && facts?.conversationId) {
+        const output = ports.path.isAbsolute(entry.path) ? resolved : resolveOutputReadPath(entry.path, root, ports);
+        if (isOwnOutputPath(home, facts.conversationId, output, ports)) {
+          return { stepIndex: entry.stepIndex, path: entry.path, resolved: output, inside: true };
+        }
+      }
+      return { stepIndex: entry.stepIndex, path: entry.path, resolved, inside };
     });
 };
 
@@ -137,5 +184,5 @@ export const readPathsOf = (facts, root, contextDir, ports = SYSTEM_PORTS) => {
  */
 export const jobReadPaths = (job, facts) => {
   const contextDir = nodePath.join(job.dir, 'context');
-  return readPathsOf(facts, job.request.workspaceRoot, plainFolder(contextDir) ? contextDir : null);
+  return readPathsOf(facts, job.request.workspaceRoot, plainFolder(contextDir) ? contextDir : null, SYSTEM_PORTS, homeOf(process.env));
 };

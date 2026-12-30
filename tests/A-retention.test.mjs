@@ -190,6 +190,66 @@ test('Prune: the 51st terminal job of a workspace keeps its folder while its liv
   assert.equal(existsSync(oldest), false);
 });
 
+const reviewRetentionFixture = (t) => {
+  const root = makeTempDir(t);
+  const review = (key, age, folderBytes) => {
+    const completedMs = NOW - age;
+    return terminalJob(root, key, `review-${completedMs.toString(36)}-000001`, { completedMs, folderBytes });
+  };
+  const kept = Array.from({ length: 50 }, (_, n) => review('mine', (n + 1) * HOUR));
+  const aged = review('mine', 31 * DAY);
+  const beyondCount = review('mine', 4 * DAY);
+  const oversized = review('other', 3 * DAY, JOB_FOLDER_SIZE_BOUND);
+  return { root, kept, expected: [[aged, 'age'], [beyondCount, 'count'], [oversized, 'size']] };
+};
+
+test('Prune: finished review jobs without delivery records expire by age, count and size', (t) => {
+  const { root, kept, expected } = reviewRetentionFixture(t);
+  const report = prune(root, 'mine', NOW, sources());
+  assert.deepEqual(report.skipped, []);
+  assert.deepEqual(report.removed.map(({ path, reason }) => [path, reason]), expected);
+  expected.forEach(([path]) => assert.equal(existsSync(path), false, path));
+  kept.forEach((path) => assert.ok(existsSync(path), path));
+});
+
+test('Prune: jobs with delivery records from earlier builds obey the same age, count and size bounds', (t) => {
+  const { root, kept, expected } = reviewRetentionFixture(t);
+  const markedAt = NOW - HOUR;
+  [...kept, ...expected.map(([path]) => path)].forEach((path) => {
+    writeRecord(join(path, 'shown.json'), { schemaVersion: 1, at: new Date(markedAt).toISOString() }, markedAt);
+  });
+  const report = prune(root, 'mine', NOW, sources());
+  assert.deepEqual(report.skipped, []);
+  assert.deepEqual(report.removed.map(({ path, reason }) => [path, reason]), expected);
+  expected.forEach(([path]) => assert.equal(existsSync(path), false, path));
+  kept.forEach((path) => assert.ok(existsSync(path), path));
+});
+
+test('Prune: an unreadable reference protects its job, and an unreadable lease protects every job', (t) => {
+  const root = makeTempDir(t);
+  const ids = [31, 32].map((n) => `review-${(NOW - n * DAY).toString(36)}-00000${n % 10}`);
+  const dirs = ids.map((id, at) => terminalJob(root, 'w', id, { completedMs: NOW - (31 + at) * DAY }));
+  const leaseless = sources({ listLeases: () => [{ resource: { kind: 'run-slot', workspaceKey: null, key: '1' }, record: null }] });
+  const held = prune(root, 'w', NOW, leaseless);
+  assert.deepEqual(held.removed, []);
+  assert.match(held.skipped[0].reason, /every job folder kept/);
+  const invalid = sources({ listLive: () => ({ entries: [], invalid: [{ name: `${ids[0]}.json`, problem: 'syntax' }] }) });
+  assert.deepEqual(prune(root, 'w', NOW, invalid).removed.map((removal) => removal.path), [dirs[1]]);
+  assert.ok(existsSync(dirs[0]));
+});
+
+test('Prune keeps a finished job with a corrupt record past the age, count and size bounds', (t) => {
+  const root = makeTempDir(t);
+  const corrupt = terminalJob(root, 'w', 'review-old-corrupt', { completedMs: NOW - 100 * DAY, folderBytes: 513 * 1024 * 1024 });
+  const readable = terminalJob(root, 'w', 'review-old-readable', { completedMs: NOW - 99 * DAY });
+  writeFileSync(join(corrupt, 'request.json'), '{');
+  for (let n = 0; n < 51; n += 1) terminalJob(root, 'w', `review-recent-${n}`, { completedMs: NOW - (n + 1) * MINUTE });
+  const report = prune(root, 'w', NOW, sources());
+  assert.equal(report.removed.some(({ path }) => path === readable), true);
+  assert.ok(existsSync(corrupt));
+  assert.equal(report.removed.some(({ path }) => path === corrupt), false);
+});
+
 test('Retention: above 512 MiB the prune of one workspace removes the oldest terminal folders of the whole root first', (t) => {
   const root = makeTempDir(t);
   const half = 300 * 1024 * 1024;

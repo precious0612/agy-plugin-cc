@@ -13,7 +13,7 @@ const SESSION = '11111111-1111-4111-8111-111111111111';
 const SETTINGS = '.gemini/antigravity-cli/settings.json';
 const ISOLATION_FLAGS = ['--include-default-customizations', '--agent', '--gemini-dir', '--app-data-dir'];
 
-for (const [location, folder, reason, loops = [], version = '1.5.32'] of [
+for (const [location, folder, reason, loops = [], version = '1.5.32', saved = { toolPermission: 'proceed-in-sandbox' }] of [
   ['linked HOME/.cache', 'store', 'location_cache'],
   ['HOME/Library/Caches', 'Library/Caches', 'location_cache'],
   ['missing Caches below linked HOME/Library', 'linked-library', 'location_cache'],
@@ -23,6 +23,8 @@ for (const [location, folder, reason, loops = [], version = '1.5.32'] of [
   ['looping temporary and cache folders', 'outside', 'location_unresolved', ['scratch', '.cache', 'Library/Caches']],
   ['a looping cache folder', 'outside', 'location_unresolved', ['.cache']],
   ['a looping cache folder on an older agy', 'outside', 'version', ['.cache'], '1.5.31'],
+  ['no saved Tool Permission', 'work', 'saved_mode', [], '1.5.32', {}],
+  ['a saved always-proceed', 'work', 'saved_mode', [], '1.5.32', { toolPermission: 'always-proceed' }],
 ]) {
   test(`preflight decides the command mode with ${location}`, async (t) => {
     // WHY: a workspace in the system temporary folder would mask the cache and sandbox decisions.
@@ -46,6 +48,7 @@ for (const [location, folder, reason, loops = [], version = '1.5.32'] of [
       mkdirSync(dirname(path), { recursive: true });
       symlinkSync(path, path);
     }
+    write(join(home, SETTINGS), saved);
     const env = fakeAgyEnv({ version, extra: { HOME: home, USERPROFILE: home } });
     const spec = { kind: 'review', permissionProfile: 'review-read-only', cwd };
     const checked = await runPreflight({ dir: home, request: { workspaceRoot: cwd } }, spec, env, 'darwin');

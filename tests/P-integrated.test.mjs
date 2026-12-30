@@ -57,7 +57,7 @@ test('IT5 Sandboxed readers: status and result inside the sandbox write 0 files 
     assert.match(shown.stdout, /terminal record pending/);
     const rendered = runView(root, ['result', '--state-root', root.stateRoot, '--session', SESSIONS.a, '--args', id], { SANDBOX_RUNTIME: '1' });
     assert.equal(rendered.status, 1);
-    assert.match(rendered.stderr, new RegExp(`^usage_error: Job ${id} has not finished\\.`, 'm'));
+    assert.match(rendered.stderr, new RegExp(`^usage_error: Job ${id} ended without a recorded result\\.`, 'm'));
   } finally {
     chmodSync(dir, 0o700);
   }
@@ -150,7 +150,7 @@ test('IT5 Git protections: setup names the missing protections of fake git 1.8.4
   }
 });
 
-test('IT5 Write sandbox: a write task runs with --sandbox, the proceed-in-sandbox overlay and the system folders first on PATH', { skip: !POSIX }, async (t) => {
+test('IT5 Write sandbox: a write task passes no sandbox flag or overlay, and the saved sandbox choice of the user puts the system folders first on PATH', { skip: !POSIX }, async (t) => {
   const base = makeTempDir(t);
   const repo = join(base, 'repo');
   const home = join(base, 'home');
@@ -164,10 +164,12 @@ test('IT5 Write sandbox: a write task runs with --sandbox, the proceed-in-sandbo
   const stateRoot = join(base, 'data', 'agy-inline', 'state');
   assert.ok(openRoot(stateRoot, { create: true }).ok);
   createStartRecord(stateRoot, SESSION, { schemaVersion: 1, sessionId: SESSION, source: 'startup', transcriptPath: null, scratchpadDir: scratch, cwd: repo, workspaceKey: null, hostPid: process.pid, at: new Date().toISOString() });
-  writeFileSync(join(scratch, 'agy-args-p1.txt'), '--background run the tests');
+  writeFileSync(join(scratch, 'agy-args-p1.txt'), '--background --write run the tests');
+  mkdirSync(join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+  writeFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), '{"toolPermission":"proceed-in-sandbox"}');
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_VARIABLES.includes(name)));
   const env = { ...inherited, HOME: home, AGYCC_AGY_PATH: FAKE_AGY, FAKE_AGY_FIXTURE: '1.5.25/task-write-sandbox-sp13', FAKE_AGY_MODE: 'P-env-path', FAKE_AGY_RECORD: record };
-  const minted = runNode(COMPANION, ['task-ticket', '--state-root', stateRoot, '--session', SESSION, '--args-file', join(scratch, 'agy-args-p1.txt'), '--json'], { cwd: repo, env });
+  const minted = runNode(COMPANION, ['task-ticket', '--state-root', stateRoot, '--session', SESSION, '--args-file', join(scratch, 'agy-args-p1.txt'), '--write', '--json'], { cwd: repo, env });
   assert.equal(minted.status, 0, minted.stderr || minted.stdout);
   const { jobId } = JSON.parse(minted.stdout).ticket;
   const launched = runNode(COMPANION, ['task', '--state-root', stateRoot, '--session', SESSION, '--ticket', jobId, '--json'], { cwd: repo, env });
@@ -175,10 +177,9 @@ test('IT5 Write sandbox: a write task runs with --sandbox, the proceed-in-sandbo
   assert.ok(await settleJobs(stateRoot));
   const dir = join(stateRoot, 'workspaces', workspaceKey(repo).key, 'jobs', jobId);
   assert.equal(readJson(join(dir, 'result.json')).outcome.state, 'completed', JSON.stringify(readJson(join(dir, 'result.json')).outcome));
-  assert.equal(readJson(join(dir, 'profile.json')).toolPermission, 'proceed-in-sandbox');
   const calls = parseNdjson(readFileSync(join(record, 'calls.ndjson'), 'utf8'));
   const stream = calls.find((call) => call.kind === 'stream');
-  assert.ok(stream.argv.includes('--sandbox'));
+  for (const flag of ['--sandbox', '--settings']) assert.ok(!stream.argv.includes(flag), flag);
   assert.deepEqual(stream.argv.slice(stream.argv.indexOf('--mode'), stream.argv.indexOf('--mode') + 2), ['--mode', 'accept-edits']);
   const runEnv = calls.find((call) => call.kind === 'env' && call.argv.includes('--input-format'));
   assert.ok(runEnv.path.startsWith('/usr/bin:/bin:/usr/sbin:/sbin:'), runEnv.path);

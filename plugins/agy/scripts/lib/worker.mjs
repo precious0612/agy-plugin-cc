@@ -6,12 +6,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
-import * as agyConversations from './agy-conversations.mjs';
+import { commandRuleLabel } from './agy-command-mode.mjs';
 import { toLogFacts } from './agy-events.mjs';
 import { billingFacts, startupFacts } from './agy-signatures.mjs';
 import { toolClass } from './agy-tools.mjs';
 import * as backend from './backend.mjs';
 import { admit } from './concurrency.mjs';
+import { jobView } from './job-control.mjs';
 import { handlerFor } from './kinds.mjs';
 import { classifyJob } from './outcome.mjs';
 import * as preflight from './preflight.mjs';
@@ -23,13 +24,14 @@ import { appendLedger, writeDrain } from './state-containment.mjs';
 import { CODE_DEFAULTS, readDefaults } from './state-defaults.mjs';
 import { leaseName, readLease, releaseLease, takeLease } from './state-leases.mjs';
 import { listLive, removeLive } from './state-live.mjs';
-import { RESULT_RECORD_BYTES, SCHEMA_VERSION, appendLine, createExclusive, exists, findJobDir, jobFolderBytes, openRoot, readRecord, writeAtomic } from './state.mjs';
+import { RESULT_RECORD_BYTES, SCHEMA_VERSION, appendLine, createExclusive, exists, findJobDir, jobFolderBytes, openRoot, readChecked, readJobFiles, readRecord, writeAtomic } from './state.mjs';
 import { identityVerdict, livenessVerdict, stopPlan } from './supervision.mjs';
 
 const EVENTS_CAP_BYTES = 16 * 1024 * 1024;
 const STDERR_CAP_BYTES = 1024 * 1024;
 const NO_EXPECTATION = Object.freeze({ schema: null });
 const VIEW_WRITE_GAP_MS = 1000;
+const LAUNCH_POLL_MS = 25;
 const LEASE_POLL_MS = 250;
 // WHY: a transient failure of ps or of the CIM query passes within a few reads, and the worker records its identity once.
 const SELF_READS = 5;
@@ -105,9 +107,10 @@ const sourceLines = (text, source) =>
  *
  * @param {import('./preflight.mjs').PreflightResult} checked - The completed preflight.
  * @param {import('./backend-print-probe.mjs').ProbeFacts | null} [probe] - Effective permissions when available.
+ * @param {readonly string[]} [startedDenies] - The selective command denies of an overlay that started.
  * @returns {object} Facts for classification and result construction.
  */
-export const preflightJobFacts = (checked, probe = null) => {
+export const preflightJobFacts = (checked, probe = null, startedDenies = []) => {
   const { record, conflicts, refused, transport, reasons, pinned, installation, commandMode, commandModeReason } = checked;
   const decision = { installation, commandMode, commandModeReason };
   return Object.freeze({
@@ -115,6 +118,9 @@ export const preflightJobFacts = (checked, probe = null) => {
     ...decision,
     expectedPermissionMode: pinned?.toolPermission ?? null,
     ...(probe ? { probe: probeSummary(probe) } : {}),
+    ...(startedDenies.length > 0 ? {
+      blockedCommands: Object.freeze({ count: startedDenies.length, labels: Object.freeze(startedDenies.map(commandRuleLabel)) }),
+    } : {}),
   });
 };
 
@@ -153,9 +159,15 @@ const runSpecOf = (job, settings, limits, defaults) => ({
   ...(settings.initCheck ? { initCheck: settings.initCheck } : {}),
 });
 
-const planFor = (spec, { userLists, transport, installation, commandMode }) => Object.freeze({
+const ownSandboxOf = (record) => record.settings?.toolPermission === 'proceed-in-sandbox' || record.settings?.enableTerminalSandbox === true;
+
+const planFor = (spec, { record, userLists, transport, installation, commandMode, extraCommandDeny }) => Object.freeze({
   ...spec, userLists, transport, installation, commandMode,
+  // WHY: a write task runs under the user's own settings, so only they tell whether its commands start in agy's sandbox.
+  ownSandbox: spec.permissionProfile === 'task-write' && ownSandboxOf(record),
   ...(spec.initCheck ? { initCheck: Object.freeze({ ...spec.initCheck, commandMode }) } : {}),
+  ...(commandMode === 'sandboxed' && preflight.projectPermissionsPresent(record) ? { projectPermissions: true } : {}),
+  ...(extraCommandDeny?.length ? { extraCommandDeny } : {}),
   permissionsProbe: spec.permissionsProbe === true || commandMode === 'sandboxed',
 });
 
@@ -384,10 +396,44 @@ const candidatesOf = (want, workspaceKey, budget) =>
     ? Array.from({ length: budget }, (_, at) => ({ kind: 'run-slot', workspaceKey, key: at + 1 }))
     : [{ kind: want.kind, workspaceKey, key: want.key }];
 
+const refuseStart = (jobId, reason) => {
+  process.stderr.write(`worker: job ${jobId}: ${reason}.\n`);
+  return 1;
+};
+
+const queuedRequest = (dir, jobId, claim) => {
+  // WHY: the job reader caps its copy of the request, but the worker needs the full prompt.
+  const request = readChecked(join(dir, 'request.json'), {
+    maxBytes: Infinity,
+    validate: (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
+  });
+  if (request.status !== 'valid') return { exit: refuseStart(jobId, 'request.json is missing or unreadable') };
+  const files = readJobFiles(dir, jobId);
+  const unreadable = files.unreadable.find((name) => ['state.json', 'result.json', 'reap.json'].includes(name));
+  if (unreadable) return { exit: refuseStart(jobId, `${unreadable} is unreadable`) };
+  const state = files.state;
+  if (jobView(files).terminal || (state && (state.worker || state.state !== 'queued')) || exists(claim)) return { exit: 0 };
+  return { request: request.value };
+};
+
+const waitForLaunch = async (path, boundMs) => {
+  const deadline = performance.now() + boundMs;
+  while (performance.now() < deadline) {
+    const { value } = readChecked(path, { maxBytes: Infinity });
+    const pid = value?.workerPid;
+    const remainingMs = deadline - performance.now();
+    if (remainingMs <= 0) break;
+    if (Number.isInteger(pid) && pid > 0) return pid;
+    await delay(Math.min(LAUNCH_POLL_MS, remainingMs));
+  }
+  return null;
+};
+
 /**
  * Runs the job loop of one worker process.
  *
- * The worker writes the running state with its process identity, beats a heartbeat and watches for
+ * The worker waits for its launch record and claims the queued job before it writes the running
+ * state with its process identity, beats a heartbeat and watches for
  * `cancel.json`, which it acknowledges at once. It prepares the kind, takes its leases in the fixed
  * order (write slot, conversation, kind leases, run slot) while it waits in phase
  * `waiting-for-slot`, checks preflight, confirms permissions when required,
@@ -412,12 +458,20 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
     return 1;
   }
   const file = (name) => join(dir, name);
+  const claim = file('worker-claim.json');
+  const initial = queuedRequest(dir, jobId, claim);
+  if (initial.exit !== undefined) return initial.exit;
+  const limits = boundsInForce(initial.request);
+  const workerPid = await waitForLaunch(file('launch.json'), limits.launchBoundMs);
+  if (workerPid === null) return refuseStart(jobId, 'launch.json did not name a worker within the launch bound');
+  if (workerPid !== process.pid) return refuseStart(jobId, `launch.json names another worker (pid ${workerPid})`);
+  const { request, exit } = queuedRequest(dir, jobId, claim);
+  if (exit !== undefined) return exit;
+  if (!createExclusive(claim, { schemaVersion: SCHEMA_VERSION, pid: process.pid, at: now() })) return 0;
+
   const reaped = () => exists(file('reap.json'));
-  if (reaped()) return 0;
-  const request = readRecord(file('request.json'));
   const handler = handlerFor(request.kind);
   const job = { id: jobId, dir, request, stateRoot };
-  const limits = boundsInForce(request);
   const plan = stopPlan(backend.capabilities(), process.platform, limits);
   const phases = PHASES[request.kind] ?? PHASES.task;
   const workspaceKey = request.workspaceKey;
@@ -588,7 +642,6 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
 
     let checkedFacts = {};
     const jobFactsOf = (settings, extra) => ({ cancelRequested: exists(file('cancel.json')), ...settings?.jobFacts, ...checkedFacts, ...extra });
-    const cleanupJob = { ...job, cleanup: false };
     const maskLogs = () => {
       if (redactLogs.ACTIVE) redactLogs.maskLogCopies(dir, { prefix: '', homePrefix: process.env.HOME ?? process.env.USERPROFILE ?? null });
     };
@@ -627,17 +680,11 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
       createExclusive(file('result.json'), fitRecord(record, RESULT_RECORD_BYTES));
       save({ state: outcome.state, phase: 'done', failureClass: outcome.failureClass, completedAt: now(), drain: facts?.drain ?? null, waitingFor: null });
     };
-    const afterTerminal = async (facts, outcome) => {
-      if (handler.afterTerminal) await handler.afterTerminal(job, outcome);
-      if (!agyConversations.ACTIVE) return;
-      const cleanup = await agyConversations.cleanupAfterRun(cleanupJob, facts, process.env);
-      if (cleanup) createExclusive(file('cleanup.json'), { schemaVersion: SCHEMA_VERSION, ...cleanup });
-    };
     const conclude = async (facts, settings, extra, survivors = 0) => {
       const jobFacts = jobFactsOf(settings, extra);
       const classification = classifyRun(facts, settings, jobFacts, survivors);
       await finish(facts, settings, classification, jobFacts, survivors);
-      await afterTerminal(facts, classification.outcome);
+      if (handler.afterTerminal) await handler.afterTerminal(job, classification.outcome);
     };
     const endWithoutRun = async (settings, extra) => {
       releaseHeld();
@@ -801,13 +848,29 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
         throw error;
       }) : null;
       if (reaped()) return { stop: true };
-      const checked = first ? preflight.applyProbeRules(selected, spec, first.rules) : selected;
-      const changed = checked.commandMode !== selected.commandMode;
-      const planned = changed ? planFor(spec, checked) : initial;
-      const confirmed = changed ? null : first;
+      let checked = first ? preflight.applyProbeRules(selected, spec, first) : selected;
+      const changed = checked !== selected;
+      let planned = changed ? planFor(spec, checked) : initial;
+      let confirmed = changed ? null : first;
       publish(checked, confirmed);
       const afterSelectionCheck = interrupted();
       if (afterSelectionCheck) return afterSelectionCheck;
+      if (planned.extraCommandDeny) {
+        const selective = await backend.confirmProfile(planned);
+        const afterSelective = interrupted();
+        if (afterSelective) return afterSelective;
+        const final = preflight.applyProbeRules(checked, spec, selective);
+        if (final === checked) {
+          confirmed = selective;
+          checkedFacts = preflightJobFacts(checked, confirmed);
+        } else {
+          checked = final;
+          planned = planFor(spec, checked);
+          publish(checked);
+          const beforeDenied = interrupted();
+          if (beforeDenied) return beforeDenied;
+        }
+      }
       const probeFacts = needsPermissionProbe(planned, confirmed)
         ? await backend.confirmProfile({ ...planned, reconfirm: changed })
         : confirmed;
@@ -820,7 +883,6 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
       try {
         // WHY: the defaults count as read before the first spawn, the permissions probe included, so a later setup change cannot split one job.
         const defaults = readDefaults(stateRoot);
-        cleanupJob.cleanup = defaults.values['conversation-cleanup']?.value === true;
         const spec = runSpecOf(job, settings, limits, defaults);
         const initialStop = interrupted();
         if (initialStop) return initialStop;
@@ -837,6 +899,9 @@ export const runWorker = async ({ stateRoot, jobId }, platform = process.platfor
         const beforeStart = interrupted();
         if (beforeStart) return beforeStart;
         const handle = await backend.start(run, onEvent);
+        if (planned.extraCommandDeny) {
+          checkedFacts = preflightJobFacts(checkedFacts.preflight, probeFacts, planned.extraCommandDeny);
+        }
         return { settings, handle, preflight: checkedFacts.preflight };
       } catch (error) {
         return { settings, error };

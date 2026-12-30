@@ -121,9 +121,9 @@ export const resumeLines = (root, conversationId) => {
 /**
  * Builds the conversation lines of a view inside the delegate block and their notices, by the rules of its job kind.
  *
- * Every job with a conversation id gets both resume lines, also after the opt-in cleanup removed a
- * review or gate conversation. A seed gets them only when it completed or degraded; another seed
- * shows its conversation id, and a failed seed also the clean command.
+ * Every job with a conversation id gets both resume lines. A seed gets them only when it completed or
+ * degraded; another seed shows its conversation id, and a failed seed also the clean command, which
+ * only the user runs.
  *
  * @param {import('./job-control-status.mjs').DetailedView} view - The job view with its context.
  * @returns {{block: string[], notices: string[]}} The block lines and the notices.
@@ -270,9 +270,16 @@ const otherSessionsLine = ({ active, finishedCount, newestFinished }) => {
 
 const noticeLines = (notices) => (notices.length === 0 ? [] : ['Notices:', ...notices.map((notice) => `- ${notice}`)]);
 
-const overviewText = (model, cut) => {
+const requestLines = (views, nonce) => {
+  const named = views.filter((view) => typeof view.detail.requestText === 'string' && view.detail.requestText.trim() !== '');
+  if (named.length === 0) return [];
+  return ['', 'Requests:', ...delegateBlock(named.map((view) => `${view.id}: ${oneLine(view.detail.requestText, STATUS_BOUNDS.cell)}`), nonce, VIEW_NOTE)];
+};
+
+const overviewText = (model, cut, nonce) => {
   const live = model.active.slice(0, model.active.length - cut.live);
   const recent = model.recent.slice(0, model.recent.length - cut.recent);
+  const shown = [...model.active, ...(model.latestFinished ? [model.latestFinished] : []), ...recent];
   const empty = model.active.length === 0 && model.latestFinished === null && model.recent.length === 0;
   const cutNotice =
     cut.live + cut.recent > 0
@@ -285,6 +292,7 @@ const overviewText = (model, cut) => {
     live.length > 0 ? ['', 'Live details:', ...live.flatMap(liveDetails)] : [],
     model.latestFinished ? ['', 'Latest finished:', ...finishedDetails(model.latestFinished)] : [],
     recent.length > 0 ? ['', 'Recent jobs:', ...recent.flatMap(finishedDetails)] : [],
+    requestLines(shown, nonce),
     empty ? ['', 'No jobs recorded yet.'] : [],
     [''],
     otherSessionsLine(model.otherSessions),
@@ -301,18 +309,18 @@ const cutSteps = (model) => [
 /**
  * Renders the status overview: the session, gate and run-slot lines, the active-jobs table, the details and the other-session line.
  *
- * Rows hold plugin text and checked identifiers only, so the overview needs no delegate block.
- * Without `--all` the report stays within 20,000 characters: it leaves out recent jobs first, then
- * live details, and names the cut in the Notices section.
+ * Rows hold plugin text and checked identifiers only. The start of each request tells the jobs
+ * apart and sits in one delegate block. Without `--all` the report stays within 20,000 characters:
+ * it leaves out recent jobs first, then live details, and names the cut in the Notices section.
  *
  * @param {import('./job-control-status.mjs').StatusModel} model - The status model of the call.
- * @param {string} nonce - The rendering nonce of the call; the overview holds no delegate text, so no block uses it.
+ * @param {string} nonce - The rendering nonce of the call.
  * @returns {string} The rendered overview, ending with a line break.
  */
 export const renderStatus = (model, nonce) => {
-  if (model.all) return overviewText(model, { recent: 0, live: 0 });
-  const fitting = cutSteps(model).find((cut) => overviewText(model, cut).length <= STATUS_BOUNDS.report);
-  return overviewText(model, fitting ?? { recent: model.recent.length, live: model.active.length });
+  if (model.all) return overviewText(model, { recent: 0, live: 0 }, nonce);
+  const fitting = cutSteps(model).find((cut) => overviewText(model, cut, nonce).length <= STATUS_BOUNDS.report);
+  return overviewText(model, fitting ?? { recent: model.recent.length, live: model.active.length }, nonce);
 };
 
 const delegateLines = (view) => {
@@ -348,6 +356,7 @@ const factLines = (view) => {
 
 const hintLines = (view) => {
   if (!view.terminal) return [`Cancel: /agy:cancel ${view.id}`];
+  if (view.source === 'ticket') return ['This ticket started no job, so it has no result. Start the task again with /agy:rescue.'];
   const review = view.kind === 'task' && view.detail.write && view.state === 'completed' ? ['Review changes: /agy:review --wait'] : [];
   return [`Result: /agy:result ${view.id}`, ...review];
 };

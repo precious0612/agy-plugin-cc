@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks that write rescues send prompts only after init confirms their pinned sandbox mode. */
+/** @file Checks that write rescues run under the permission mode of the user and stop before the prompt only under strict. */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { attribute } from '../plugins/agy/scripts/lib/agy-conflicts.mjs';
 import { confirm } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
-import { K4_PERMISSION_MODES, taskWriteProfile } from '../plugins/agy/scripts/lib/agy-profiles-task.mjs';
+import { taskWriteProfile } from '../plugins/agy/scripts/lib/agy-profiles-task.mjs';
+import { renderNotice } from '../plugins/agy/scripts/lib/render-notice.mjs';
 import { openRoot } from '../plugins/agy/scripts/lib/state.mjs';
 import { forAll } from './generators.mjs';
 import { alive, jobDirs, makeRuntime, readJson, runCompanion, waitFor } from './runtime-fixture.mjs';
@@ -29,47 +30,29 @@ const settingsRecord = (toolPermission) => ({
   readErrors: [],
 });
 
-test('L1#3: the write-task init check expects the toolPermission that the write overlay pins, across versions', () => {
-  const pinned = taskWriteProfile.overlay({}, {}).toolPermission;
-  assert.equal(pinned, 'proceed-in-sandbox');
+const OWN_MODES = ['request-review', 'accept-edits', 'proceed-in-sandbox', 'always-proceed', 'a-later-mode'];
+
+test('L1#3: the write-task init check accepts every permission mode of the user but strict, across versions', () => {
   forAll(200, 51, (random) => {
     const version = `1.5.${20 + Math.floor(random() * 80)}`;
-    assert.equal(taskWriteProfile.expectations(version).permissionMode, pinned, version);
-    const verdict = confirm(INIT_CHECK, null, initFacts(pinned), spawnOf(version));
-    assert.deepEqual([verdict.ok, verdict.problems, verdict.savedPermission], [true, [], null], version);
+    const reported = OWN_MODES[Math.floor(random() * OWN_MODES.length)];
+    assert.equal(taskWriteProfile.expectations(version).permissionMode, null, version);
+    const verdict = confirm(INIT_CHECK, null, initFacts(reported), spawnOf(version));
+    assert.deepEqual([verdict.ok, verdict.problems, verdict.savedPermission], [true, [], null], `${version} ${reported}`);
   });
 });
 
-test('L1#3: a write task ends at K4 when init reports strict or always-proceed', () => {
+test('L1#3: a write task ends at K4 when init reports strict', () => {
   for (const version of ['1.5.25', '1.5.32']) {
-    for (const reported of K4_PERMISSION_MODES) {
-      const verdict = confirm(INIT_CHECK, null, initFacts(reported), spawnOf(version));
-      assert.equal(verdict.ok, false, `${version} ${reported}`);
-      assert.equal(verdict.savedPermission, reported, `${version} ${reported}`);
-      const run = { agyVersion: version, promptSent: false, pluginStop: { phase: 'before_prompt', reason: 'init_check' }, confirmation: verdict };
-      const facts = attribute(run, settingsRecord(reported), { profile: 'task-write' });
-      assert.deepEqual(
-        facts.map((fact) => [fact.id, fact.value, fact.confidence]),
-        [['K4', reported, 'exact']],
-        `${version} ${reported}`,
-      );
-    }
-  }
-});
-
-test('L1#3: write init mismatches outside K4 fail profile confirmation', () => {
-  for (const version of ['1.5.25', '1.5.32']) {
-    assert.equal(confirm(INIT_CHECK, null, initFacts('proceed-in-sandbox'), spawnOf(version)).ok, true, version);
-    for (const reported of ['request-review', 'accept-edits', 'unknown-mode']) {
-      const verdict = confirm(INIT_CHECK, null, initFacts(reported), spawnOf(version));
-      assert.deepEqual(verdict, {
-        ok: false,
-        savedPermission: null,
-        problems: [{ fact: 'init.permission_mode', expected: 'proceed-in-sandbox', found: reported }],
-      });
-      const run = { agyVersion: version, promptSent: false, pluginStop: { phase: 'before_prompt', reason: 'init_check' }, confirmation: verdict };
-      assert.deepEqual(attribute(run, settingsRecord(reported), { profile: 'task-write' }), []);
-    }
+    const verdict = confirm(INIT_CHECK, null, initFacts('strict'), spawnOf(version));
+    assert.deepEqual(verdict, {
+      ok: false,
+      savedPermission: 'strict',
+      problems: [{ fact: 'init.permission_mode', expected: 'a mode other than strict', found: 'strict' }],
+    });
+    const run = { agyVersion: version, promptSent: false, pluginStop: { phase: 'before_prompt', reason: 'init_check' }, confirmation: verdict };
+    const facts = attribute(run, settingsRecord('strict'), { profile: 'task-write' });
+    assert.deepEqual(facts.map((fact) => [fact.id, fact.value, fact.confidence]), [['K4', 'strict', 'exact']], version);
   }
 });
 
@@ -91,8 +74,8 @@ const plainWriteTask = async (t, reported) => {
   openRoot(runtime.stateRoot, { create: true });
   mkdirSync(join(runtime.stateRoot, 'inbox'), { recursive: true, mode: 0o700 });
   const argsFile = join(runtime.stateRoot, 'inbox', 'agy-args-initpin.txt');
-  writeFileSync(argsFile, 'add a line to inside.txt');
-  const minted = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', SESSION, '--args-file', argsFile, '--json']);
+  writeFileSync(argsFile, '--write add a line to inside.txt');
+  const minted = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', SESSION, '--args-file', argsFile, '--write', '--json']);
   assert.equal(minted.status, 0, minted.stdout + minted.stderr);
   const jobId = JSON.parse(minted.stdout).ticket.jobId;
   const launched = runCompanion(runtime, ['task', '--state-root', runtime.stateRoot, '--session', SESSION, '--ticket', jobId, '--json']);
@@ -108,26 +91,24 @@ const plainWriteTask = async (t, reported) => {
   return { result: readJson(join(dir, 'result.json')), dir };
 };
 
-test('L1#3: a write task whose init reports proceed-in-sandbox sends its prompt and completes', { skip: !POSIX }, async (t) => {
-  const { result, dir } = await plainWriteTask(t, 'proceed-in-sandbox');
-  assert.equal(readJson(join(dir, 'profile.json')).toolPermission, 'proceed-in-sandbox');
-  assert.deepEqual([result.outcome.state, result.outcome.failureClass, result.facts.promptSent], ['completed', null, true]);
-  assert.ok(!(result.notices ?? []).some(({ id }) => id === 'stopped_mode'));
-});
-
-for (const reported of ['request-review', 'accept-edits', 'unknown-mode', 'strict', 'always-proceed']) {
-  test(`L1#3: write init ${reported} stops before the prompt and records both modes`, { skip: !POSIX }, async (t) => {
-    const { result } = await plainWriteTask(t, reported);
-    const k4 = reported === 'strict' || reported === 'always-proceed';
-    assert.equal(result.outcome.state, 'failed');
-    assert.equal(result.outcome.failureClass, k4 ? 'inherited_config_conflict' : 'profile_unconfirmed');
-    assert.equal(result.slot, k4 ? '3:K4' : '3:profile_unconfirmed');
-    assert.equal(result.facts.promptSent, false);
-    assert.equal(result.facts.pluginStop.reason, 'init_check');
-    assert.deepEqual(result.notices.find(({ id }) => id === 'stopped_mode'), {
-      id: 'stopped_mode',
-      params: { value: reported, expected: 'proceed-in-sandbox' },
-    });
-    if (k4) assert.deepEqual([result.outcome.part.id, result.outcome.part.part, result.outcome.part.value], ['K4', 'toolPermission', reported]);
+for (const reported of ['request-review', 'proceed-in-sandbox', 'always-proceed']) {
+  test(`L1#3: a write task under the user's own ${reported} sends its prompt, completes and writes no settings overlay`, { skip: !POSIX }, async (t) => {
+    const { result, dir } = await plainWriteTask(t, reported);
+    assert.equal(existsSync(join(dir, 'profile.json')), false);
+    assert.deepEqual([result.outcome.state, result.outcome.failureClass, result.facts.promptSent], ['completed', null, true]);
+    assert.ok(!(result.notices ?? []).some(({ id }) => id === 'stopped_mode'));
   });
 }
+
+test('L1#3: a write task under strict stops before the prompt and names the mode', { skip: !POSIX }, async (t) => {
+  const { result } = await plainWriteTask(t, 'strict');
+  assert.equal(result.outcome.state, 'failed');
+  assert.equal(result.outcome.failureClass, 'inherited_config_conflict');
+  assert.equal(result.slot, '3:K4');
+  assert.equal(result.facts.promptSent, false);
+  assert.equal(result.facts.pluginStop.reason, 'init_check');
+  const stop = result.notices.find(({ id }) => id === 'stopped_mode');
+  assert.deepEqual(stop, { id: 'stopped_mode', params: { value: 'strict', expected: null } });
+  assert.equal(renderNotice(stop, 'task'), 'agy reported Tool Permission strict, so the job stopped before its prompt.');
+  assert.deepEqual([result.outcome.part.id, result.outcome.part.part, result.outcome.part.value], ['K4', 'toolPermission', 'strict']);
+});

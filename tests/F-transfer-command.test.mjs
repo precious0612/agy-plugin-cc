@@ -115,6 +115,16 @@ test('a confirm whose seed job is still running waits one slice and names the li
   assert.ok(Date.now() - started < 15_000);
 });
 
+test('a waiting transfer confirm reports when its seed job folder vanishes', (t) => {
+  const context = setup(t);
+  const first = drive(context, '');
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+  const waited = drive({ ...context, env: { ...context.env, F_DRIVER_RUNNING: 'vanish' } }, `--confirm ${transferIdOf(first.stdout)}`, { wait: true });
+  assert.equal(waited.status, 1, waited.stderr || waited.stdout);
+  assert.equal(waited.stdout, '');
+  assert.match(waited.stderr, /^usage_error: The record of job seed-cmd-\d+-1 no longer exists\. A retention limit or a removal by hand took it, so its result cannot be shown\.\n$/);
+});
+
 test('transfer JSON, ledger reuse and refusal leave the notice for the next fresh text confirm', (t) => {
   const context = setup(t);
   const stateRoot = context.config.stateRoot;
@@ -172,14 +182,13 @@ test('the transfer body is user-only, names one rule for transfer, status and re
   assert.match(body, /^disable-model-invocation: true$/m);
   const rules = body.match(/^ {2}- Bash\(.+\)$/gm);
   assert.deepEqual(
-    rules.map((rule) => rule.match(/"\$\{CLAUDE_PLUGIN_ROOT\}" (\w+) \*\)$/)[1]),
+    rules.map((rule) => rule.match(/"\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/agy-companion\.mjs" (\w+) \*\)$/)[1]),
     ['transfer', 'status', 'result'],
   );
   for (const sentence of [
-    'If the shell cannot find node, or node cannot find the stable launcher, tell the user to run /agy:setup.',
+    'If the shell cannot find node, tell the user to run /agy:setup. If node cannot find the companion script, tell the user to start a new Claude Code session, because the plugin was updated or removed.',
     'Run each companion line exactly as written, with no cd, pipe, redirect or prefix.',
-    'When the output starts with `sandbox_retry`, run the same line once more, unchanged, with the sandbox disabled.',
-    'When that output starts with `sandbox_retry` again, show it and stop.',
+    'When an output starts with `sandbox_retry`, show it and stop. Do not run the line again, and never with the sandbox disabled',
     'When the output arrives as a file path with a preview, read the whole file, then present it.',
   ]) {
     assert.ok(body.includes(sentence), sentence);

@@ -68,7 +68,7 @@ const ticketViewState = (state, ticket, now) => {
 /**
  * Folds the job folders, the tickets without a folder and the conversation leases of a workspace into rescue views.
  *
- * A job view adds the follow-up target, the working folder and the agy version of its run. A
+ * A job view adds the follow-up target, the working folder, the agy version and the write scope of its run. A
  * conversation lease of a non-terminal job reads as live, and one that a terminal job keeps for a
  * surviving agy process reads as held.
  *
@@ -94,6 +94,7 @@ export const rescueViews = (stateRoot, key, ports) => {
       followUp: followUpView(record.request?.followUp),
       cwd: record.request?.cwd ?? record.request?.workspaceRoot ?? null,
       agyVersion: record.state?.agy?.version ?? record.result?.facts?.agyVersion ?? null,
+      write: record.request?.write ?? null,
       conversationLease: lease,
     });
   });

@@ -724,21 +724,59 @@ export const liveToolCount = (ledger, census, openSteps) => {
   ).length;
 };
 
+const workerWord = (word) => {
+  const exact = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return `(?:${exact}|"${exact}")`;
+};
+
+const WORKER_SCRIPT = /(?:(?:^|[\s/\\])agy-companion\.mjs|(?:^|\s)"(?:[^"]*[/\\])?agy-companion\.mjs")/;
+
 /**
- * Judges whether a process is the worker of a job, by its command line.
+ * Judges whether a command line ends in the companion worker invocation for a job.
  *
- * The command line must run the companion's `worker` subcommand with the job's state root and id.
- *
- * @param {{identity: import('./process.mjs').ProcessIdentity, commandLine: string | null}} candidate - The process and its command line.
+ * @param {string | null} commandLine - The command line of a process.
  * @param {{stateRoot: string, jobId: string}} job - The job.
- * @returns {boolean} True when the process is the worker of the job.
+ * @returns {boolean} True when the line names the worker of the job.
  */
-export const workerProvenance = (candidate, job) => {
-  const line = candidate.commandLine;
-  if (typeof line !== 'string') return false;
-  const expected = `agy-companion.mjs worker --state-root ${job.stateRoot} --job ${job.jobId}`;
-  const at = line.indexOf(expected);
-  if (at === -1) return false;
-  const after = line.slice(at + expected.length);
-  return after === '' || /^\s/.test(after);
+export const namesWorker = (commandLine, { stateRoot, jobId }) => {
+  if (typeof commandLine !== 'string') return false;
+  const stateRootOption = '--state-root';
+  if (commandLine.indexOf(stateRootOption) !== commandLine.lastIndexOf(stateRootOption)) return false;
+  const root = `${workerWord(stateRootOption)}\\s+${workerWord(stateRoot)}`;
+  const job = `${workerWord('--job')}\\s+${workerWord(jobId)}`;
+  return new RegExp(`${WORKER_SCRIPT.source}\\s+${workerWord('worker')}\\s+(?:${root}\\s+${job}|${job}\\s+${root})$`).test(commandLine);
+};
+
+// WHY: the launcher records the spawn time right after the spawn, so a process that started clearly later took over the pid.
+const PID_REUSE_SLACK_MS = 2000;
+
+/**
+ * What a reaper reads about the recorded worker of a job.
+ *
+ * @typedef {object} WorkerFacts
+ * @property {import('./process.mjs').IdentityRead} read - A fresh identity read of the recorded pid.
+ * @property {import('./process.mjs').ProcessIdentity | null} recorded - The identity that the worker recorded for itself, or null before its first record.
+ * @property {string | null} commandLine - The command line of the live process, or null when it cannot be read.
+ * @property {number | null} startedAtMs - The start time of the live process, or null when it is unknown.
+ * @property {number | null} spawnedAtMs - The recorded spawn time of the worker, or null when it is unknown.
+ */
+
+/**
+ * Judges whether the recorded worker of a job lives, from its process identity and its job.
+ *
+ * Only a verified worker may get a signal, and only a gone worker lets a caller end the job. A
+ * worker is gone when no process has its pid, when the process there has another recorded identity,
+ * or when it started clearly after the spawn. A live process that fits the record but does not name
+ * the job is unknown, so its job keeps its records and gets no signal.
+ *
+ * @param {WorkerFacts} facts - The facts of the recorded worker.
+ * @param {{stateRoot: string, jobId: string}} job - The job.
+ * @returns {'verified' | 'gone' | 'unknown'} The verdict.
+ */
+export const workerVerdict = ({ read, recorded, commandLine, startedAtMs, spawnedAtMs }, job) => {
+  if (read.status === 'unreadable') return 'unknown';
+  if (read.status === 'gone' || (recorded && identityVerdict(read, recorded) === 'gone')) return 'gone';
+  if (namesWorker(commandLine, job)) return 'verified';
+  const reused = !recorded && startedAtMs !== null && spawnedAtMs !== null && startedAtMs > spawnedAtMs + PID_REUSE_SLACK_MS;
+  return reused ? 'gone' : 'unknown';
 };

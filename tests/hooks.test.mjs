@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the hook entries and the stable launcher: early exits, the Stop fast path, session records and launcher routing. */
+/** @file Checks the hook entries, early exits, the Stop fast path, session records and path notices. */
 
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { checkEndRecord } from './fixtures/state/A-hook-inputs.mjs';
 import { PLUGIN_ROOT, runNode, startNode } from './helpers.mjs';
-import { jobDirs, makeRuntime, readJson, settleJobs } from './runtime-fixture.mjs';
+import { makeRuntime, readJson } from './runtime-fixture.mjs';
 
 const SESSION_HOOK = join(PLUGIN_ROOT, 'scripts', 'session-lifecycle-hook.mjs');
 const STOP_HOOK = join(PLUGIN_ROOT, 'scripts', 'stop-review-gate-hook.mjs');
@@ -65,15 +65,12 @@ test('the Stop entry never blocks the stop while a workspace holds gate.json', (
   assert.equal(run.stdout, '');
 });
 
-test('SessionStart keeps the stable launcher, registers the plugin root and writes a numbered start record', (t) => {
+test('SessionStart writes a numbered start record', (t) => {
   const runtime = makeRuntime(t);
   const first = runNode(SESSION_HOOK, ['SessionStart'], { env: hookEnv(runtime), input: sessionInput(runtime), cwd: runtime.repo });
   assert.equal(first.status, 0, first.stderr);
   assert.equal(first.stdout, '');
-  const launcher = join(runtime.data, 'launcher', 'agy-launcher.mjs');
-  assert.equal(readFileSync(launcher, 'utf8'), readFileSync(join(PLUGIN_ROOT, 'scripts', 'agy-launcher.mjs'), 'utf8'));
-  const [entry] = readdirSync(join(runtime.data, 'launcher', 'roots'));
-  assert.equal(readJson(join(runtime.data, 'launcher', 'roots', entry)).root, realpathSync(PLUGIN_ROOT));
+  assert.equal(existsSync(join(runtime.data, 'launcher')), false);
   runNode(SESSION_HOOK, ['SessionStart'], { env: hookEnv(runtime), input: sessionInput(runtime, { source: 'clear' }), cwd: runtime.repo });
   const session = join(runtime.stateRoot, 'sessions', '11111111-1111-4111-8111-111111111111');
   assert.deepEqual(readdirSync(session).sort(), ['start-1.json', 'start-2.json']);
@@ -109,22 +106,4 @@ test('SessionStart names a plugin path that breaks the command quoting', { skip:
     const message = JSON.parse(run.stdout).systemMessage;
     assert.ok(message.includes('CLAUDE_PLUGIN_DATA') && message.includes(data), character);
   }
-});
-
-test('the stable launcher runs the companion of a registered root and refuses an unregistered one', async (t) => {
-  const runtime = makeRuntime(t, { fixture: '1.5.20/review-schema-sp07' });
-  runNode(SESSION_HOOK, ['SessionStart'], { env: hookEnv(runtime), input: sessionInput(runtime), cwd: runtime.repo });
-  const launcher = join(runtime.data, 'launcher', 'agy-launcher.mjs');
-  const args = ['review', '--state-root', runtime.stateRoot, '--session', '11111111-1111-4111-8111-111111111111', '--args', '--wait'];
-  const run = runNode(launcher, [PLUGIN_ROOT, ...args], { cwd: runtime.repo, env: runtime.env });
-  assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /^Verdict: needs-attention$/m);
-
-  const copy = join(runtime.base, 'unregistered-plugin');
-  cpSync(PLUGIN_ROOT, copy, { recursive: true });
-  const refused = runNode(launcher, [copy, ...args], { cwd: runtime.repo, env: runtime.env });
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /^launcher_unregistered: /);
-  assert.equal(jobDirs(runtime.stateRoot).length, 1);
-  assert.ok(await settleJobs(runtime.stateRoot));
 });

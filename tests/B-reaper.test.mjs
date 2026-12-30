@@ -3,17 +3,18 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { run as reapCommand } from '../plugins/agy/scripts/lib/handlers/reap.mjs';
-import { identity } from '../plugins/agy/scripts/lib/process.mjs';
-import { startReaper } from '../plugins/agy/scripts/lib/reaper.mjs';
+import { commandLine, identity } from '../plugins/agy/scripts/lib/process.mjs';
+import { needsReaper, startReaper } from '../plugins/agy/scripts/lib/reaper.mjs';
 import { readLease, takeLease } from '../plugins/agy/scripts/lib/state-leases.mjs';
-import { addLive } from '../plugins/agy/scripts/lib/state-live.mjs';
+import { addLive, hasLive } from '../plugins/agy/scripts/lib/state-live.mjs';
 import { createExclusive, ensureWorkspace, openRoot, writeAtomic } from '../plugins/agy/scripts/lib/state.mjs';
 import { POSIX, SESSION, bRuntime, callsOf, launchReview, ledgerOf, namesIn, settleLeaks, terminalResult } from './B-hermetic.test.mjs';
-import { PLUGIN_ROOT, runNode, startNode } from './helpers.mjs';
+import { makeTempDir, PLUGIN_ROOT, runNode, startNode } from './helpers.mjs';
 import { COMPANION, alive, readJson, runCompanion, waitFor } from './runtime-fixture.mjs';
 
 const FAST = Object.freeze({
@@ -93,6 +94,62 @@ const deadIdentity = async (runtime) => {
   await waitFor(() => !alive(child.pid), 3000);
   return found;
 };
+
+test('the reaper ends a job whose worker exited but its parent has not collected it', { skip: process.platform !== 'darwin' }, async (t) => {
+  const jobId = 'review-exited-000001';
+  // WHY: the shell execs into sleep, which never collects the background child's exit status.
+  const parent = spawn('/bin/sh', ['-c', '/bin/sleep 0.1 & echo $!; exec /bin/sleep 30 >/dev/null'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => {
+    if (parent.exitCode === null && parent.signalCode === null) process.kill(-parent.pid, 'SIGKILL');
+  });
+  const runtime = bRuntime(t, { shorter: FAST });
+  const [output] = await once(parent.stdout, 'data');
+  const pid = Number(String(output).trim());
+  for (let tries = 0; tries < 40 && (await commandLine(pid)) !== '<defunct>'; tries += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(await commandLine(pid), '<defunct>');
+  const worker = await readIdentity(pid);
+  const dir = handJob(runtime, jobId, {
+    'state.json': { schemaVersion: 1, jobId, kind: 'review', state: 'running', worker },
+  });
+  const run = reap(runtime, KEY);
+  assert.equal(run.status, 0, run.stderr);
+  const terminal = readJson(join(dir, 'reap.json'));
+  assert.deepEqual([terminal?.state, terminal?.failureClass, terminal?.evidence.workerPid], ['failed', 'worker_lost', pid]);
+  assert.equal(hasLive(runtime.stateRoot, jobId), false);
+  assert.deepEqual(readJson(join(dir, 'reap-drain.json')).signals, []);
+});
+
+test('a finished job with a living worker pid needs the reaper when its heartbeat is stale or missing', (t) => {
+  const stateRoot = makeTempDir(t);
+  const entry = { jobId: 'review-finished-000001', workspaceKey: KEY };
+  const dir = join(stateRoot, 'workspaces', KEY, 'jobs', entry.jobId);
+  mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  const limits = { heartbeatStaleMs: 1000, launchBoundMs: 4000, cancelAckMs: 1000 };
+  const at = (ms) => new Date(now - ms).toISOString();
+  const due = () => needsReaper(stateRoot, entry, limits, now);
+  writeAtomic(join(dir, 'request.json'), { createdAt: at(2000) });
+  writeAtomic(join(dir, 'reap.json'), { state: 'failed', failureClass: 'worker_lost' });
+  writeAtomic(join(dir, 'state.json'), { state: 'running', worker: { pid: process.pid } });
+  assert.equal(due(), true, 'a missing heartbeat needs a pass even without launch.json');
+  writeAtomic(join(dir, 'launch.json'), { workerPid: process.pid, ackDeadline: at(-5000) });
+  assert.equal(due(), true, 'a missing heartbeat needs a pass even before the acknowledgment deadline');
+  const heartbeat = join(dir, 'heartbeat');
+  writeFileSync(heartbeat, '');
+  utimesSync(heartbeat, new Date(at(2000)), new Date(at(2000)));
+  assert.equal(due(), true, 'a stale heartbeat needs a pass');
+  writeAtomic(join(dir, 'cancel.json'), { requestedAt: at(2000) });
+  utimesSync(heartbeat, new Date(now), new Date(now));
+  assert.equal(due(), false, 'a fresh heartbeat needs no pass after a terminal record');
+
+  writeAtomic(join(dir, 'state.json'), { state: 'running' });
+  writeAtomic(join(dir, 'launch.json'), { ackDeadline: at(-5000) });
+  assert.equal(due(), false, 'a job without a worker pid can still be within its launch bound');
+  writeAtomic(join(dir, 'request.json'), { createdAt: at(5000) });
+  assert.equal(due(), true, 'a job without a worker pid needs a pass after its launch bound');
+});
 
 test('IT3 check Wedged worker: a blocked worker gets SIGKILL to its group after two stale reads, and reap.json names worker_unresponsive', { skip: !POSIX }, async (t) => {
   const runtime = bRuntime(t, { fixture: '1.5.25/B-tool-group', shorter: FAST });
@@ -180,11 +237,128 @@ test('IT3 check Provenance: a forged live entry naming an unrelated process as w
   const run = reap(runtime, KEY, jobId);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(alive(unrelated.pid), true, 'the unrelated process got no signal');
-  const drain = readJson(join(dir, 'reap-drain.json'));
-  assert.deepEqual(drain.unverified.map((entry) => entry.identity.pid), [found.pid]);
-  assert.deepEqual(drain.signals, []);
-  assert.equal(readJson(join(dir, 'reap.json')).failureClass, 'worker_lost');
+  // WHY: a live process that fits the recorded identity but does not name the job is no proof that the worker is gone.
+  for (const name of ['reap.json', 'reap-drain.json', 'reap-attempt-1.json']) assert.equal(readJson(join(dir, name)), undefined, name);
+  assert.equal(hasLive(runtime.stateRoot, jobId), true, 'the job keeps its records and its live entry');
+  process.kill(unrelated.pid, 'SIGKILL');
+  assert.ok(await waitFor(() => !alive(unrelated.pid), 3000));
+  assert.equal(reap(runtime, KEY, jobId).status, 0);
+  assert.equal(readJson(join(dir, 'reap.json')).failureClass, 'worker_lost', 'once the process is gone, the next pass ends the job');
+  assert.deepEqual(readJson(join(dir, 'reap-drain.json')).signals, []);
 });
+
+test('the reaper leaves the records of a foreign agy run in place', { skip: !POSIX }, async (t) => {
+  const runtime = bRuntime(t, { shorter: FAST });
+  const jobId = 'review-foreign-000001';
+  const unrelated = startDetached(runtime, ['-e', 'setInterval(() => {}, 1 << 30)', runtime.base, 'B-unrelated']);
+  const found = await readIdentity(unrelated.pid);
+  const at = new Date(Date.now() - 10_000).toISOString();
+  const logPath = join(runtime.stateRoot, 'workspaces', KEY, 'jobs', jobId, 'agy.log');
+  const dir = handJob(runtime, jobId, {
+    'state.json': {
+      schemaVersion: 1, jobId, kind: 'review', sessionId: SESSION, workspaceKey: KEY, state: 'running', phase: 'review', createdAt: at,
+      worker: { ...found, startedAt: at, pgid: found.pid },
+      agy: { ...found, pgid: found.pid, logPath },
+    },
+    'launch.json': { schemaVersion: 1, workerPid: found.pid, spawnedAt: at, ackDeadline: at },
+    'descendants.ndjson': [{ identity: found, parentPid: 1, pgid: found.pid, origin: 'tool', firstSeenAt: at, openStep: null }],
+  });
+  writeAtomic(join(dir, 'request.json'), { ...requestOf(dir), kind: 'gate' });
+  for (const name of ['agy.log', 'message.txt', 'prompt.ndjson']) writeFileSync(join(dir, name), `${name}\n`);
+  const before = namesIn(dir).map((name) => [name, readFileSync(join(dir, name), 'utf8')]);
+  const run = reap(runtime, KEY, jobId);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(alive(unrelated.pid), true, 'the unrelated process still lives');
+  assert.deepEqual(namesIn(dir).toSorted(), [...before.map(([name]) => name), 'reap.json'].toSorted());
+  for (const [name, contents] of before) assert.equal(readFileSync(join(dir, name), 'utf8'), contents, name);
+  assert.equal(readJson(join(dir, 'reap.json')).failureClass, 'worker_lost');
+  assert.equal(hasLive(runtime.stateRoot, jobId), true);
+
+  process.kill(unrelated.pid, 'SIGKILL');
+  assert.ok(await waitFor(() => !alive(unrelated.pid), 3000));
+  const next = reap(runtime, KEY, jobId);
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(hasLive(runtime.stateRoot, jobId), false);
+  assert.deepEqual(readJson(join(dir, 'reap-drain.json')).signals, []);
+  for (const name of ['agy.log', 'message.txt', 'prompt.ndjson']) assert.equal(existsSync(join(dir, name)), false, name);
+});
+
+test('the reaper keeps a live entry when a living foreign agy has <defunct> in its arguments', { skip: !POSIX }, async (t) => {
+  let agy;
+  t.after(() => {
+    agy?.kill('SIGKILL');
+  });
+  const runtime = bRuntime(t, { shorter: FAST });
+  const jobId = 'review-marker-000001';
+  agy = startDetached(runtime, ['-e', 'setInterval(() => {}, 1 << 30)', '--', '<defunct>', runtime.base]);
+  const found = await readIdentity(agy.pid);
+  const line = await commandLine(agy.pid);
+  assert.match(line, /<defunct>/);
+  assert.notEqual(line, '<defunct>');
+  const worker = { ...found, startedAt: new Date(Date.now() - 10_000).toISOString() };
+  const dir = handJob(runtime, jobId, {
+    'state.json': { schemaVersion: 1, jobId, kind: 'review', state: 'running', worker, agy: { ...found, pgid: agy.pid } },
+  });
+  const run = reap(runtime, KEY);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(await commandLine(agy.pid), line, 'the foreign process still lives');
+  assert.equal(readJson(join(dir, 'reap.json')).failureClass, 'worker_lost');
+  assert.equal(hasLive(runtime.stateRoot, jobId), true);
+  assert.deepEqual(namesIn(dir).filter((name) => name.startsWith('reap-attempt-')), []);
+});
+
+for (const owner of [null, 'worker', 'reaper']) {
+  test(`a copied job keeps its log, live entry and leases while the original agy lives (${owner ?? 'no'} drain)`, { skip: !POSIX }, async (t) => {
+    const runtime = bRuntime(t, { shorter: FAST });
+    const original = { ...runtime, stateRoot: join(runtime.base, 'original') };
+    const jobId = 'review-copy-000001';
+    const logPath = join(original.stateRoot, 'workspaces', KEY, 'jobs', jobId, 'agy.log');
+    const worker = await deadIdentity(runtime);
+    const agy = startDetached(runtime, ['-e', 'setInterval(() => {}, 1 << 30)', '--', '--log-file', logPath]);
+    const agyIdentity = await readIdentity(agy.pid);
+    const at = new Date(Date.now() - 10_000).toISOString();
+    const originalDir = handJob(original, jobId, {
+      'state.json': { schemaVersion: 1, jobId, kind: 'review', state: 'running', worker, agy: { ...agyIdentity, pgid: agy.pid, logPath } },
+      'launch.json': { schemaVersion: 1, workerPid: worker.pid, spawnedAt: at, ackDeadline: at },
+    });
+    const drainName = owner === 'worker' ? 'drain.json' : 'reap-drain.json';
+    if (owner) {
+      writeAtomic(join(originalDir, drainName), { schemaVersion: 1, jobId, owner, end: 'stop', pipesClosed: true, signals: [], survivors: [], unverified: [], finalCensus: { at, liveMembers: 0 }, failures: [], completedAt: at });
+    }
+    writeFileSync(logPath, 'raw log\n');
+    const leases = [
+      { kind: 'run-slot', workspaceKey: KEY, key: 1 },
+      { kind: 'write-slot', workspaceKey: KEY, key: null },
+      { kind: 'conversation', workspaceKey: KEY, key: 'c-0001' },
+      { kind: 'transfer', workspaceKey: KEY, key: 'ledger' },
+    ];
+    for (const lease of leases) {
+      assert.ok(takeLease(original.stateRoot, lease, { jobId, reaperId: null, sessionId: null, workspaceKey: KEY, holder: worker }).taken);
+    }
+    cpSync(original.stateRoot, runtime.stateRoot, { recursive: true });
+    const dir = join(runtime.stateRoot, 'workspaces', KEY, 'jobs', jobId);
+    for (let pass = 0; pass < 4; pass += 1) {
+      const run = reap(runtime, KEY, jobId);
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(alive(agy.pid), true, 'the original agy still lives');
+      const terminal = readJson(join(dir, 'reap.json'));
+      assert.deepEqual([terminal?.failureClass, terminal?.evidence.workerPid], ['worker_lost', worker.pid]);
+      assert.deepEqual(namesIn(dir).filter((name) => name.startsWith('reap-attempt-')), []);
+      assert.deepEqual(readJson(join(dir, 'reap-drain.json')), readJson(join(originalDir, 'reap-drain.json')));
+      assert.deepEqual(readJson(join(dir, 'drain.json')), readJson(join(originalDir, 'drain.json')));
+      assert.equal(readFileSync(join(dir, 'agy.log'), 'utf8'), 'raw log\n');
+      assert.equal(hasLive(runtime.stateRoot, jobId), true);
+      for (const lease of leases) assert.deepEqual(readLease(runtime.stateRoot, lease), readLease(original.stateRoot, lease));
+    }
+
+    process.kill(agy.pid, 'SIGKILL');
+    assert.ok(await waitFor(() => !alive(agy.pid), 3000));
+    const next = reap(runtime, KEY, jobId);
+    assert.equal(next.status, 0, next.stderr);
+    assert.equal(hasLive(runtime.stateRoot, jobId), false);
+    for (const lease of leases) assert.equal(readLease(runtime.stateRoot, lease), null);
+  });
+}
 
 test('IT3 check Reaping without SessionEnd: status writes reap.json and the reaper ends the agy group and the descendants its census finds', { skip: !POSIX }, async (t) => {
   const runtime = bRuntime(t, { fixture: '1.5.25/B-tool-group', shorter: FAST });

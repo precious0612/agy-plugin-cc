@@ -25,7 +25,7 @@ const nodeSection = (report) => [`  Node.js ${report.facts.nodeVersion}`, ...che
 const hostSection = (report) => {
   const host = report.facts.hostVersion;
   const version = host?.version ? `Claude Code ${oneLine(host.version, LIMITS.line)}` : `Claude Code version unknown${host?.reason ? ` (${host.reason})` : ''}`;
-  return [`  ${version}`, ...checkLine(report, 'R16', 'version window from 2.1.323'), ...checkLine(report, 'R20', 'stable launcher registers this plugin root')];
+  return [`  ${version}`, ...checkLine(report, 'R16', 'version window from 2.1.323')];
 };
 
 const candidateLine = (candidate) =>
@@ -122,10 +122,21 @@ const workspaceSection = (report, nonce) => {
   ];
 };
 
+const GATE_LINES = Object.freeze({
+  on: '  Review gate in this workspace: on. /agy:setup --disable-review-gate turns it off.',
+  off: '  Review gate in this workspace: off. /agy:setup --enable-review-gate turns it on.',
+  unreadable: '  Review gate in this workspace: its file is invalid. /agy:setup --enable-review-gate writes it again.',
+  suspended: '  Review gate in this workspace: paused after a breach of its read-only rules, so it reviews nothing. /agy:setup --enable-review-gate turns it on again.',
+  consent_outdated: '  Review gate in this workspace: on, but it reviews nothing, because its disclosure text changed. /agy:setup --enable-review-gate shows the present text and turns it on again.',
+  held: '  Review gate in this workspace: on, but it reviews nothing while a folder that sandboxed commands can write covers the plugin data folder. Remove that entry, rule or added folder.',
+});
+
 const defaultsSection = (report) => {
   const defaults = report.facts.defaults;
   if (!defaults) return ['  Defaults were not read.'];
+  const gate = GATE_LINES[report.facts.reviewGate];
   return [
+    ...(gate ? [gate] : []),
     ...Object.entries(defaults.values).map(([name, entry]) => `  ${name}: ${entry.value} (${entry.source === 'setup' ? 'set by setup' : 'code default'})`),
     ...defaults.invalid.map((name) => `  The ${name} defaults file is invalid, so the code default applies.`),
   ];
@@ -136,9 +147,7 @@ const dataSection = (report) => {
   return [
     ...data.egress.map((line) => `  ${line}`),
     `  Disclosure catalogue version: ${data.catalogueVersion ?? 'unknown'}`,
-    `  Conversation cleanup: ${report.facts.defaults?.values?.['conversation-cleanup']?.value ? 'on' : 'off'}`,
     `  State root size: ${data.stateRootBytes === null ? 'unknown' : `${data.stateRootBytes} bytes`}`,
-    `  Plugin-created conversations: ${data.conversationCount ?? 'unknown'}`,
   ];
 };
 

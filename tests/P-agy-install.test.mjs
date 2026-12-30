@@ -6,7 +6,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { agyEnv, agyProbeEnv } from '../plugins/agy/scripts/lib/agy-env.mjs';
-import { cleanupAfterRun } from '../plugins/agy/scripts/lib/agy-conversations.mjs';
 import { candidates, probeVersion, resolve, signIn } from '../plugins/agy/scripts/lib/agy-install.mjs';
 import { pickInstallation } from '../plugins/agy/scripts/lib/backend-print.mjs';
 import { forAll } from './generators.mjs';
@@ -33,7 +32,7 @@ test('PATH resolution takes absolute entries with the exact name and skips relat
   assert.equal(probeVersion(found[0], { ...process.env, FAKE_AGY_VERSION: '1.5.20' }).version, '1.5.20');
 });
 
-test('one resolver: with ~/.gemini/bin first on PATH, the probe, the run and the cleanup use the agy that setup selects', { skip: !POSIX }, async (t) => {
+test('one resolver: with ~/.gemini/bin first on PATH, the probe and the run use the agy that setup selects', { skip: !POSIX }, (t) => {
   const home = makeTempDir(t);
   const gemini = join(home, '.gemini', 'bin');
   const local = join(home, '.local', 'bin');
@@ -45,10 +44,6 @@ test('one resolver: with ~/.gemini/bin first on PATH, the probe, the run and the
   assert.deepEqual(resolve(env, process.platform).map((verdict) => [verdict.path, verdict.verdict]), [[selected, 'selected']], 'setup and the launch gate');
   assert.deepEqual(candidates(env).map((candidate) => candidate.path), [selected]);
   assert.equal(pickInstallation(env).candidate.path, selected, 'the permissions probe and the run');
-  const used = [];
-  const clean = async (installation, cwd, conversationId) => (used.push(installation.path), { conversationId, result: 'cleaned' });
-  await cleanupAfterRun({ request: { kind: 'review', workspaceRoot: home }, cleanup: true }, { conversationId: 'conversation-1' }, env, { clean });
-  assert.deepEqual(used, [selected], 'the conversation cleanup');
 });
 
 test('one resolver: generative; candidates are the passing candidates of resolve, in order', { skip: !POSIX }, (t) => {

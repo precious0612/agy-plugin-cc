@@ -36,7 +36,7 @@ const startTask = (runtime, text) => {
   }
   const file = join(scratch, `agy-args-${Math.random().toString(36).slice(2, 10)}.txt`);
   writeFileSync(file, text);
-  const minted = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', SESSION, '--args-file', file, '--json']);
+  const minted = runCompanion(runtime, ['task-ticket', '--state-root', runtime.stateRoot, '--session', SESSION, '--args-file', file, '--write', '--json']);
   assert.equal(minted.status, 0, minted.stdout + minted.stderr);
   const jobId = JSON.parse(minted.stdout).ticket.jobId;
   const launched = runCompanion(runtime, ['task', '--state-root', runtime.stateRoot, '--session', SESSION, '--ticket', jobId, '--json']);

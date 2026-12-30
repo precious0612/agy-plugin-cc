@@ -107,7 +107,7 @@ test('renderTask puts the response, the lists and both resume lines inside one b
   assert.ok(outside.includes('- 1 file(s) changed again after agy wrote them; the list above names them.'));
   assert.ok(outside.includes('- other-module-notice; count 2; label x'));
   assert.ok(outside.includes(`- ${RESCUE_NOTICE}`));
-  assert.ok(outside.includes('Continue with /agy:rescue --resume'));
+  assert.ok(outside.includes('Continue with /agy:rescue --resume, and add --write when the follow-up asks for more changes'));
   assert.ok(outside.includes('Review the changes with /agy:review --wait'));
   assert.doesNotMatch(outside.join('\n'), /src\/calc\.js|README|escape|researcher/);
 });

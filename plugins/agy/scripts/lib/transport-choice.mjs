@@ -23,7 +23,7 @@
  * @property {{need: string, reason: string}[]} gaps - Each need that the adapter does not cover, with the reason, such as the absence of a verified transport-table entry.
  */
 
-// WHY: every class needs deny rules that beat the user's allow rules, and only a settings overlay gives them.
+// WHY: every read-only class needs deny rules that beat the user's allow rules, and only a settings overlay gives them.
 const READ_ONLY_NEEDS = Object.freeze(['settingsOverlay', 'slashSuppression', 'initFacts']);
 const REVIEW_NEEDS = Object.freeze([...READ_ONLY_NEEDS, 'outputSchema', 'permissionsProbe']);
 
@@ -33,7 +33,7 @@ export const CLASS_NEEDS = Object.freeze({
   gate: REVIEW_NEEDS,
   'task-read-only': READ_ONLY_NEEDS,
   seed: Object.freeze([...READ_ONLY_NEEDS, 'permissionsProbe']),
-  'task-write': Object.freeze([...READ_ONLY_NEEDS, 'terminalSandbox', 'tokenUsage']),
+  'task-write': Object.freeze(['slashSuppression', 'initFacts', 'tokenUsage']),
 });
 
 const requestNeeds = (request) => [
@@ -45,8 +45,8 @@ const requestNeeds = (request) => [
 /**
  * Names what the job class of a request needs from a transport.
  *
- * A write task needs the terminal sandbox and adds the needs of its request (resume, model and
- * effort). It prefers protocol cancel. An unknown class needs nothing beyond print mode.
+ * A write task adds the needs of its request (resume, model and effort). It prefers protocol
+ * cancel. An unknown class needs nothing beyond print mode.
  *
  * @param {string} jobClass - The job class.
  * @param {object} request - The content of `request.json`.

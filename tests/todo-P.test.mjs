@@ -13,7 +13,7 @@ test.todo('IT5 Node.js floor: the suite passes on the 22 line and newer LTS line
 test.todo('IT5 Live and host suites on request: each case prints its run count first [needs the live and host suite runners]');
 test.todo('IT5 Hermetic run: 0 writes outside temp folders and no network across the suite [needs a suite-wide audit of HOME and the repository; the B census checks leaked processes]');
 
-test.todo('HC-1 [host suite]: launcher entry across an update, CLAUDE_PLUGIN_DATA in allowed-tools, path *');
+test.todo('HC-1 [host suite]: companion entry across an update, CLAUDE_PLUGIN_ROOT in allowed-tools, path *');
 test.todo('HC-2 [host suite]: sandbox signals in sandboxed, excluded, retried and unsandboxed calls');
 test.todo('HC-3 [host suite]: policy matrix with a managed file; user file under CLAUDE_CONFIG_DIR and scrub');
 test.todo('HC-4 [host suite]: permission_mode in the Stop and PreToolUse inputs');

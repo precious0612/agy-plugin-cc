@@ -8,6 +8,7 @@
  * @returns {Promise<undefined>} Always undefined, so the default behaviour answers the call.
  */
 export const run = async ({ argv, env, helpers }) => {
-  helpers.record({ kind: 'env', argv, path: env.PATH ?? null, hold: env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null });
+  const hostData = ['CLAUDE_PLUGIN_DATA', 'PLUGIN_DATA'].filter((name) => Object.hasOwn(env, name));
+  helpers.record({ kind: 'env', argv, path: env.PATH ?? null, hold: env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null, hostData });
   return undefined;
 };

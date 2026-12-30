@@ -235,9 +235,8 @@ const plainFolder = (path) => {
 /**
  * Removes the context and probe folders of every terminal job of a workspace, at a launch.
  *
- * A job with a result or a terminal state loses its folders. A job that a reader reaped loses them
- * only after its recorded agy process group is gone, because that group can still read them. The
- * prune reads only a jobs folder and job folders that lstat reports as plain folders, so it never
+ * A finished or reaped job loses its folders only after its recorded agy process group is gone,
+ * because that group can still read them. The prune reads only a jobs folder and job folders that lstat reports as plain folders, so it never
  * follows a link out of the state root.
  *
  * @param {string} workspaceDir - The workspace folder of the state root.
@@ -252,7 +251,7 @@ export const pruneFolders = (workspaceDir) => {
     const state = readOrNull(join(dir, 'state.json'));
     const reaped = existsSync(join(dir, 'reap.json'));
     const terminal = existsSync(join(dir, 'result.json')) || TERMINAL.has(state?.state);
-    if (!(terminal || reaped) || (reaped && !terminal && !agyGroupGone(state))) return false;
+    if (!(terminal || reaped) || !agyGroupGone(state)) return false;
     FOLDERS.forEach((name) => removeEntry(join(dir, name)));
     return true;
   }).length;

@@ -10,8 +10,10 @@ export const UPDATE_HOLD_VARIABLE = 'AGY_CLI_DISABLE_AUTO_UPDATE';
 // WHY: the terminal sandbox cannot read a shell outside the system folders, so these lead the PATH of such a task.
 const SYSTEM_PATH = Object.freeze(['/usr/bin', '/bin', '/usr/sbin', '/sbin']);
 
-// WHY: probes and the conversation cleanup run outside any job budget, so they always hold the update.
-const ALWAYS_HELD = Object.freeze(['probe', 'cleanup']);
+// WHY: these variables belong to the Claude Code session or to one of its plugins. agy needs none of them, and they can hold a session credential, the data folder of another plugin or the transcript path that a companion plugin exports.
+const HOST_CONTEXT = /^(?:CLAUDECODE|CLAUDE_.*|ANTHROPIC_.*|[A-Z0-9]+_COMPANION_.*|PLUGIN_ROOT|PLUGIN_DATA)$/i;
+
+const withoutHostContext = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !HOST_CONTEXT.test(name)));
 
 const holdOn = (defaults) => defaults?.values?.['update-hold']?.value === true;
 
@@ -21,28 +23,28 @@ const pathOf = (env) => (env.PATH === undefined && 'Path' in env ? 'Path' : 'PAT
 /**
  * Builds the environment of an agy process from the environment of the worker.
  *
- * The process receives the full environment of the worker, so inherited MCP servers and hooks keep
- * their variables. The delegation marker lets the plugin stand down when agy loads it again.
- * Probes and the cleanup always hold the self-update; job runs hold it only while the update-hold
- * default is on and otherwise keep the user's own value. A sandboxed process gets the system
- * folders first on its PATH outside native Windows. The function sets no
- * credential variable and moves neither HOME nor the agy configuration folder. A call with only the
- * parent environment adds the marker alone.
+ * The process receives the user's environment, so inherited MCP servers and hooks keep their
+ * variables, without the variables that the Claude Code session and its plugins add. The delegation
+ * marker lets the plugin stand down when agy loads it again. Probes run outside any job budget and
+ * always hold the self-update; job runs hold it only while the update-hold default is on and
+ * otherwise keep the user's own value. A process whose commands run in agy's sandbox gets the
+ * system folders first on its PATH outside native Windows. The function sets no credential variable
+ * and moves neither HOME nor the agy configuration folder.
  *
  * @param {Record<string, string | undefined>} parentEnv - The environment of the worker.
  * @param {string} [platform] - The operating system platform, which decides the sandbox PATH.
- * @param {'probe' | 'review' | 'task-write' | 'task-read-only' | 'seed' | 'gate' | 'cleanup'} [jobClass] - The class of the agy process; absent means a job run.
+ * @param {'probe' | 'review' | 'task-write' | 'task-read-only' | 'seed' | 'gate'} [jobClass] - The class of the agy process; absent means a job run.
  * @param {import('./state-defaults.mjs').DefaultsView | null} [defaults] - The plugin defaults, whose update hold applies to job runs.
- * @param {{sandbox?: boolean}} [options] - Whether argv includes --sandbox.
+ * @param {{sandbox?: boolean}} [options] - Whether the commands of the run start in agy's sandbox.
  * @returns {Record<string, string | undefined>} A new environment.
  */
 export const agyEnv = (parentEnv, platform, jobClass, defaults, { sandbox = false } = {}) => {
-  const held = ALWAYS_HELD.includes(jobClass) || holdOn(defaults);
+  const held = jobClass === 'probe' || holdOn(defaults);
   const sandboxPath = sandbox && platform !== undefined && platform !== 'win32';
   const key = pathOf(parentEnv);
   const inherited = parentEnv[key];
   return {
-    ...parentEnv,
+    ...withoutHostContext(parentEnv),
     [DELEGATION_MARKER]: '1',
     ...(held ? { [UPDATE_HOLD_VARIABLE]: 'true' } : {}),
     ...(sandboxPath ? { [key]: [...SYSTEM_PATH, ...(inherited ? [inherited] : [])].join(':') } : {}),

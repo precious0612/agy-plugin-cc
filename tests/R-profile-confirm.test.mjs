@@ -14,25 +14,25 @@ const IDENTITY = { size: 10, mtimeMs: 1, dev: 2, ino: 3 };
 const CHECK = { profile: 'review-read-only', cwd: '/repo', schema: true };
 const runSpec = (overrides = {}) => ({ permissionProfile: 'review-read-only', cwd: '/repo', spawn: { agyPath: '/bin/agy', version: '1.5.25', identity: IDENTITY }, ...overrides });
 const init = (overrides = {}) => ({ kind: 'init', cwd: '/repo', permissionMode: 'request-review', model: 'm', agent: null, toolCount: 60, schemaAccepted: true, ...overrides });
-const probe = (overrides = {}) => ({ readable: true, status: 'SUCCESS', numTurns: 0, conversationId: '', globalAllow: ['read_url(*)'], globalAsk: [], globalDeny: [...FIXED, 'read_file(/secret/*)'], expectedDeny: [...FIXED, 'read_file(/secret/*)'], exit: { code: 0, signal: null }, identity: IDENTITY, ...overrides });
+const probe = (overrides = {}) => ({ readable: true, status: 'SUCCESS', numTurns: 0, conversationId: '', globalAllow: ['read_url(*)'], globalAsk: [], globalDeny: [...FIXED, 'read_file(/secret/*)'], expectedAllow: ['read_url(*)'], expectedDeny: [...FIXED, 'read_file(/secret/*)'], exit: { code: 0, signal: null }, identity: IDENTITY, ...overrides });
 const facts = (verdict) => verdict.problems.map((entry) => entry.fact);
 const parsePermissions = (...permissions) => toProbeFacts(JSON.stringify({
   status: 'SUCCESS', num_turns: 0, command: { data: { permissions } },
 }));
 
-test('IT2 check Run arguments: the overlay pins default mode, request-review, no outside access and the five rules plus the user deny rules', () => {
-  const settings = overlay('review-read-only', { deny: ['read_file(/secret/*)', 'command(*)'] });
+test('IT2 check Run arguments: the overlay pins default mode, request-review, no outside access and the five rules plus the user deny rules, and grants nothing', () => {
+  const settings = overlay('review-read-only', { allow: ['command(git status)', 'read_url(docs.example)', 'mcp(*)'], deny: ['read_file(/secret/*)', 'command(*)'] });
   assert.deepEqual(settings, {
     agentMode: '',
     toolPermission: 'request-review',
     allowNonWorkspaceAccess: false,
-    permissions: { allow: ['read_url(*)'], ask: [], deny: [...FIXED, 'read_file(/secret/*)'] },
+    permissions: { allow: ['read_url(docs.example)'], ask: [], deny: [...FIXED, 'read_file(/secret/*)'] },
   });
-  assert.deepEqual(settings.permissions.allow, ['read_url(*)']);
+  assert.deepEqual(overlay('review-read-only', {}).permissions.allow, []);
   assert.equal(requestTable('review-read-only').answers, false);
   assert.ok(requestTable('review-read-only').rows.some((row) => row.request === 'wait_for_input' && row.handling === 'incomplete_run'));
   const expected = expectations('review-read-only', '1.5.25');
-  assert.deepEqual(expected.probe, { status: 'SUCCESS', numTurns: 0, conversationId: '', allow: ['read_url(*)'], ask: [], deny: FIXED });
+  assert.deepEqual(expected.probe, { status: 'SUCCESS', numTurns: 0, conversationId: '', ask: [], deny: FIXED });
   assert.deepEqual(expected.init.savedPermissionModes, ['always-proceed', 'proceed-in-sandbox']);
 });
 
@@ -77,24 +77,46 @@ test('personal-account answers require write_file(*) and require the unsandboxed
   const sandboxedDeny = Object.freeze(['write_file(*)', 'mcp(*)', 'execute_url(*)']);
   const reviewAllow = Object.freeze(['read_url(*)']);
   const samples = [
-    [{ profile: CHECK.profile, commandMode: 'sandboxed' }, { allow: reviewAllow, deny: sandboxedDeny }],
-    [{ profile: CHECK.profile, commandMode: 'denied' }, { allow: reviewAllow, deny: [...sandboxedDeny, 'command(*)'] }],
+    [{ profile: CHECK.profile, commandMode: 'sandboxed' }, { allow: reviewAllow, deny: sandboxedDeny }, { expectedAllow: reviewAllow }],
+    [{ profile: CHECK.profile, commandMode: 'denied' }, { allow: reviewAllow, deny: [...sandboxedDeny, 'command(*)'] }, { expectedAllow: reviewAllow }],
     [{ profile: 'transfer-seed' }, { deny: [...sandboxedDeny, 'command(*)', 'read_file(*)', 'read_url(*)'] }],
   ];
   const shared = Object.freeze({ scope: 'shared', allow: Object.freeze([UNSANDBOXED]) });
-  for (const [check, permissions] of samples) {
+  for (const [check, permissions, expectedLists] of samples) {
     const label = check.commandMode ?? check.profile;
     const global = Object.freeze({ scope: 'global', ...permissions });
-    assert.equal(confirmProbe(check, parsePermissions(global), runSpec()).ok, true, label);
+    assert.equal(confirmProbe(check, { ...parsePermissions(global), ...expectedLists }, runSpec()).ok, true, label);
     const deny = permissions.deny.filter((rule) => rule !== 'write_file(*)');
-    const verdict = confirmProbe(check, parsePermissions({ ...global, deny }), runSpec());
+    const verdict = confirmProbe(check, { ...parsePermissions({ ...global, deny }), ...expectedLists }, runSpec());
     assert.equal(verdict.ok, false, label);
     assert.deepEqual(verdict.problems.map(({ fact, expected }) => [fact, expected]), [['probe.global_deny', ['write_file(*)']]], label);
 
-    const withSharedAllow = confirmProbe(check, parsePermissions(global, shared), runSpec());
+    const withSharedAllow = confirmProbe(check, { ...parsePermissions(global, shared), ...expectedLists }, runSpec());
     assert.equal(withSharedAllow.ok, false, label);
     assert.deepEqual(withSharedAllow.problems.map(({ fact, expected }) => [fact, expected]), [['probe.global_deny', [UNSANDBOXED]]], label);
   }
+});
+
+test('the probe trims expected web rules and treats missing expected lists as empty', () => {
+  const expected = expectations(CHECK.profile, '1.5.25');
+  assert.equal(confirmProbe(expected, probe({ expectedAllow: [' \tread_url(*)  '] }), runSpec()).ok, true);
+  const report = probe({ expectedAllow: undefined, globalAsk: ['read_url(*)'] });
+  assert.deepEqual(facts(confirmProbe(expected, report, runSpec())), ['probe.global_allow', 'probe.global_ask']);
+  assert.deepEqual(facts(confirm(CHECK, report, init(), runSpec())), ['probe.global_allow', 'probe.global_ask']);
+});
+
+test('a command grant fails the probe even when the expected allow list contains it', () => {
+  const allow = ['command(ls)'];
+  const verdict = confirmProbe(CHECK, probe({ globalAllow: allow, expectedAllow: allow }), runSpec());
+  assert.deepEqual(facts(verdict), ['probe.global_allow']);
+});
+
+test('a sandboxed read-only task rejects a global ask even when the expected ask list contains it', () => {
+  const profile = 'task-read-only';
+  const ask = ['read_url(*)'];
+  const report = probe({ globalAsk: ask, expectedAsk: ask });
+  const verdict = confirmProbe({ profile, commandMode: 'sandboxed' }, report, runSpec({ permissionProfile: profile }));
+  assert.deepEqual(facts(verdict), ['probe.global_ask']);
 });
 
 test('property: every report requires all ordinary global denies and all unsandboxed global denies if the action appears anywhere', () => {
@@ -136,4 +158,14 @@ test('only seed denies must be included when the overlay omits allow and ask', (
   const facts = { ...probe(), expectedDeny: deny, globalDeny: [...deny, 'extra'], globalAsk: ['ask'], globalAllow: ['allow'] };
   assert.equal(confirmProbe(seed, facts, {}).ok, true);
   assert.equal(confirmProbe(seed, { ...facts, globalDeny: deny.slice(1) }, {}).ok, false);
+});
+
+test('a transfer seed ignores reported global allow and ask rules even with expected lists in the facts', () => {
+  const permissionProfile = 'transfer-seed';
+  const { permissions: { deny } } = overlay(permissionProfile, {});
+  const global = { scope: 'global', deny, allow: ['read_url(docs.example)'], ask: ['read_file(*)'] };
+  const report = { ...parsePermissions(global), expectedAllow: [], expectedAsk: [] };
+  const spec = runSpec({ permissionProfile });
+  assert.equal(confirmProbe({}, report, spec).ok, true);
+  assert.equal(confirm({}, report, init({ schemaAccepted: false }), spec).ok, true);
 });

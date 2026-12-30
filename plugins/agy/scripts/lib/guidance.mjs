@@ -37,68 +37,73 @@ const AGY_HOSTS = 'daily-cloudcode-pa.googleapis.com, cloudcode-pa.googleapis.co
 const installText = () =>
   ['No agy CLI was found. Install it with one of these commands, which the plugin never runs:', ...INSTALL_COMMANDS.map((line) => `  ${line}`), 'Then open a new terminal, run agy once and sign in.'].join('\n');
 
-const exclusionJson = (dataFolder) =>
-  JSON.stringify({ sandbox: { excludedCommands: [`node "${dataFolder}/launcher/agy-launcher.mjs" *`] } }, null, 2);
+const exclusionJson = (exclusion) => JSON.stringify({ sandbox: { excludedCommands: [exclusion] } }, null, 2);
 
 const settingsFileLabel = (p) => (p.settingsFile ? String(p.settingsFile) : 'your user settings file');
 
 const entryLines = (p) =>
   p.entry === 'risk'
     ? [
-        `No exclusion entry is shown: a registered plugin root lies in a folder that sandboxed commands can write (${p.riskRoots}).`,
-        'A sandboxed command could rewrite that root\'s companion script, and the stable launcher would then run it outside the sandbox with full access.',
+        `No exclusion entry is shown: sandboxed commands can write the folder of this plugin or a part of it (${p.pluginFolder}).`,
+        'A sandboxed command could rewrite its program, and Claude Code would then run it outside the sandbox with full access.',
         'Load the plugin from a folder outside the working folder, TMPDIR and the folders that your settings let sandboxed commands write.',
       ]
     : [
-        `This optional entry in ${settingsFileLabel(p)} runs every /agy command except /agy:setup outside the sandbox without a retry:`,
+        `This optional entry in ${settingsFileLabel(p)} runs every /agy command, /agy:setup included, outside the sandbox. Only you add it; the plugin and Claude never edit your settings:`,
         '',
-        exclusionJson(p.dataFolder),
+        exclusionJson(p.exclusion),
         '',
-        'The entry stays valid across plugin updates.',
+        'The entry names this plugin version. After each update of the plugin, run /agy:setup and put the new entry in its place.',
         'Excluded calls run outside the sandbox with your full user access.',
         'agy then runs your Antigravity hooks and MCP servers with full access, as in your terminal.',
         'In reviews, agy also runs the hooks and MCP servers of the reviewed repository with full access.',
       ];
 
-const SCRUB_LINE = 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set; on Linux it keeps every command inside the sandbox, so the retry stops again there.';
+const SCRUB_LINE = 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is set; on Linux it keeps every command inside the sandbox.';
 
-const FIRST_LINES = Object.freeze({
-  in_sandbox: () => 'sandbox_retry: this call ran inside the Claude Code sandbox, and it must run outside it.',
+const FAILED_CHECKS = Object.freeze({
+  in_sandbox: () => 'sandbox_retry: this call ran inside the Claude Code sandbox, where agy cannot start and the plugin cannot keep its records. It stopped at the placement check.',
   root_denied: (p) =>
-    `sandbox_retry: the state folder ${p.stateRoot} refused a write. Possible causes: a sandbox that a source the plugin cannot read enables, another sandbox, or folder permissions.`,
+    `sandbox_retry: the state folder ${p.stateRoot} refused a write. Possible causes: a sandbox that a source the plugin cannot read enables, another sandbox, or folder permissions. The call stopped at the write check.`,
   bind_denied: () =>
-    'sandbox_retry: this call cannot listen on a loopback port, which agy needs. Possible causes: a sandbox that a source the plugin cannot read enables, or another sandbox.',
+    'sandbox_retry: this call cannot listen on a loopback port, which agy needs. Possible causes: a sandbox that a source the plugin cannot read enables, or another sandbox. The call stopped at the listen check.',
 });
 
-const AGAIN_LINES = Object.freeze({
-  in_sandbox: 'If this text appears again after the retry, your settings keep this command inside the sandbox.',
-  root_denied: 'If this text appears again after the retry, the remaining causes are another sandbox or folder permissions.',
-  bind_denied: 'If this text appears again after the retry, the remaining cause is another sandbox.',
+const OUTCOMES = Object.freeze({
+  cancel: 'The call changed nothing, so no job was cancelled.',
+  setup: 'The call changed nothing and did not check agy.',
 });
 
-const sandboxRetryText = (kind) => (p) =>
+const outcomeLine = (kind, subcommand) => {
+  if (kind === 'bind_denied') return subcommand === 'setup' ? 'The call did not check agy.' : 'The call started no job and no agy run.';
+  return OUTCOMES[subcommand] ?? 'The call changed nothing and started no agy run.';
+};
+
+const terminalLine = (p) =>
+  p.subcommand === 'setup' && p.companion && p.entry !== 'risk'
+    ? [`To check agy now, run this line in your own terminal: node "${p.companion}" setup --state-root '${p.stateRoot}'`]
+    : [];
+
+const sandboxStopText = (kind) => (p) =>
   [
-    FIRST_LINES[kind](p),
-    'Run the same command again, unchanged, with the sandbox disabled.',
-    'If this line comes from a /agy command body, that command\'s allowed-tools rule approves the retry.',
-    ...(Number(p.startsAgy ?? 1) === 1 ? ['The retry runs agy outside the sandbox with your full user access, and its output says so.'] : []),
-    AGAIN_LINES[kind],
-    ...(Number(p.setup ?? 0) === 1 ? ['/agy:setup always takes this retry, because the optional entry does not cover the setup line.'] : []),
+    FAILED_CHECKS[kind](p),
+    outcomeLine(kind, p.subcommand),
+    'The sandbox decision of the host stands. Whether /agy commands may run outside the sandbox is your choice in your own settings.',
+    ...terminalLine(p),
     ...(p.entry === 'none' ? [] : entryLines(p)),
+    ...(p.outdatedNotices ? [p.outdatedNotices] : []),
     ...(Number(p.scrub ?? 0) === 1 ? [SCRUB_LINE] : []),
   ].join('\n');
 
 const sandboxBlock = (p) =>
   [
-    'Claude Code sandbox: calls inside it stop, and Claude retries them with the sandbox disabled.',
-    'If this line comes from a /agy command body, that command\'s allowed-tools rule approves the retry.',
-    'Each such run states that it ran outside the sandbox.',
+    'Claude Code sandbox: inside it, /agy:status and /agy:result still show stored jobs. A call that would start agy or change something stops there, names the failed check and changes nothing.',
     ...entryLines(p),
   ].join('\n');
 
 const HARDENING = [
-  'Optional hardening 1: the ask rule "Bash(dangerouslyDisableSandbox:true)" in permissions.ask makes Claude Code prompt before every retry with the sandbox disabled, also in auto and bypassPermissions modes.',
-  'Optional hardening 2: "allowUnsandboxedCommands": false in the sandbox settings keeps every retry inside the sandbox, so /agy commands stop with this guidance.',
+  'Optional hardening 1: the ask rule "Bash(dangerouslyDisableSandbox:true)" in permissions.ask makes Claude Code prompt before any command that would run with the sandbox disabled, also in auto and bypassPermissions modes.',
+  'Optional hardening 2: "allowUnsandboxedCommands": false in the sandbox settings keeps every command inside the sandbox that no exclusion entry covers.',
 ].join('\n');
 
 const entry = (family, retry, text) => Object.freeze({ family, retry, text: typeof text === 'function' ? text : () => text });
@@ -109,15 +114,14 @@ const TABLE = Object.freeze({
   invalid_state_root: entry('state', 'after_fix', (p) => `The state root cannot be used${p.entries ? `: ${p.entries}` : ''}. Run the command from a /agy command body, which passes the data folder of the plugin.`),
   delegated_run: entry('host', 'no', 'The plugin stands down inside an agy run, so no /agy command starts from there.'),
   node_unsupported: entry('host', 'after_fix', (p) => `${p.version ? `This Node.js is ${p.version}. ` : ''}${MISSING_NODE_TEXT}`),
-  launcher_unregistered: entry('host', 'after_fix', 'This plugin root is not registered with the stable launcher. Start a new Claude Code session or run /agy:setup, then try again.'),
   internal_error: entry('host', 'no', 'The companion failed unexpectedly. Run /agy:setup and report the error text.'),
   'capability_missing.agy_not_found': entry('installation', 'after_fix', installText),
   'capability_missing.ide_launcher_only': entry('installation', 'after_fix', () => `Only the Antigravity IDE launcher was found, and it is not the agy CLI.\n${installText()}`),
-  'sandbox_retry.in_sandbox': entry('sandbox', 'after_fix', sandboxRetryText('in_sandbox')),
-  'sandbox_retry.root_denied': entry('sandbox', 'after_fix', sandboxRetryText('root_denied')),
-  'sandbox_retry.bind_denied': entry('sandbox', 'after_fix', sandboxRetryText('bind_denied')),
+  'sandbox_retry.in_sandbox': entry('sandbox', 'after_fix', sandboxStopText('in_sandbox')),
+  'sandbox_retry.root_denied': entry('sandbox', 'after_fix', sandboxStopText('root_denied')),
+  'sandbox_retry.bind_denied': entry('sandbox', 'after_fix', sandboxStopText('bind_denied')),
   launch_unauthorized: entry('usage', 'no', 'The launch ticket does not authorize this task. Start the task again with /agy:rescue.'),
-  ticket_used: entry('usage', 'no', 'The launch ticket was already used. Start the task again with /agy:rescue.'),
+  ticket_used: entry('usage', 'no', 'The launch ticket already started its job. Check that job with /agy:status; the ticket starts nothing again.'),
   // Failure classes.
   preparation_failed: entry('host', 'yes', 'The worker could not prepare the run. Run the command again; run /agy:setup if it fails again.'),
   'preparation_failed.agy_unavailable': entry(
@@ -125,7 +129,7 @@ const TABLE = Object.freeze({
     'after_fix',
     (p) => `The agy version probe before the spawn failed or found agy below ${p.minimum ?? '1.5.25'}. Run /agy:setup to see the installation.`,
   ),
-  sandbox_blocked: entry('sandbox', 'after_fix', 'agy cannot start inside a sandbox. Run the command outside the sandbox: take the retry with the sandbox disabled, or add the optional entry that /agy:setup prints.'),
+  sandbox_blocked: entry('sandbox', 'after_fix', 'agy cannot start inside a sandbox, so the run ended at its start. /agy:setup prints the optional entry with which you can let /agy commands run outside the Claude Code sandbox.'),
   auth_required: entry('sign-in', 'after_fix', 'agy has no usable sign-in. Run agy once in a terminal and sign in, then try again.'),
   'auth_required.signed_out': entry('sign-in', 'after_fix', 'agy is signed out. Run agy once in a terminal and sign in, then try again.'),
   'auth_required.keyring_locked': entry('sign-in', 'after_fix', 'The OS keyring that holds the agy sign-in is locked. Unlock it; on Linux over SSH, start a D-Bus session first. Then try again.'),
@@ -182,7 +186,6 @@ const TABLE = Object.freeze({
       `agy's updater lock ~/.gemini/antigravity-cli/updater/update.lock is ${p.minutes} min old. If it stays while no agy update runs, follow the agy documentation for a stuck updater lock; the plugin never deletes it.`,
   ),
   R19: entry('state', 'after_fix', (p) => `The state root grants write access to other accounts: ${p.entries}. Remove those entries so that only you, SYSTEM and Administrators can write it.`),
-  R20: entry('host', 'after_fix', 'The stable launcher does not register this plugin root. Start a new session, or run /agy:setup outside the sandbox.'),
   R21: entry('sandbox', 'after_fix', (p) => `A folder that sandboxed commands can write covers the data folder (${p.sources}). Remove the entry, the rule or the added folder before you enable the review gate.`),
   'placement.no_sandbox': entry('sandbox', 'yes', (p) =>
     p.unreadable ? `This call ran outside any Claude Code sandbox. The plugin cannot read these sources, which can enable one: ${p.unreadable}.` : 'This call ran outside any Claude Code sandbox.',
@@ -191,7 +194,7 @@ const TABLE = Object.freeze({
   'placement.unconfirmed': entry(
     'sandbox',
     'yes',
-    'This call ran outside the Claude Code sandbox. Known causes: a retry with the sandbox disabled, a sandbox that cannot start on this host, or an entry in a source that the plugin cannot read.',
+    'This call ran outside the Claude Code sandbox. Known causes: a host that ran this command with the sandbox disabled, a sandbox that cannot start on this host, or an entry in a source that the plugin cannot read.',
   ),
   'placement.hook': entry('sandbox', 'yes', 'A plugin hook started this run outside the Claude Code sandbox.'),
   'sandbox.block': entry('sandbox', 'yes', sandboxBlock),

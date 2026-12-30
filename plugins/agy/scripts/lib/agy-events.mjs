@@ -296,13 +296,14 @@ export const toProbeFacts = (envelopeText) => {
     permissions.filter((entry) => entry.scope === 'global').length > 1 ||
     (Object.hasOwn(envelope, 'conversation_id') && typeof envelope.conversation_id !== 'string')
   ) {
-    return { readable: false, rules: [], status: null, numTurns: null, conversationId: null, globalDeny: [], globalAllow: [], globalAsk: [] };
+    return { readable: false, rules: [], scopes: [], status: null, numTurns: null, conversationId: null, globalDeny: [], globalAllow: [], globalAsk: [] };
   }
   const global = permissions.find((entry) => entry.scope === 'global');
   const rules = rulesOf(permissions);
   return {
     readable: true,
     rules,
+    scopes: permissions.map(({ scope }) => scope),
     status: text(envelope.status),
     numTurns: number(envelope.num_turns),
     conversationId: typeof envelope.conversation_id === 'string' ? envelope.conversation_id : null,

@@ -9,12 +9,13 @@ import {
   ledgerAdditions,
   livenessVerdict,
   liveToolCount,
+  namesWorker,
   parentageTie,
   parseShorterBounds,
   printTimeoutOf,
   sameIdentity,
   stopPlan,
-  workerProvenance,
+  workerVerdict,
 } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { forAll } from './generators.mjs';
 
@@ -222,14 +223,93 @@ test('the ledger takes descendants of agy and members of recorded groups with th
   assert.equal(liveToolCount([...atSpawn, ...tool], census([], 6000), [command]), 0);
 });
 
-test('worker provenance needs the companion worker subcommand with the exact state root and job id', () => {
-  const job = { stateRoot: '/data/agy-x/state', jobId: 'review-abc-1' };
-  const line = (rest) => ({ identity: id(70), commandLine: `/usr/bin/node /plugin/scripts/agy-companion.mjs worker ${rest}` });
-  assert.ok(workerProvenance(line('--state-root /data/agy-x/state --job review-abc-1'), job));
-  assert.ok(!workerProvenance(line('--state-root /data/agy-x/state --job review-abc-12'), job), 'a longer job id is another job');
-  assert.ok(!workerProvenance(line('--state-root /data/agy-y/state --job review-abc-1'), job));
-  assert.ok(!workerProvenance({ identity: id(70), commandLine: 'sleep 100' }, job));
-  assert.ok(!workerProvenance({ identity: id(70), commandLine: null }, job));
+const JOB = { stateRoot: '/data/agy x/stäte', jobId: 'review-abc-1' };
+const workerLine = (rest) => `/usr/bin/node /plugin/scripts/agy-companion.mjs worker ${rest}`;
+
+test('a command line names a worker by its subcommand, exact job id and state root', () => {
+  for (const line of [
+    workerLine('--job review-abc-1'),
+    workerLine('--job review-abc-1 --some-later-option value'),
+    workerLine('--state-root /data/agy x/stäte --job review-abc-12'),
+    workerLine('--state-root /data/agy y/state --job review-abc-1'),
+    workerLine('--state-root /data/agy x/stätex --job review-abc-1'),
+    workerLine('--state-root /data/agy x/stäte copy --job review-abc-1'),
+    workerLine('--state-root /data/agy x/stäte --copy/state --job review-abc-1'),
+    '/usr/bin/node /plugin/scripts/agy-companion.mjs status --state-root /data/agy x/stäte --job review-abc-1',
+    '/usr/bin/node /other/tool.mjs worker --state-root /data/agy x/stäte --job review-abc-1',
+    '/usr/bin/node /plugin --state-root root/scripts/agy-companion.mjs worker --state-root /data/agy x/stäte --job review-abc-1',
+    'sleep 100',
+    '',
+    null,
+    undefined,
+  ]) assert.ok(!namesWorker(line, JOB), String(line));
+  for (const line of [
+    workerLine('--state-root /data/agy x/stäte --job review-abc-1'),
+    workerLine('--job review-abc-1 --state-root /data/agy x/stäte'),
+    workerLine('--job review-abc-1 --state-root "/data/agy x/stäte"'),
+    workerLine('--state-root /data/agy x/stäte "--job" "review-abc-1"'),
+    workerLine('"--job" "review-abc-1" "--state-root" "/data/agy x/stäte"'),
+  ]) assert.ok(namesWorker(line, JOB), line);
+  const windowsJob = { ...JOB, stateRoot: 'C:\\agy data\\stâte' };
+  const windowsLine = '"C:\\Program Files\\node.exe" "C:\\plugin\\agy-companion.mjs" "worker" "--state-root" "C:\\agy data\\stâte" "--job" "review-abc-1"';
+  assert.ok(namesWorker(windowsLine, windowsJob), windowsLine);
+  const jobWithHyphens = { ...JOB, stateRoot: '/data/agy --job review-abc-1 --copy/state' };
+  const lineWithHyphens = workerLine(`--state-root ${jobWithHyphens.stateRoot} --job review-abc-1`);
+  assert.ok(namesWorker(lineWithHyphens, jobWithHyphens), lineWithHyphens);
+  const wrongJob = workerLine(`--state-root ${jobWithHyphens.stateRoot} --job review-abc-12`);
+  assert.ok(!namesWorker(wrongJob, jobWithHyphens), wrongJob);
+});
+
+test('an unquoted worker state root can only be followed by the exact job option and id', () => {
+  assert.equal(namesWorker(workerLine(`--job ${JOB.jobId} --state-root ${JOB.stateRoot} --copy`), JOB), false);
+  assert.equal(namesWorker(workerLine(`--state-root ${JOB.stateRoot} --job ${JOB.jobId} extra`), JOB), false);
+});
+
+test('a longer worker state root is refused even when its suffix looks like options', () => {
+  const longer = `${JOB.stateRoot} --copy /other/agy-x/state`;
+  assert.equal(namesWorker(workerLine(`--state-root ${longer} --job ${JOB.jobId}`), JOB), false);
+  assert.equal(namesWorker(workerLine(`--job ${JOB.jobId} --state-root "${longer}"`), JOB), false);
+  assert.equal(namesWorker(workerLine(`--job ${JOB.jobId} --state-root ${JOB.stateRoot} --job ${JOB.jobId}`), JOB), false);
+  assert.equal(namesWorker(workerLine(`--state-root ${longer} --state-root ${JOB.stateRoot} --job ${JOB.jobId}`), JOB), false);
+});
+
+test('only the complete worker invocation at the end names the job', () => {
+  const args = `--state-root ${JOB.stateRoot} --job ${JOB.jobId}`;
+  const lookalike = '/usr/bin/node /seed/agy-companion.mjs worker --state-root demo/cache/m/agy/0.1.7/scripts/agy-companion.mjs worker';
+  assert.deepEqual([
+    namesWorker(`${lookalike} ${args}`, JOB),
+    namesWorker(workerLine(`--copy /other ${args}`), JOB),
+    namesWorker(workerLine(`--state-root "${JOB.stateRoot}" --job ${JOB.jobId} --copy /other`), JOB),
+    namesWorker(`/usr/bin/node /plugin/not-agy-companion.mjs worker ${args}`, JOB),
+  ], [false, false, false, false]);
+});
+
+test('worker matching refuses repeated state-root text with either spacing before the trailing worker', () => {
+  const prefix = `/usr/bin/node /p/scripts/agy-companion.mjs worker --state-root ${JOB.stateRoot} --copy /other/agy-companion.mjs`;
+  const suffix = `worker --state-root ${JOB.stateRoot} --job ${JOB.jobId}`;
+  assert.deepEqual([
+    namesWorker(`${prefix}  ${suffix}`, JOB),
+    namesWorker(`${prefix} ${suffix}`, JOB),
+  ], [false, false]);
+});
+
+test('only a worker whose identity and job both fit is verified; doubt is unknown and never gone', () => {
+  const own = workerLine('--state-root /data/agy x/stäte --job review-abc-1');
+  const live = { status: 'live', identity: id(70), reason: null };
+  const verdict = (facts) => workerVerdict({ read: live, recorded: id(70), commandLine: own, startedAtMs: 1000, spawnedAtMs: 1000, ...facts }, JOB);
+  assert.equal(verdict({}), 'verified');
+  assert.equal(verdict({ recorded: null }), 'verified', 'a worker that has not recorded itself yet still names its job');
+  assert.equal(verdict({ read: { status: 'unreadable', identity: null, reason: 'ps failed' } }), 'unknown');
+  assert.equal(verdict({ read: { status: 'gone', identity: null, reason: null } }), 'gone');
+  assert.equal(verdict({ recorded: id(70, 'another start') }), 'gone', 'the pid belongs to another process');
+  assert.equal(verdict({ commandLine: null }), 'unknown');
+  assert.equal(verdict({ commandLine: 'node something-else.mjs' }), 'unknown', 'a process that fits the record is never called gone');
+  assert.equal(verdict({ recorded: null, commandLine: 'sleep 9', startedAtMs: 3001 }), 'gone', 'a process that started clearly after the spawn took the pid over');
+  assert.equal(verdict({ recorded: null, commandLine: 'sleep 9', startedAtMs: 3000 }), 'unknown');
+  for (const missing of [{ startedAtMs: null }, { spawnedAtMs: null }]) assert.equal(verdict({ recorded: null, commandLine: 'sleep 9', ...missing }), 'unknown');
+});
+
+test('process identities compare by pid, start and command', () => {
   assert.ok(sameIdentity(id(1, 'a', 'b'), id(1, 'a', 'b')));
   assert.ok(!sameIdentity(id(1, 'a', 'b'), id(1, 'a', 'c')));
   assert.ok(!sameIdentity(null, id(1)));

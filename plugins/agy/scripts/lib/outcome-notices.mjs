@@ -12,6 +12,12 @@ const COMMANDS_OFF = Object.freeze({
   location_cache: () => notice('commands_off_location', { location: 'cache' }),
   location_unresolved: () => notice('commands_off_location_unresolved'),
   read_url_rule: () => notice('commands_off_rule'),
+  stored_command_wildcard: () => notice('commands_off_stored_wildcard'),
+  stored_command_unclear: () => notice('commands_off_stored_unclear'),
+  project_permissions_missing: () => notice('commands_off_project_permissions'),
+  shared_permissions_missing: () => notice('commands_off_shared_permissions'),
+  stored_command_deny_missing: () => notice('commands_off_stored_deny_missing'),
+  stored_command_new: () => notice('commands_off_stored_new'),
 });
 
 const isCommandApproval = (denial) =>
@@ -28,6 +34,7 @@ export const permissionNotices = ({ jobFacts, runFacts: run }, readOnly) => {
   const job = jobFacts ?? {};
   const denied = readOnly && job.commandMode === 'denied';
   const off = denied && Object.hasOwn(COMMANDS_OFF, job.commandModeReason) ? COMMANDS_OFF[job.commandModeReason](job) : null;
+  const blocked = readOnly && run && job.commandMode === 'sandboxed' ? job.blockedCommands : null;
   const beforePrompt = run?.promptSent === false;
   // WHY: a mode mismatch is a stop only when the init check prevented prompt delivery.
   const modeStop = beforePrompt && run.pluginStop?.reason === 'init_check' &&
@@ -35,6 +42,7 @@ export const permissionNotices = ({ jobFacts, runFacts: run }, readOnly) => {
   const saved = run?.confirmation?.ok ? run.confirmation.savedPermission : null;
   return [
     ...(off ? [off] : []),
+    ...(blocked?.count > 0 ? [notice('stored_commands_blocked', blocked)] : []),
     ...(modeStop ? [notice('stopped_mode', { value: job.reportedPermissionMode ?? null, expected: job.expectedPermissionMode ?? null })] : []),
     ...(job.binaryChanged && (!run || beforePrompt) ? [notice('stopped_binary')] : []),
     ...(readOnly && job.commandMode === 'sandboxed' && job.reportedPermissionMode === 'proceed-in-sandbox' &&

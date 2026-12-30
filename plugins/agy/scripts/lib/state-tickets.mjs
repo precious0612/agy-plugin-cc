@@ -95,24 +95,31 @@ const readNames = (dir) => {
  *
  * @param {string} stateRoot - The opened state root.
  * @param {string} workspaceKey - The workspace key.
- * @returns {{id: string, state: 'pending' | 'consumed' | 'revoked', ticket: Ticket}[]} The readable tickets whose record names the id of its file.
+ * @param {boolean} [includeUnreadable] - Whether to also keep the names of unreadable tickets.
+ * @returns {{id: string, state: 'pending' | 'consumed' | 'revoked', ticket: Ticket | null}[]} The tickets and their file names.
  */
-const ticketEntries = (stateRoot, workspaceKey) =>
+const ticketEntries = (stateRoot, workspaceKey, includeUnreadable = false) =>
   readNames(ticketsDir(stateRoot, workspaceKey))
     .filter((name) => !name.startsWith('.'))
     .map((name) => name.match(TICKET_NAME))
     .filter((match) => match && isJobId(match[1]))
-    .map((match) => ({ id: match[1], state: STATE_OF_EXTENSION[match[2]], ticket: readRecord(join(ticketsDir(stateRoot, workspaceKey), match[0])) }))
-    .filter((entry) => entry.ticket?.jobId === entry.id);
+    .flatMap(([, id, extension]) => {
+      const state = STATE_OF_EXTENSION[extension];
+      const ticket = readRecord(ticketPath(stateRoot, workspaceKey, id, state));
+      if (ticket?.jobId === id) return [{ id, state, ticket }];
+      return includeUnreadable ? [{ id, state, ticket: null }] : [];
+    });
 
 /**
  * Lists the tickets of a workspace under all their names.
  *
  * @param {string} stateRoot - The opened state root.
  * @param {string} workspaceKey - The workspace key.
- * @returns {{state: 'pending' | 'consumed' | 'revoked', ticket: Ticket}[]} The tickets with the name that each one holds; unreadable records and records of another id stay out.
+ * @param {{includeUnreadable?: boolean}} [options] - Keep unreadable and mismatched records by file id when resolving a reference.
+ * @returns {{id?: string, state: 'pending' | 'consumed' | 'revoked', ticket: Ticket | null}[]} The tickets with the name that each one holds.
  */
-export const listTickets = (stateRoot, workspaceKey) => ticketEntries(stateRoot, workspaceKey).map(({ state, ticket }) => ({ state, ticket }));
+export const listTickets = (stateRoot, workspaceKey, { includeUnreadable = false } = {}) =>
+  ticketEntries(stateRoot, workspaceKey, includeUnreadable).map(({ id, state, ticket }) => ticket ? { state, ticket } : { id, state, ticket });
 
 /**
  * Renames a pending ticket to another name, or names the name that won instead.

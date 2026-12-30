@@ -15,7 +15,7 @@ import { PROVIDERS, callOf, detailEntry, jobJson, readViews, withNotices } from 
 export const grammar = Object.freeze({ values: COMMON_VALUES, flags: ['json'] });
 
 /** The grammar of the raw `/agy:cancel` arguments: one optional job id or prefix. */
-export const rawGrammar = Object.freeze({ positionals: 1 });
+export const rawGrammar = Object.freeze({ flags: ['json'], positionals: 1 });
 
 /**
  * The view providers plus the writes and probes of the cancel chain.
@@ -124,12 +124,12 @@ const cancelTicket = async (root, call, entry, providers) => {
  * @throws {Error} When the state scan, cancel chain or a provider fails unexpectedly.
  */
 export const run = async (options, env, providers = CANCEL_PROVIDERS) => {
-  const json = Boolean(options.json);
   const startedMs = Date.now();
   const raw = rawArgumentsOf(options, env);
-  if (raw.error) return fail(json, raw.error);
+  if (raw.error) return fail(Boolean(options.json), raw.error);
   const parsed = parseRawArguments(raw.text, rawGrammar);
-  if (!parsed.ok) return fail(json, parsed.error);
+  if (!parsed.ok) return fail(Boolean(options.json), parsed.error);
+  const json = Boolean(options.json || parsed.value.options.json);
   const [reference = null] = parsed.value.positionals;
   const referenceError = reference ? providers.checkReference(reference) : null;
   if (referenceError) return fail(json, referenceError);

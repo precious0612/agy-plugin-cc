@@ -7,15 +7,16 @@ import { inLineage } from './session-links.mjs';
 /**
  * The flags of one rescue request: the parsed raw arguments merged with the flags of the `task-ticket` line.
  *
- * The raw arguments come from the args file. The rescue body adds `--resume`, `--fresh` and
- * `--read-only` on the `task-ticket` line, outside the args file.
+ * The raw arguments come from the args file. The rescue body adds `--resume`, `--fresh`, `--write`
+ * and `--read-only` on the `task-ticket` line, outside the args file.
  *
  * @typedef {object} TaskFlags
  * @property {boolean} wait - Whether the request asked to wait for the result.
  * @property {boolean} background - Whether the request asked to return at once.
  * @property {boolean} resume - Whether the request continues the resume candidate's conversation.
  * @property {boolean} fresh - Whether the request starts a new conversation.
- * @property {boolean} readOnly - Whether the run uses `task-read-only` instead of `task-write`.
+ * @property {boolean} write - Whether `--write` is present. It must be on the `task-ticket` line to authorize changes.
+ * @property {boolean} readOnly - Whether the request forbids changes, so no later flag can authorize them.
  * @property {string | null} model - The requested model, or null for the agy default.
  * @property {string | null} effort - The requested effort level, or null when the user gave none.
  * @property {string} taskText - The task text after the leading flags, verbatim; empty for a follow-up that only continues.
@@ -29,6 +30,7 @@ import { inLineage } from './session-links.mjs';
  * @property {string} conversationId - The agy conversation id.
  * @property {string} cwd - The working folder of the predecessor run, from which agy resumes the conversation.
  * @property {string | null} agyVersion - The agy version of the predecessor run, or null when it was not recorded.
+ * @property {boolean | null} write - Whether the predecessor run could change files, or null when it was not recorded. It authorizes nothing; the ticket output only names a difference.
  */
 
 /**
@@ -40,7 +42,7 @@ import { inLineage } from './session-links.mjs';
  * @typedef {object} TaskRequestFields
  * @property {'task'} kind - The job kind; status and result show it as rescue.
  * @property {'task-write' | 'task-read-only'} profile - The permission profile of the run.
- * @property {boolean} write - Whether the profile is `task-write`.
+ * @property {boolean} write - Whether `--write` on the `task-ticket` line authorizes the `task-write` profile.
  * @property {string | null} resume - The conversation id of a follow-up, or null for a fresh conversation.
  * @property {string | null} model - The requested model, or null.
  * @property {string | null} effort - The requested effort level, or null.
@@ -67,7 +69,7 @@ import { inLineage } from './session-links.mjs';
  *
  * Ticket views carry `source` ticket, the ticket state as `state` and the follow-up target in `followUp`.
  *
- * @typedef {import('./job-control.mjs').JobView & {cwd?: string | null}} RescueView
+ * @typedef {import('./job-control.mjs').JobView & {cwd?: string | null, write?: boolean | null}} RescueView
  */
 
 /**
@@ -82,6 +84,7 @@ import { inLineage } from './session-links.mjs';
  * @property {string} predecessorId - The newest job of that conversation in the workspace, whatever session owns it.
  * @property {string | null} cwd - The working folder of the predecessor run, or null when its view names none.
  * @property {string | null} agyVersion - The agy version of the predecessor run, or null.
+ * @property {boolean | null} write - Whether the predecessor run could change files, or null when its view does not tell.
  * @property {'idle' | 'driven' | 'held' | 'ticketed'} driver - The driver state of the conversation; only idle admits a follow-up.
  */
 
@@ -98,6 +101,7 @@ import { inLineage } from './session-links.mjs';
  * @property {string} ticketId - The drawn ticket id.
  * @property {string} mintedAt - The minting time, ISO 8601 in UTC.
  * @property {string} rawArguments - The raw rescue arguments.
+ * @property {boolean} writeOnlyInFile - Whether `--write` is a leading flag in the arguments file and is missing from the `task-ticket` line.
  */
 
 /**
@@ -115,9 +119,22 @@ export const TICKET_LIFETIME_MS = 10 * 60 * 1000;
 /** The grammar of the raw `/agy:rescue` arguments: the leading flags, then the task text verbatim. */
 export const rawGrammar = Object.freeze({
   values: { model: 'plain', effort: 'plain' },
-  flags: ['wait', 'background', 'resume', 'fresh'],
+  flags: ['wait', 'background', 'resume', 'fresh', 'write', 'read-only'],
   freeText: true,
 });
+
+const LATE_FLAG = new RegExp(String.raw`\s--(${[...rawGrammar.flags, ...Object.keys(rawGrammar.values)].join('|')})(?: [^\s-]\S*)?$`);
+
+/**
+ * Finds a rescue flag at the end of the task text, where it counts as text and not as an option.
+ *
+ * @param {string} taskText - The task text after the leading flags.
+ * @returns {string | null} The flag with its dashes, or null.
+ */
+export const lateFlag = (taskText) => {
+  const found = LATE_FLAG.exec(taskText.trimEnd())?.[1];
+  return found ? `--${found}` : null;
+};
 
 // INVARIANT: only a pending ticket and a consumed ticket without a job folder can still start a driver.
 const OUTSTANDING_TICKET_STATES = new Set(['awaiting-launch', 'launching']);
@@ -128,11 +145,8 @@ const refuse = (error, startReaper = false) => ({ ok: false, error, startReaper 
 /**
  * Parses the raw rescue arguments of the args file into flags and task text.
  *
- * `--read-only` is no raw flag: the rescue body adds it on the `task-ticket` line, so the args file
- * cannot widen or narrow the profile on its own.
- *
  * @param {string} text - The raw arguments, verbatim.
- * @returns {import('./args.mjs').ParseResult} The parsed TaskFlags without `readOnly`, or a usage error.
+ * @returns {import('./args.mjs').ParseResult} The parsed TaskFlags, or a usage error.
  */
 export const parseTaskArgs = (text) => {
   const parsed = parseRawArguments(text, rawGrammar);
@@ -145,6 +159,8 @@ export const parseTaskArgs = (text) => {
       background: options.background === true,
       resume: options.resume === true,
       fresh: options.fresh === true,
+      write: options.write === true,
+      readOnly: options['read-only'] === true,
       model: options.model ?? null,
       effort: options.effort ?? null,
       taskText,
@@ -179,6 +195,7 @@ const contextRefusal = (facts) => {
 const flagRefusal = (flags) => {
   if (flags.wait && flags.background) return usage('Pass --wait or --background, not both.');
   if (flags.resume && flags.fresh) return usage('Pass --resume or --fresh, not both.');
+  if (flags.write && flags.readOnly) return usage('Pass --write or --read-only, not both.');
   if (flags.effort !== null && !EFFORT_LEVELS.includes(flags.effort)) return usage(`--effort accepts ${EFFORT_LEVELS.join(', ')}.`);
   if (!flags.resume && flags.taskText.trim() === '') return usage('Give agy a task, or pass --resume to continue the last rescue conversation.');
   return null;
@@ -209,6 +226,7 @@ const followUpOf = (flags, candidate) => {
       conversationId: candidate.conversationId,
       cwd: candidate.cwd,
       agyVersion: candidate.agyVersion,
+      write: candidate.write,
     }),
   };
 };
@@ -218,9 +236,11 @@ const followUpOf = (flags, candidate) => {
  *
  * The validation refuses a delegated call, a call without a session id and a workspace that
  * contains the state root. It refuses `--wait` with `--background`, `--resume` with `--fresh`,
- * an effort outside `EFFORT_LEVELS`, a fresh request without task text and `--resume` without an
- * idle candidate. A refusal on a held conversation lease asks the caller to start the reaper.
- * Waiting is the default: only `--background` returns at once.
+ * `--write` with `--read-only`, an effort outside `EFFORT_LEVELS`, a fresh request without task
+ * text and `--resume` without an idle candidate. A refusal on a held conversation lease asks the
+ * caller to start the reaper. Waiting is the default: only `--background` returns at once. Reading
+ * is the default too: only `--write` on the `task-ticket` line authorizes changes, whatever an earlier run of
+ * the conversation could do.
  *
  * @param {TaskFlags} flags - The merged flags of the request.
  * @param {TaskFacts} facts - The session, workspace, candidate and ticket facts of the call.
@@ -229,10 +249,13 @@ const followUpOf = (flags, candidate) => {
 export const validateTaskRequest = (flags, facts) => {
   const refusal = contextRefusal(facts) ?? flagRefusal(flags);
   if (refusal) return refuse(refusal);
+  if (facts.writeOnlyInFile) {
+    return refuse(usage('The request starts with --write and the ticket line is missing --write. Nothing was started. Write access requires --write on the ticket line, where permission rules can see it. Start the rescue again.'));
+  }
   const target = followUpOf(flags, facts.candidate);
   if (target.refusal) return refuse(target.refusal, target.startReaper);
   const { followUp } = target;
-  const profile = flags.readOnly ? 'task-read-only' : 'task-write';
+  const profile = flags.write ? 'task-write' : 'task-read-only';
   return {
     ok: true,
     value: Object.freeze({
@@ -245,7 +268,7 @@ export const validateTaskRequest = (flags, facts) => {
       rawArguments: facts.rawArguments,
       model: flags.model,
       effort: flags.effort,
-      write: !flags.readOnly,
+      write: flags.write,
       resume: followUp?.conversationId ?? null,
       wait: !flags.background,
       profile,
@@ -305,6 +328,7 @@ export const resumeCandidate = (jobs, lineage, member = inLineage) => {
     predecessorId: predecessor.id,
     cwd: predecessor.cwd ?? null,
     agyVersion: predecessor.agyVersion ?? null,
+    write: predecessor.write ?? null,
     driver: driverOf(members),
   });
 };

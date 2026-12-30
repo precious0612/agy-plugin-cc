@@ -209,10 +209,15 @@ const conversationNotices = (input) => {
   ];
 };
 
+const unreadOutputNotices = ({ decodeFailures = 0, unknownEvents = 0, unknownStderrLines = 0 }) =>
+  Object.entries({ decode_failures: decodeFailures, unknown_events: unknownEvents, unknown_stderr_lines: unknownStderrLines })
+    .filter(([, count]) => count > 0)
+    .map(([id, count]) => notice(id, { count }));
+
 /**
  * Lists the notices that this module adds to a classification. A notice never changes the job state.
  *
- * The notices cover outside reads, unknown tools and fan-out in write tasks, a hidden outside
+ * The notices cover output of agy that the plugin could not read, outside reads, unknown tools and fan-out in write tasks, a hidden outside
  * write, overlaps, other changes, a missing drift record or census, the resume notice, an agy
  * version that differs from the predecessor's, a second-driver advisory and the permission decision.
  *
@@ -233,6 +238,7 @@ export const notices = (kind, input, outcome) => {
     ...writeTaskNotices(input, outcome),
     ...attributionNotices(input),
     ...conversationNotices(input),
+    ...unreadOutputNotices(input.runFacts),
     ...(commandErrors.length > 0 ? [notice('other_tool_error', { tool: commandErrors[0].tool, count: commandErrors.length })] : []),
     ...permission,
   ];

@@ -2,14 +2,19 @@
 /** @file Checks the launcher: id redraws on collisions, ticketed launches that meet an existing folder, the live entry and the request of a ticket. */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { readPromptTemplate, readSchema } from '../plugins/agy/scripts/lib/assets.mjs';
 import { ID_REDRAWS, launch } from '../plugins/agy/scripts/lib/launch.mjs';
+import { startReaper } from '../plugins/agy/scripts/lib/reaper.mjs';
 import { createExclusive, ensureWorkspace, openRoot } from '../plugins/agy/scripts/lib/state.mjs';
-import { SESSION, bRuntime, callsOf, namesIn, settleLeaks, useEnv } from './B-hermetic.test.mjs';
-import { COMPANION, alive, readJson, waitFor } from './runtime-fixture.mjs';
+import { SESSION, bRuntime, callsOf, killAll, namesIn, settleLeaks, useEnv } from './B-hermetic.test.mjs';
+import { fakeAgyEnv, makeTempDir } from './helpers.mjs';
+import { CALC_SOURCE, COMPANION, alive, leakedProcesses, readJson, waitFor } from './runtime-fixture.mjs';
 
 const WORKSPACE_KEY = 'repo-0000000000000000';
 
@@ -134,3 +139,103 @@ test('a worker whose kind handler throws before the terminal state still ends it
   assert.ok(await waitFor(() => !alive(result.workerPid), 15_000), 'the worker process ended');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
+
+const settleCommandProcesses = async (runtime, graceMs = 15_000) => {
+  const live = () => [...new Set([...runtime.workerPids, ...namesIn(runtime.argvDir).map(Number).filter(Number.isInteger)])].filter(alive);
+  await waitFor(() => live().length === 0, graceMs);
+  const left = live();
+  if (left.length === 0) return;
+  // WHY: another folder can share the same prefix in a recorded process's command line.
+  const folder = runtime.base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const namesFolder = new RegExp(String.raw`(?:^|[\s"'=])${folder}(?=$|[/\\\s"'])`);
+  const owned = leakedProcesses(runtime, left).filter(({ pid, commandLine }) => left.includes(pid) && namesFolder.test(commandLine));
+  killAll(owned);
+  await waitFor(() => owned.every(({ pid }) => !alive(pid)), 5000);
+  assert.deepEqual(left, [], 'all recorded processes ended');
+};
+
+/**
+ * Creates a linked path to the state root and records each started Node process's arguments.
+ *
+ * @param {import('node:test').TestContext} t - The test context.
+ * @returns {{base: string, stateRoot: string, env: Record<string, string>, record: string, argvDir: string, workerPids: number[]}} The runtime. Record the worker pid when launch returns it.
+ */
+const commandRuntime = (t) => {
+  let runtime;
+  const workerPids = [];
+  // WHY: check the recorded pids before the temporary folder and its records are removed.
+  t.after(() => (runtime ? settleCommandProcesses(runtime) : undefined));
+  const base = makeTempDir(t);
+  const data = join(base, 'data');
+  const link = join(base, 'linked');
+  const stateRoot = join(link, 'agy-inline', 'state');
+  const home = join(base, 'home');
+  const argvDir = join(base, 'argv');
+  const preload = join(base, 'record-argv.mjs');
+  mkdirSync(data);
+  symlinkSync(data, link, 'junction');
+  mkdirSync(home);
+  mkdirSync(argvDir);
+  writeFileSync(preload, [
+    "import { renameSync, writeFileSync } from 'node:fs';",
+    "import { join } from 'node:path';",
+    `const path = join(${JSON.stringify(argvDir)}, String(process.pid));`,
+    "writeFileSync(path + '.tmp', JSON.stringify(process.argv));",
+    "renameSync(path + '.tmp', path);",
+  ].join('\n'));
+  assert.equal(openRoot(stateRoot, { create: true }).ok, true);
+  assert.notEqual(realpathSync(stateRoot), stateRoot);
+  const env = fakeAgyEnv({
+    fixture: '1.5.20/review-schema-sp07',
+    extra: { HOME: home, USERPROFILE: home, FAKE_AGY_MODE: '', NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+  });
+  runtime = { base, stateRoot, env, record: argvDir, argvDir, workerPids };
+  return runtime;
+};
+
+test('command runtime cleanup reports and leaves a recorded process that names another folder', async (t) => {
+  const runtime = commandRuntime(t);
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)', `${runtime.base}-other`], { stdio: 'ignore' });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  try {
+    await once(child, 'spawn');
+    runtime.workerPids.push(child.pid);
+    await assert.rejects(settleCommandProcesses(runtime, 0), { code: 'ERR_ASSERTION', actual: [child.pid] });
+    assert.ok(alive(child.pid), 'the recorded process still lives');
+  } finally {
+    child.kill();
+    await closed;
+    runtime.workerPids.length = 0;
+  }
+});
+
+const companionLine = ([, script, ...args]) => [basename(script), ...args].join(' ');
+
+test('the worker command line keeps the supplied state root and ends with the job option', async (t) => {
+  const runtime = commandRuntime(t);
+  const repo = join(runtime.base, 'repo');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  const git = spawnSync('git', ['init', '-q', repo], { env: runtime.env, encoding: 'utf8' });
+  assert.ifError(git.error);
+  assert.equal(git.status, 0, git.stderr);
+  writeFileSync(join(repo, 'src', 'calc.js'), CALC_SOURCE);
+  const { jobId, jobDir, workerPid } = launch(launchRequestOf(t, { ...runtime, repo }));
+  runtime.workerPids.push(workerPid);
+  const argv = await waitFor(() => readJson(join(runtime.argvDir, String(workerPid))), 5000);
+  assert.ok(argv, 'the worker recorded its arguments');
+  assert.equal(companionLine(argv), `agy-companion.mjs worker --state-root ${runtime.stateRoot} --job ${jobId}`);
+  assert.ok(await waitFor(() => !alive(workerPid), 15_000), 'the worker ended');
+  const result = readJson(join(jobDir, 'result.json'));
+  assert.equal(result?.outcome.state, 'completed', result?.outcome.failureClass ?? 'the review wrote no result');
+});
+
+for (const [jobId, suffix] of [['review-reap-000001', ' --job review-reap-000001'], [null, '']]) {
+  test(`the reaper command line keeps the supplied state root ${jobId ? 'with a job' : 'without a job'}`, async (t) => {
+    const runtime = commandRuntime(t);
+    useEnv(t, runtime.env);
+    assert.equal(startReaper(runtime.stateRoot, WORKSPACE_KEY, jobId).started, true);
+    const recorded = await waitFor(() => namesIn(runtime.argvDir).find((name) => /^\d+$/.test(name)), 5000);
+    assert.ok(recorded, 'the reaper recorded its arguments');
+    assert.equal(companionLine(readJson(join(runtime.argvDir, recorded))), `agy-companion.mjs reap --state-root ${runtime.stateRoot} --workspace ${WORKSPACE_KEY}${suffix}`);
+  });
+}

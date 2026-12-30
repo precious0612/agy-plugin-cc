@@ -73,3 +73,16 @@ test('a reaper lease is stale after its age bound; other leases need a gone hold
   assert.equal(staleHolder(conversation, { ...facts, agySurvivor: true }), false, 'a surviving agy keeps its conversation');
   assert.equal(staleHolder(conversation, { ...facts, agySurvivor: false, liveEntry: true }), false, 'a live entry keeps the conversation');
 });
+
+test('an unknown agy process keeps all of its job leases', () => {
+  const facts = { holderAlive: false, jobTerminal: true, liveEntry: true, agySurvivor: false, ageMs: 1000 };
+  for (const name of ['run-1', 'write-slot', 'transfer-key', 'conversation-c']) {
+    const lease = { name, workspaceKey: 'w', holder: holder('a') };
+    const stale = name !== 'conversation-c';
+    assert.equal(staleHolder(lease, facts), stale, name);
+    assert.equal(staleHolder(lease, { ...facts, agyUnknown: false }), stale, name);
+    assert.equal(staleHolder(lease, { ...facts, agyUnknown: true }), false, name);
+  }
+  const reaper = { name: 'reaper', workspaceKey: 'w', holder: holder(null) };
+  assert.equal(staleHolder(reaper, { ...facts, agyUnknown: true, staleAfterMs: 500 }), true);
+});

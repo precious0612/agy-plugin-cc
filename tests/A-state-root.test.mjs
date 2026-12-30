@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkStateRootArgument, expectedDataName } from '../plugins/agy/scripts/lib/state.mjs';
+import { checkStateRootArgument } from '../plugins/agy/scripts/lib/state.mjs';
+import { makeTempDir } from './helpers.mjs';
 import { jobDirs, makeRuntime, runCompanion, settleJobs } from './runtime-fixture.mjs';
 
 const POSIX = process.platform !== 'win32';
@@ -34,12 +35,62 @@ test('the companion refuses the data folder of another plugin and leaves it unto
   assert.equal(existsSync(join(foreign, 'state')), false);
 });
 
-test('a cached plugin root implies the exact data-folder name of its marketplace', () => {
-  assert.deepEqual(expectedDataName('/u/.claude/plugins/cache/agy-plugins/agy/0.1.0'), { exact: 'agy-agy-plugins' });
-  assert.deepEqual(expectedDataName('/work/agy-plugin-cc/plugins/agy'), { prefix: 'agy-' });
+test('the state-root argument requires the exact marketplace data-folder name for cached plugins and the agy- prefix otherwise', () => {
   const cached = '/u/.claude/plugins/cache/agy-plugins/agy/0.1.0';
+  const local = '/work/agy-plugin-cc/plugins/agy';
   assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-agy-plugins/state', cached).ok, true);
   assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-other/state', cached).ok, false);
+  assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-agy-plugins-extra/state', cached).ok, false);
+  assert.equal(checkStateRootArgument('/u/elsewhere/agy-agy-plugins/state', cached).ok, false);
+  assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-other/state', local).ok, true);
+  assert.equal(checkStateRootArgument('/u/.claude/plugins/data/other-agy/state', local).ok, false);
+});
+
+test('the cached marketplace data-folder name replaces each punctuation character with a hyphen', () => {
+  const cached = '/u/.claude/plugins/cache/Market_12.test+lab/agy/0.1.0';
+  assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-Market_12-test-lab/state', cached).ok, true);
+  assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-Market_12.test+lab/state', cached).ok, false);
+});
+
+test('roots below plugins/cache require the marketplace name and data parent at any plugin depth', () => {
+  for (const root of [
+    '/u/.claude/plugins/cache/market/other/0.1.0',
+    '/u/.claude/plugins/cache/market/agy/0.1.0/nested',
+  ]) {
+    assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-market/state', root).ok, true, root);
+    assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-other/state', root).ok, false, root);
+    assert.equal(checkStateRootArgument('/u/elsewhere/agy-market/state', root).ok, false, root);
+  }
+});
+
+test('a cache outside plugins still requires the exact marketplace data-folder name', () => {
+  const cached = '/u/seed/cache/market/agy/0.1.0';
+  assert.equal(checkStateRootArgument('/u/shared/agy-market/state', cached).ok, true);
+  assert.equal(checkStateRootArgument('/u/shared/agy-other/state', cached).ok, false);
+});
+
+test('nested plugin caches use the last complete plugins/cache pair', () => {
+  const outer = '/u/.claude/plugins/cache/outer/agy/1';
+  const inner = `${outer}/plugins/cache/inner/agy`;
+  for (const root of [inner, `${inner}/plugins/cache/incomplete`]) {
+    assert.equal(checkStateRootArgument(`${outer}/plugins/data/agy-inner/state`, root).ok, true, root);
+    assert.equal(checkStateRootArgument('/u/.claude/plugins/data/agy-outer/state', root).ok, false, root);
+  }
+});
+
+test('a root ending in an agy cache uses that marketplace and its own data-parent rule', (t) => {
+  const base = makeTempDir(t);
+  const plugins = join(base, 'plugins');
+  const outer = join(plugins, 'cache', 'outer.market', 'tool', '1');
+  const seedCache = join(outer, 'seed', 'cache', 'inner', 'agy', '0.1.7');
+  const pluginCache = join(outer, 'plugins', 'cache', 'inner', 'agy', '0.1.7');
+  const outerData = join(plugins, 'data');
+  assert.deepEqual([
+    checkStateRootArgument(join(outerData, 'agy-inner', 'state'), seedCache).ok,
+    checkStateRootArgument(join(outerData, 'agy-outer-market', 'state'), seedCache).ok,
+    checkStateRootArgument(join(outer, 'plugins', 'data', 'agy-inner', 'state'), pluginCache).ok,
+    checkStateRootArgument(join(outerData, 'agy-inner', 'state'), pluginCache).ok,
+  ], [true, false, true, false]);
 });
 
 test('the companion creates the state root with mode 0700 and its marker', { skip: !POSIX }, async (t) => {

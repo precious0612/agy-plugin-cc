@@ -9,7 +9,7 @@ import process from 'node:process';
 import { PLUGIN_ROOT } from '../assets.mjs';
 import { canonicalSessionId } from '../session-links.mjs';
 import { readStartRecords } from '../state-sessions.mjs';
-import { checkStateRootArgument, openRoot, probeWritable } from '../state.mjs';
+import { checkStateRootArgument, isWriteRefused, openRoot, probeWritable } from '../state.mjs';
 
 /**
  * The argv grammar and the entry of one subcommand handler module.
@@ -25,8 +25,7 @@ import { checkStateRootArgument, openRoot, probeWritable } from '../state.mjs';
  * @typedef {{type: string, message: string, missing?: boolean, reason?: string}} CommandError
  */
 
-/** The companion entry script that workers and reapers run. */
-export const COMPANION_ENTRY = join(PLUGIN_ROOT, 'scripts', 'agy-companion.mjs');
+export { COMPANION_ENTRY } from '../assets.mjs';
 
 /** The value flags that the public subcommands with raw arguments accept. */
 export const COMMON_VALUES = Object.freeze({ 'state-root': 'path', session: 'text', args: 'text', 'args-file': 'path' });
@@ -100,7 +99,7 @@ export const fail = (json, error, { inject = false } = {}) => {
     return 0;
   }
   if (json) process.stdout.write(`${JSON.stringify({ ok: false, error })}\n`);
-  // WHY: Claude reads stdout to decide the sandbox retry, so that error goes there in text mode too.
+  // WHY: a sandbox stop explains a choice of the user, so it goes to stdout, which Claude shows, in text mode too.
   else if (error.type === 'sandbox_retry') process.stdout.write(`${error.message}\n`);
   else process.stderr.write(`${error.type}: ${error.message}\n`);
   return 1;
@@ -226,6 +225,9 @@ export const pruneInbox = (stateRoot, nowMs) => {
 export const readArguments = (options, env = process.env) => {
   if (options.args !== undefined && options['args-file'] !== undefined) return refusal('Pass --args or --args-file, not both.');
   if (options['args-file'] === undefined) return { ok: true, text: options.args ?? '', path: null };
+  // WHY: the read of an arguments file also removes it and old files of the inbox, so the folder must be the one of this plugin first.
+  const checked = checkStateRootArgument(options['state-root'], PLUGIN_ROOT);
+  if (!checked.ok) return checked;
   return readArgsFile(options['args-file'], acceptedFolders(options['state-root'], sessionOf(options.session, env)));
 };
 
@@ -236,14 +238,19 @@ export const readArguments = (options, env = process.env) => {
  *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} [env] - The environment of the call, for the session id of the scratchpad.
+ * @param {{deferRefusedWrite?: boolean}} [mode] - Whether an arguments file may remain when cleanup is refused.
  * @returns {{text: string} | {error: CommandError}} The raw text, or a usage error.
  */
-export const rawArgumentsOf = (options, env = process.env) => {
+export const rawArgumentsOf = (options, env = process.env, { deferRefusedWrite } = {}) => {
   const read = readArguments(options, env);
   if (!read.ok) return { error: read.error };
   if (read.path) {
-    unlinkSync(read.path);
-    pruneInbox(options['state-root'], Date.now());
+    try {
+      unlinkSync(read.path);
+      pruneInbox(options['state-root'], Date.now());
+    } catch (error) {
+      if (!deferRefusedWrite || !isWriteRefused(error)) throw error;
+    }
   }
   return { text: read.text };
 };

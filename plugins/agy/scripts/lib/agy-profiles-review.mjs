@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @file Holds the `review-read-only` permission profile: its fixed overlay rules, its expected facts and its request table, without effects. */
 
+import { ruleSummary } from './agy-tools.mjs';
+
 const BASE_DENY = Object.freeze(['mcp(*)', 'execute_url(*)', 'unsandboxed(*)']);
-const WEB = Object.freeze(['read_url(*)']);
 const EMPTY = Object.freeze([]);
 const SAVED_PERMISSION_MODES = Object.freeze(['always-proceed', 'proceed-in-sandbox']);
 
 const rules = (sandbox) => Object.freeze({
-  allow: WEB,
   ask: EMPTY,
   deny: Object.freeze(['write_file(*)', ...(sandbox ? [] : ['command(*)']), ...BASE_DENY]),
 });
@@ -39,19 +39,27 @@ const REQUEST_TABLE = Object.freeze({
 export const reviewProfile = Object.freeze({
   name: 'review-read-only',
   /**
-   * Converts asks to denies because print mode cannot collect approval.
+   * Restricts the user's own permissions to what a read-only job needs, and grants nothing that the user did not allow.
+   *
+   * Of the user's allow rules only the web read rules stay, because the others can start an action
+   * with an effect. Asks become denies, because print mode cannot collect an approval.
    *
    * @param {import('./agy-profiles.mjs').UserLists} userLists - The user's permission lists.
-   * @param {{commandMode?: string}} [options] - The selected mode.
+   * @param {{commandMode?: string, extraCommandDeny?: readonly string[]}} [options] - The selected mode and any selective denies.
    * @returns {object} The session overlay.
    */
-  overlay: ({ deny = [], ask = [] }, options) => {
+  overlay: ({ allow = [], deny = [], ask = [] }, options) => {
     const { toolPermission, permissions } = policyOf(options);
+    const extraCommandDeny = options?.commandMode === 'sandboxed' ? options.extraCommandDeny ?? EMPTY : EMPTY;
     return Object.freeze({
       agentMode: '',
       toolPermission,
       allowNonWorkspaceAccess: false,
-      permissions: Object.freeze({ ...permissions, deny: Object.freeze([...new Set([...permissions.deny, ...deny, ...ask])]) }),
+      permissions: Object.freeze({
+        ...permissions,
+        allow: Object.freeze([...new Set(allow)].filter((rule) => ruleSummary(rule).action === 'read_url')),
+        deny: Object.freeze([...new Set([...permissions.deny, ...deny, ...ask, ...extraCommandDeny])]),
+      }),
     });
   },
   /**

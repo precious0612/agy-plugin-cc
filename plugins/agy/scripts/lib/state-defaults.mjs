@@ -9,17 +9,17 @@ import { runCapture } from './process.mjs';
 import { SCHEMA_VERSION, readRecord, writeAtomic } from './state.mjs';
 
 /** The value of each plugin default while setup has written no file for it. */
-export const CODE_DEFAULTS = Object.freeze({ 'max-parallel': 3, 'update-hold': false, 'conversation-cleanup': false });
+export const CODE_DEFAULTS = Object.freeze({ 'max-parallel': 3, 'update-hold': false });
 
 /**
- * One plugin default, `state/defaults/<name>.json`, where `<name>` is max-parallel, update-hold or conversation-cleanup.
+ * One plugin default, `state/defaults/<name>.json`, where `<name>` is max-parallel or update-hold.
  *
  * Setup is the only writer. It writes the whole file through an atomic replace without a prior
  * read, so concurrent setups lose no update and the later write of one default wins.
  *
  * @typedef {object} DefaultRecord
  * @property {number} schemaVersion - The record schema version.
- * @property {number | boolean} value - The run budget from 1 to 3 for max-parallel; a boolean for update-hold and conversation-cleanup.
+ * @property {number | boolean} value - The run budget from 1 to 3 for max-parallel; a boolean for update-hold.
  */
 
 /**
@@ -85,7 +85,7 @@ export const readDefaults = (stateRoot) => {
  * Writes one defaults file whole through an atomic replace, without a prior read.
  *
  * @param {string} stateRoot - The opened, writable state root.
- * @param {string} name - The default name: max-parallel, update-hold or conversation-cleanup.
+ * @param {string} name - The default name: max-parallel or update-hold.
  * @param {number | boolean} value - The value; an integer from 1 to 3 for max-parallel, a boolean otherwise.
  * @returns {DefaultRecord} The record that the file now holds.
  * @throws {Error} When the name is not a default or the value is out of its range.

@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PROFILES, overlay as dispatchOverlay } from '../plugins/agy/scripts/lib/agy-profiles.mjs';
+import { PROFILES, hasOverlay, overlay as dispatchOverlay } from '../plugins/agy/scripts/lib/agy-profiles.mjs';
+import { confirm } from '../plugins/agy/scripts/lib/agy-profiles-confirm.mjs';
 import { reviewProfile } from '../plugins/agy/scripts/lib/agy-profiles-review.mjs';
 import { SEED_FIXED_DENY, seedProfile } from '../plugins/agy/scripts/lib/agy-profiles-seed.mjs';
 import {
@@ -54,46 +55,40 @@ const runSpec = (overrides = {}) => ({
 
 const fixtureInit = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8')).stream.find((event) => event.event === 'init').init;
 
-test('IT3-O17 (a): the task-write overlay copies the user allow rules and adds none of its own', () => {
-  assert.deepEqual(taskWriteProfile.overlay(USER), {
-    agentMode: 'accept-edits',
-    toolPermission: 'proceed-in-sandbox',
-    allowNonWorkspaceAccess: false,
-    permissions: { allow: USER.allow, ask: USER.ask, deny: USER.deny },
-  });
-  assert.deepEqual(taskWriteProfile.overlay({ deny: [] }).permissions, { allow: [], ask: [], deny: [] }, 'the plugin adds no rule');
-  forAll(200, 31, (random) => {
-    const list = () => Array.from({ length: Math.floor(random() * 5) }, () => `command(${randomString(random, 'abc *', 6)})`);
-    const lists = { allow: list(), ask: list(), deny: list() };
-    assert.deepEqual(taskWriteProfile.overlay(lists), {
-      agentMode: 'accept-edits',
-      toolPermission: 'proceed-in-sandbox',
-      allowNonWorkspaceAccess: false,
-      permissions: lists,
-    }, 'the lists pass unchanged, duplicates and order included');
-  });
+test('IT3-O17 (a): a write task gets no settings overlay, whatever rules the user has', () => {
+  assert.equal(taskWriteProfile.overlay(USER), null);
+  assert.equal(hasOverlay('task-write'), false);
+  for (const name of ['review-read-only', 'task-read-only', 'transfer-seed']) assert.equal(hasOverlay(name), true, name);
 });
 
-test('IT3 check Run arguments: task-write overlay and pinned flags; no forbidden flag', () => {
+test('IT3 check Run arguments: a write task pins accept-edits, no settings and no sandbox choice; no forbidden flag', () => {
   const argv = buildArgv(runSpec({ effort: 'high' }));
   const modeAt = argv.indexOf('--mode');
-  assert.deepEqual(argv.slice(modeAt, modeAt + 3), ['--mode', 'accept-edits', '--sandbox']);
+  assert.deepEqual(argv.slice(modeAt, modeAt + 2), ['--mode', 'accept-edits']);
   assert.ok(argv.indexOf('--disable-slash-commands') < modeAt, 'the profile flags follow --disable-slash-commands');
-  for (const flag of ['--settings', '--disable-slash-commands', '--print-timeout', '--log-file']) assert.ok(argv.includes(flag), flag);
+  for (const flag of ['--disable-slash-commands', '--print-timeout', '--log-file']) assert.ok(argv.includes(flag), flag);
   assert.deepEqual(argv.slice(argv.indexOf('--effort'), argv.indexOf('--effort') + 2), ['--effort', 'high']);
-  for (const flag of FORBIDDEN) assert.ok(!argv.includes(flag), flag);
+  for (const flag of [...FORBIDDEN, '--settings', '--sandbox']) assert.ok(!argv.includes(flag), flag);
   assert.ok(!argv.join(' ').includes('--mode auto'));
-  assert.deepEqual(taskWriteProfile.argv(runSpec()), ['--mode', 'accept-edits', '--sandbox']);
+  assert.deepEqual(taskWriteProfile.argv(runSpec()), ['--mode', 'accept-edits']);
+  const readOnly = buildArgv(runSpec({ permissionProfile: 'task-read-only' }));
+  assert.equal(readOnly[readOnly.indexOf('--settings') + 1], '/job/profile.json', 'a restricting profile passes its overlay');
 });
 
-test('IT3-O3: write init expects proceed-in-sandbox across supported versions', () => {
+test('IT3-O3: a write task runs under every permission mode of the user but strict', () => {
   for (const version of ['1.5.25', '1.5.32']) {
     const expected = taskWriteProfile.expectations(version);
     assert.equal(expected.version, version);
-    assert.equal(expected.permissionMode, 'proceed-in-sandbox');
-    assert.deepEqual(expected.conflictModes, ['strict', 'always-proceed']);
+    assert.equal(expected.permissionMode, null);
+    assert.deepEqual(expected.conflictModes, ['strict']);
   }
-  assert.equal(fixtureInit('1.5.25/task-write-sandbox-sp13').permission_mode, taskWriteProfile.expectations('1.5.25').permissionMode);
+  const verdict = (permissionMode) =>
+    confirm({ profile: 'task-write', cwd: '/repo' }, null, { cwd: '/repo', permissionMode, conversationId: 'c', agent: null, schemaAccepted: false }, runSpec());
+  for (const mode of [fixtureInit('1.5.25/task-write-sandbox-sp13').permission_mode, 'request-review', 'always-proceed', 'accept-edits']) {
+    assert.deepEqual(verdict(mode), { ok: true, problems: [], savedPermission: null }, mode);
+  }
+  assert.equal(verdict('strict').ok, false);
+  assert.equal(verdict('strict').savedPermission, 'strict');
   assert.ok(!taskReadOnlyProfile.argv(runSpec()).includes('--sandbox'), 'the denied read-only mode omits the sandbox flag');
 });
 
@@ -118,8 +113,7 @@ test('task expectations: no probe, no agent, the workspace root and the resumed 
   }
 });
 
-test('saved modes are accepted only for denied read-only tasks', () => {
-  assert.ok(taskWriteProfile.expectations('1.5.25').conflictModes.includes('always-proceed'));
+test('a denied read-only task accepts the saved modes that its deny rules hold in check', () => {
   assert.deepEqual(taskReadOnlyProfile.expectations('1.5.25').acceptedModes, ['always-proceed', 'proceed-in-sandbox']);
   assert.deepEqual(taskReadOnlyProfile.expectations('1.5.25').conflictModes, ['strict']);
   assert.deepEqual(taskReadOnlyProfile.expectations('1.5.32', { commandMode: 'sandboxed' }).conflictModes, ['strict', 'always-proceed']);
@@ -130,7 +124,14 @@ test('IT3-O18 (a): task-read-only builds the review overlay with the user deny r
   assert.deepEqual(taskReadOnlyProfile.overlay(USER), reviewProfile.overlay(USER));
   const built = taskReadOnlyProfile.overlay(USER);
   assert.deepEqual(built.permissions.deny.slice(-3), [...USER.deny, ...USER.ask]);
-  assert.deepEqual(built.permissions.allow, ['read_url(*)']);
+  assert.deepEqual(built.permissions.allow, ['read_url(github.com)'], 'only the web read rules of the user stay');
+  assert.deepEqual(taskReadOnlyProfile.overlay({ deny: [] }).permissions.allow, [], 'the plugin grants nothing');
+  forAll(200, 31, (random) => {
+    const actions = ['command', 'read_url', 'write_file', 'mcp', 'unsandboxed'];
+    const allow = Array.from({ length: Math.floor(random() * 6) }, () => `${actions[Math.floor(random() * actions.length)]}(${randomString(random, 'abc*', 6)})`);
+    const kept = taskReadOnlyProfile.overlay({ allow }).permissions.allow;
+    assert.deepEqual(kept, [...new Set(allow.filter((rule) => rule.startsWith('read_url(')))]);
+  });
   assert.deepEqual(taskReadOnlyProfile.argv(runSpec({ permissionProfile: 'task-read-only', effort: 'low' })), ['--effort', 'low']);
   assert.deepEqual(taskReadOnlyProfile.argv(runSpec({ permissionProfile: 'task-read-only' })), []);
   const table = taskReadOnlyProfile.requestTable();

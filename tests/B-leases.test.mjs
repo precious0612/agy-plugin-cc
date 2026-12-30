@@ -65,7 +65,7 @@ const writeRecord = (path, value, atMs) => {
 };
 
 /**
- * Writes 51 terminal review folders of one workspace, the oldest last, as finished workers leave them.
+ * Writes 51 terminal review folders of one workspace, the oldest last.
  *
  * @param {string} stateRoot - The opened state root.
  * @param {number} nowMs - The time of the prune.

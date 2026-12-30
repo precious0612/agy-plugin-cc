@@ -21,7 +21,7 @@ import { toolClass } from './agy-tools.mjs';
  *
  * @typedef {object} ProfilePart
  * @property {string} name - The profile name.
- * @property {(userLists: UserLists, options?: object) => object} overlay - Builds the settings overlay.
+ * @property {(userLists: UserLists, options?: object) => object | null} overlay - Builds the settings overlay, or gives null for a profile that runs under the user's own settings.
  * @property {(version: string, options?: object) => object} expectations - Names the expected probe and init facts per agy version.
  * @property {() => object} requestTable - Returns the print-mode request table.
  * @property {(runSpec: import('./backend.mjs').RunSpec) => string[]} argv - Returns the agy flags that the profile pins.
@@ -54,10 +54,19 @@ const partOf = (name) => {
  * @param {string} name - The profile name.
  * @param {UserLists} userLists - The user's lists of the same settings read.
  * @param {Partial<import('./backend.mjs').RunSpec>} [runSpec] - The RunSpec, for the selected read-only command mode.
- * @returns {object} The overlay.
+ * @returns {object | null} The overlay, or null for a profile that runs under the user's own settings.
  * @throws {Error} When the profile does not exist.
  */
 export const overlay = (name, userLists, runSpec = {}) => partOf(name).overlay(userLists, runSpec);
+
+/**
+ * Tells whether a profile restricts the run with a settings overlay.
+ *
+ * @param {string} name - The profile name.
+ * @returns {boolean} False for a profile that runs under the user's own settings.
+ * @throws {Error} When the profile does not exist.
+ */
+export const hasOverlay = (name) => overlay(name, { allow: [], ask: [], deny: [] }) !== null;
 
 /**
  * Names the facts that the probe and the init event must show for a profile.

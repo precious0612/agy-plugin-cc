@@ -332,16 +332,18 @@ const shellTimeoutOf = (envTimeout) => {
  *
  * The slice stays below the shell timeout of the host, so a foreground call ends before the host
  * moves it to the background. The total wait spans several calls; each call waits at most one slice.
+ * A call that the host runs in the background has no shell timeout, so its slice is the whole wait.
  *
  * @param {string | undefined} envTimeout - The raw BASH_DEFAULT_TIMEOUT_MS value of the companion's environment.
  * @param {number} totalMs - The total wait of this call, coerced from `--timeout-ms`.
  * @param {number} waitedMs - The milliseconds that this call has waited so far.
+ * @param {boolean} [whole] - Whether this call waits the whole time.
  * @returns {WaitSlice} The bounds of the call at that point.
  */
-export const waitSlice = (envTimeout, totalMs, waitedMs) => {
+export const waitSlice = (envTimeout, totalMs, waitedMs, whole = false) => {
   const shell = shellTimeoutOf(envTimeout);
-  const slice = Math.max(SLICE_FLOOR_MS, Math.min(SLICE_CAP_MS, shell - SLICE_MARGIN_MS));
   const total = Math.max(0, totalMs);
+  const slice = whole ? total : Math.max(SLICE_FLOOR_MS, Math.min(SLICE_CAP_MS, shell - SLICE_MARGIN_MS));
   const waited = Math.max(0, waitedMs);
   const callMs = Math.min(slice, total);
   const totalSpent = waited >= total;

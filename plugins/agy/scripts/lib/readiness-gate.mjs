@@ -43,9 +43,16 @@ const withoutTrailingSlashes = (path) => (path.length > 1 && path.endsWith('/') 
 // exclusion entry and stands the gate down.
 const GLOB_CHARACTER = /[*?[]/;
 
-const beforeFirstGlob = (path) => {
+/**
+ * Returns the part of a settings path before its first segment with a glob character.
+ *
+ * @param {string} path - The settings path.
+ * @param {string} [separator] - The native path separator, when the path can also use it.
+ * @returns {string} The fixed prefix, or the whole path if it has no glob.
+ */
+export const beforeFirstGlob = (path, separator = '/') => {
   const at = path.search(GLOB_CHARACTER);
-  return at < 0 ? path : path.slice(0, path.lastIndexOf('/', at) + 1);
+  return at < 0 ? path : path.slice(0, Math.max(path.lastIndexOf('/', at), path.lastIndexOf(separator, at)) + 1);
 };
 
 const comparable = (path) => {
