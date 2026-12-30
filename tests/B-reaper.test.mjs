@@ -335,7 +335,8 @@ for (const owner of [null, 'worker', 'reaper']) {
     for (const lease of leases) {
       assert.ok(takeLease(original.stateRoot, lease, { jobId, reaperId: null, sessionId: null, workspaceKey: KEY, holder: worker }).taken);
     }
-    cpSync(original.stateRoot, runtime.stateRoot, { recursive: true });
+    // Use the filtered copy path to preserve directory modes on Node 22.
+    cpSync(original.stateRoot, runtime.stateRoot, { recursive: true, filter: () => true });
     const dir = join(runtime.stateRoot, 'workspaces', KEY, 'jobs', jobId);
     for (let pass = 0; pass < 4; pass += 1) {
       const run = reap(runtime, KEY, jobId);
