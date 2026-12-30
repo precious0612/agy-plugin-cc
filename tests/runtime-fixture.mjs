@@ -108,17 +108,27 @@ export const waitFor = async (condition, boundMs) => {
 };
 
 /**
- * Tells whether a process is alive.
+ * Checks liveness with signal 0 and checks for an exited process on Linux.
  *
  * @param {number} pid - The process id.
- * @returns {boolean} True when the process exists.
+ * @returns {boolean} True when signal 0 succeeds and Linux state does not show an exit or disappearance, or when signal 0 reports EPERM.
  */
 export const alive = (pid) => {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return error.code === 'EPERM';
+  }
+  if (process.platform !== 'linux') return true;
+
+  // WHY: signal 0 succeeds for an exited process that still has a /proc entry.
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = stat.lastIndexOf(')');
+    const state = close === -1 ? '' : stat.charAt(close + 2);
+    return state !== 'Z' && state !== 'X';
+  } catch (error) {
+    return error.code !== 'ENOENT' && error.code !== 'ESRCH';
   }
 };
 

@@ -137,6 +137,7 @@ test('IT3 check Process identity: on Linux a zombie whose parent never collects 
     }
   };
   assert.ok(await waitFor(() => zombieState() === 'Z', 5000), 'the background child became a zombie');
+  assert.equal(alive(zombie), false, 'the runtime helper counts the zombie as ended');
   assert.deepEqual(await readIdentity(zombie), { status: 'gone' });
   const listed = (await census('linux')).entries.find((entry) => entry.identity.pid === zombie);
   assert.equal(listed, undefined, 'the census leaves the zombie out');
