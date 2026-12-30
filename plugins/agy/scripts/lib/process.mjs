@@ -3,7 +3,7 @@
 /** @file Provides the process mechanism under the portability rules, with no knowledge of agy. */
 
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readlinkSync } from 'node:fs';
 import { readFile, readdir, readlink, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import process from 'node:process';
@@ -61,20 +61,30 @@ export const runCapture = (command, args, { env, timeoutMs, cwd }) => {
 const probe = (target) => {
   try {
     process.kill(target, 0);
-    return true;
+    return 'permitted';
   } catch (error) {
     // WHY: kill(2) reports EPERM for a live process of another user, so only ESRCH proves it gone.
-    return error.code === 'EPERM';
+    return error?.code === 'ESRCH' ? null : 'unknown';
   }
 };
 
 /**
  * Tells whether a process is alive.
  *
+ * On Linux, an exit state counts only with at most one thread and when /proc/self names this process.
+ *
  * @param {number} pid - The process id.
- * @returns {boolean} True when the process exists, a process without signal permission included.
+ * @returns {boolean} False for an invalid pid, ESRCH from signal 0, or a confirmed Linux exit.
  */
-export const pidAlive = (pid) => Number.isInteger(pid) && pid > 0 && probe(pid);
+export const pidAlive = (pid) => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const result = probe(pid);
+  if (result !== 'permitted' || process.platform !== 'linux') return Boolean(result);
+  const status = linuxExitStatus(pid);
+  if (status !== 'missing') return status !== 'exited';
+  // WHY: /proc can be missing even when the process is still alive.
+  return Boolean(probe(pid));
+};
 
 /**
  * Tells whether any process of a process group is alive.
@@ -84,7 +94,7 @@ export const pidAlive = (pid) => Number.isInteger(pid) && pid > 0 && probe(pid);
  * @param {number} pgid - The process group id.
  * @returns {boolean} True when a member of the group exists.
  */
-export const groupAlive = (pgid) => Number.isInteger(pgid) && pgid > 0 && probe(POSIX ? -pgid : pgid);
+export const groupAlive = (pgid) => Number.isInteger(pgid) && pgid > 0 && Boolean(probe(POSIX ? -pgid : pgid));
 
 /**
  * Sends a signal to every process of a process group.
@@ -149,7 +159,7 @@ const LINUX_TICKS_PER_SECOND = 100;
 const MAC_START_PRECISION_MS = 1000;
 // WHY: a start time carries the 10 ms tick of the start ticks plus the 10 ms resolution of /proc/uptime in the boot epoch.
 const LINUX_START_PRECISION_MS = 20;
-// WHY: a zombie (Z) or dead (X) process has exited and only waits for its parent to collect its status, so no signal or read reaches a live process there.
+// These states can describe an exited main thread while other threads still run.
 const LINUX_EXITED_STATES = Object.freeze(new Set(['Z', 'X']));
 const LSTART = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*?)\s*$/;
 // WHY: the C locale pins the English month and weekday names of lstart, which the identity text and the date parse rely on.
@@ -248,10 +258,29 @@ const exeName = async (pid) => {
   }
 };
 
-const linuxExited = async (pid) => {
-  const text = await readText(`/proc/${pid}/stat`);
-  const close = text?.lastIndexOf(')') ?? -1;
-  return close !== -1 && LINUX_EXITED_STATES.has(text.charAt(close + 2));
+const linuxExitStatus = (pid) => {
+  let text;
+  try {
+    text = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch (error) {
+    return error.code === 'ENOENT' || error.code === 'ESRCH' ? 'missing' : null;
+  }
+
+  const open = text.indexOf('(');
+  const close = text.lastIndexOf(')');
+  if (open === -1 || close <= open || text.charAt(close + 1) !== ' ') return null;
+  const fields = text.slice(close + 2);
+  const state = fields.match(/^[A-Za-z](?=\s)/)?.[0];
+  if (!LINUX_EXITED_STATES.has(state)) return null;
+  const threads = fields.split(/\s+/, 18)[17]; // Field 20, counting from state at field 3.
+  if (threads !== '0' && threads !== '1') return null;
+
+  try {
+    // WHY: /proc can belong to another PID namespace.
+    return readlinkSync('/proc/self') === String(process.pid) ? 'exited' : null;
+  } catch {
+    return null;
+  }
 };
 
 const linuxRead = async (pid, boot) => {
@@ -356,10 +385,9 @@ const readIdentityOnce = async (pid) => {
   const found = await identity(pid);
   if (found) return { status: 'live', identity: found };
   // WHY: the identity readers return nothing both for a gone pid and for a failed tool run, so a signal-0 probe tells the two apart.
-  if (!pidAlive(pid)) return GONE;
+  if (!probe(pid)) return GONE;
   // WHY: the /proc reader skips the processes of other users, which the plugin never records, so such a pid names another process.
-  // WHY: a zombie still answers the signal-0 probe, but it has exited, so its pid holds no live process.
-  if (process.platform === 'linux' && (!(await ownedByUser(pid)) || (await linuxExited(pid)))) return GONE;
+  if (process.platform === 'linux' && (!(await ownedByUser(pid)) || linuxExitStatus(pid) === 'exited')) return GONE;
   return UNREADABLE;
 };
 
