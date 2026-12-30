@@ -161,7 +161,7 @@ test('T3: a cancel during an open run_command step of a write task ends cancelle
   assert.deepEqual([result.slot, ...outcomeOf(result)], ['6', 'cancelled', null]);
   assert.deepEqual([result.supervision.stop.trigger, result.supervision.stop.signals[0].signal], ['cancel', 'SIGINT']);
   assert.deepEqual(readJson(join(dir, 'drain.json')).survivors, []);
-  assert.equal(alive(survivor), false, 'the tool command that outlived agy ended');
+  assert.ok(await waitFor(() => !alive(survivor), 5000), 'the tool command that outlived agy ended');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 

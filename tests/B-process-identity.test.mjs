@@ -3,9 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
-import { census, commandLine, identity, killTreeIfSame, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
+import { census, commandLine, groupAlive, identity, killTreeIfSame, pidAlive, readIdentity, signalGroupIfSame } from '../plugins/agy/scripts/lib/process.mjs';
 import { alive, waitFor } from './runtime-fixture.mjs';
 
 const POSIX = process.platform !== 'win32';
@@ -117,6 +118,98 @@ test('IT3 check Process identity: the census start time of a new child lies with
   assert.ok(listed.startedAtMs >= low && listed.startedAtMs <= high, `startedAtMs is ${listed.startedAtMs - before} ms after the spawn began; the precision is ${listed.startPrecisionMs} ms`);
 });
 
+test('pidAlive checks Linux process state and confirms a missing stat file', (t) => {
+  const pid = 123;
+  const path = `/proc/${pid}/stat`;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const statLine = (state, threads = 1) =>
+    `${pid} (worker ) with spaces) ${state} 1 2 3 0 -1 0 0 0 0 0 0 0 0 0 20 0 ${threads} 0 12345`;
+  const cases = [
+    ...['R', 'S', 'D', 'T', 't'].map((state) => ({ name: `living state ${state}`, text: statLine(state), alive: true })),
+    { name: 'Z with one thread', text: statLine('Z'), readsSelf: true, alive: false },
+    { name: 'Z with zero threads', text: statLine('Z', 0), readsSelf: true, alive: false },
+    { name: 'X with zero threads', text: statLine('X', 0), readsSelf: true, alive: false },
+    { name: 'Z with two threads', text: statLine('Z', 2), alive: true },
+    { name: 'Z without a thread count', text: statLine('Z').split(' ').slice(0, -3).join(' '), alive: true },
+    { name: 'Z with an unreadable thread count', text: statLine('Z', '?'), alive: true },
+    { name: 'Z with a different /proc/self PID', text: statLine('Z'), selfTarget: String(process.pid + 1), readsSelf: true, alive: true },
+    { name: 'Z with an unreadable /proc/self', text: statLine('Z'), selfError: 'ENOENT', readsSelf: true, alive: true },
+    { name: 'empty stat file', text: '', alive: true },
+    { name: 'stat file without parentheses', text: statLine('Z').replace('(worker ) with spaces)', 'worker'), alive: true },
+    { name: 'stat file without a state', text: `${pid} (worker)`, alive: true },
+    ...['EACCES', 'EMFILE', 'EPERM'].map((code) => ({ name: `stat read reports ${code}`, readError: code, alive: true })),
+    { name: 'ENOENT and a successful second signal', readError: 'ENOENT', signals: [null, null], alive: true },
+    { name: 'ENOENT and EPERM on the second signal', readError: 'ENOENT', signals: [null, 'EPERM'], alive: true },
+    { name: 'ENOENT and EINVAL on the second signal', readError: 'ENOENT', signals: [null, 'EINVAL'], alive: true },
+    { name: 'ENOENT and ESRCH on the second signal', readError: 'ENOENT', signals: [null, 'ESRCH'], alive: false },
+    { name: 'ESRCH on the stat read and second signal', readError: 'ESRCH', signals: [null, 'ESRCH'], alive: false },
+    { name: 'EACCES on the first signal', signals: ['EACCES'], readsStat: false, alive: true },
+    { name: 'EPERM on the first signal', signals: ['EPERM'], readsStat: false, alive: true },
+    { name: 'ESRCH on the first signal', signals: ['ESRCH'], readsStat: false, alive: false },
+    { name: 'successful signal on macOS', platform: 'darwin', readsStat: false, alive: true },
+  ];
+
+  let signalErrors;
+  let statText;
+  let statError;
+  let selfTarget;
+  let selfError;
+  const kill = t.mock.method(process, 'kill', () => {
+    const code = signalErrors.shift();
+    if (code) throw Object.assign(new Error(code), { code });
+    return true;
+  });
+  const read = t.mock.method(fs, 'readFileSync', () => {
+    if (statError) throw Object.assign(new Error(statError), { code: statError });
+    return statText;
+  });
+  const readSelf = t.mock.method(fs, 'readlinkSync', () => {
+    if (selfError) throw Object.assign(new Error(selfError), { code: selfError });
+    return selfTarget;
+  });
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform);
+    kill.mock.restore();
+    read.mock.restore();
+    readSelf.mock.restore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+
+  for (const scenario of cases) {
+    const { name, signals = [null], readsStat = true, readsSelf = false } = scenario;
+    Object.defineProperty(process, 'platform', { value: scenario.platform ?? 'linux' });
+    signalErrors = [...signals];
+    statText = scenario.text;
+    statError = scenario.readError;
+    selfTarget = scenario.selfTarget ?? String(process.pid);
+    selfError = scenario.selfError;
+    kill.mock.resetCalls();
+    read.mock.resetCalls();
+    readSelf.mock.resetCalls();
+
+    assert.equal(pidAlive(pid), scenario.alive, name);
+    assert.deepEqual(kill.mock.calls.map((call) => call.arguments), signals.map(() => [pid, 0]), `${name}: signal calls`);
+    assert.deepEqual(read.mock.calls.map((call) => call.arguments), readsStat ? [[path, 'utf8']] : [], `${name}: stat reads`);
+    assert.deepEqual(readSelf.mock.calls.map((call) => call.arguments), readsSelf ? [['/proc/self']] : [], `${name}: /proc/self reads`);
+  }
+});
+
+test('groupAlive counts a group as gone only on ESRCH', (t) => {
+  const pgid = 123;
+  for (const [code, expected] of [['EACCES', true], ['EPERM', true], ['ESRCH', false]]) {
+    const kill = t.mock.method(process, 'kill', () => {
+      throw Object.assign(new Error(code), { code });
+    });
+    try {
+      assert.equal(groupAlive(pgid), expected, code);
+      assert.deepEqual(kill.mock.calls.map((call) => call.arguments), [[POSIX ? -pgid : pgid, 0]], `${code}: signal call`);
+    } finally {
+      kill.mock.restore();
+    }
+  }
+});
+
 test('IT3 check Process identity: on Linux a zombie whose parent never collects it reads gone and stays out of the census', { skip: process.platform !== 'linux' }, async (t) => {
   // WHY: the shell execs into a sleep that never waits for children, so its background child stays a zombie after it exits.
   const holder = spawn('/bin/sh', ['-c', 'sleep 0.1 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
@@ -137,6 +230,9 @@ test('IT3 check Process identity: on Linux a zombie whose parent never collects 
     }
   };
   assert.ok(await waitFor(() => zombieState() === 'Z', 5000), 'the background child became a zombie');
+  assert.doesNotThrow(() => process.kill(zombie, 0), 'the zombie still answers signal 0');
+  assert.equal(pidAlive(zombie), false, 'the quick check counts the zombie as ended');
+  assert.equal(pidAlive(process.pid), true, 'the quick check counts this process as alive');
   assert.deepEqual(await readIdentity(zombie), { status: 'gone' });
   const listed = (await census('linux')).entries.find((entry) => entry.identity.pid === zombie);
   assert.equal(listed, undefined, 'the census leaves the zombie out');

@@ -94,6 +94,7 @@ export const jobDirs = (stateRoot) => {
  */
 export const readJson = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined);
 
+// WHY: On Linux an ended process stays visible until it is collected, so a check that a process has ended must wait.
 /**
  * Polls a condition until it holds or the bound passes.
  *

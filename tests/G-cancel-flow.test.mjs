@@ -76,7 +76,7 @@ test('Cancel on POSIX: /agy:cancel of a running write task ends it cancelled wit
   assert.deepEqual([result.slot, result.outcome.state], ['6', 'cancelled']);
   assert.equal(readJson(join(dir, 'cancel.json')).requestedBy, SESSION);
   assert.deepEqual(readJson(join(dir, 'drain.json')).survivors, []);
-  assert.equal(alive(survivor), false);
+  assert.ok(await waitFor(() => !alive(survivor), 5000), 'the survivor ended');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
@@ -108,7 +108,7 @@ test('Cancel during fan-out: /agy:cancel of a write task with an open subagent s
   assert.equal(readJson(join(dir, 'request.json')).profile, 'task-write');
   assert.equal(readJson(join(dir, 'state.json')).subagents.seen, 1);
   assert.deepEqual(readJson(join(dir, 'drain.json')).survivors, []);
-  assert.equal(alive(child), false);
+  assert.ok(await waitFor(() => !alive(child), 5000), 'the child ended');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 

@@ -53,7 +53,7 @@ test('IT3 check Cancel on POSIX (stop part): SIGINT first, containment ends the 
   const drain = readJson(join(dir, 'drain.json'));
   assert.ok(drain.signals.some((signal) => signal.signal === 'SIGTERM' && signal.pid === survivor && signal.sent), 'containment signalled the tool group');
   assert.deepEqual(drain.survivors, []);
-  assert.equal(alive(survivor), false);
+  assert.ok(await waitFor(() => !alive(survivor), 5000), 'the survivor ended');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
@@ -100,7 +100,7 @@ test('IT3 check Cancel during fan-out (stop part): the child of an open fan-out 
   assert.equal(result.outcome.state, 'cancelled');
   assert.equal(readJson(join(dir, 'state.json')).subagents.seen, 1);
   assert.deepEqual(readJson(join(dir, 'drain.json')).survivors, []);
-  assert.equal(alive(child), false);
+  assert.ok(await waitFor(() => !alive(child), 5000), 'the child ended');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
 
@@ -141,7 +141,7 @@ test('IT3 check Cancel with a dead worker (stop part): the reaper verifies agy, 
   const drain = readJson(join(dir, 'reap-drain.json'));
   assert.deepEqual(drain.survivors, []);
   assert.ok(drain.signals.some((signal) => signal.pid === agyPid && signal.sent));
-  assert.equal(alive(agyPid), false);
+  assert.ok(await waitFor(() => !alive(agyPid), 5000), 'agy ended');
   assert.ok(readJson(join(dir, 'reap-attempt-1.json')), 'the attempt is recorded');
   assert.deepEqual(await settleLeaks(runtime), []);
 });
