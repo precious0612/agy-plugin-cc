@@ -478,25 +478,53 @@ const folderTimeMs = (dir) => lstatOrNull(dir)?.mtimeMs ?? 0;
 const creationMs = (dir, id, request) => Date.parse(request?.createdAt ?? '') || folderTimeMs(dir) || idTimeMs(id);
 
 /**
- * Reads every record of a job folder that the job view folds.
+ * Reads job records and distinguishes damaged outcome and worker evidence from absent files.
+ *
+ * WHY: the reaper needs the kind even for large requests and every available worker identity.
+ * Only the result must fit the status reader's bound. Direct opens work without a folder listing.
+ * INVARIANT: each worker pid is a positive integer so repeated reads of the same pid compare equal.
  *
  * @param {string} dir - The job folder.
  * @param {string} id - The job id.
- * @returns {import('./job-control.mjs').JobRecords & {createdMs: number}} The records, and the job creation time in milliseconds.
+ * @returns {import('./job-control.mjs').JobRecords} The records, unreadable names and creation time.
  */
 export const readJobRecords = (dir, id) => {
   const request = readRecord(join(dir, 'request.json'));
+  const unreadable = [];
+  const checked = {};
+  const positivePid = (pid) => Number.isInteger(pid) && pid > 0;
+  for (const key of ['state', 'launch', 'result']) {
+    const { name, maxBytes, validate: validRecord } = JOB_FILE_CHECKS[key];
+    const validate = (value) => {
+      if (!validRecord(value)) return false;
+      if (key === 'launch') return positivePid(value.workerPid);
+      if (key === 'state' && Object.hasOwn(value, 'worker')) return positivePid(value.worker?.pid);
+      return true;
+    };
+    try {
+      const read = readChecked(join(dir, name), { maxBytes: key === 'result' ? maxBytes : Infinity, validate });
+      if (read.status === 'absent') continue;
+      if (read.status === 'valid') {
+        checked[key] = read.value;
+        continue;
+      }
+    } catch {
+      // WHY: a descriptor can fail even after a successful open, leaving the same uncertainty.
+    }
+    unreadable.push(name);
+  }
   return {
     id,
     request,
-    state: readRecord(join(dir, 'state.json')),
-    launch: readRecord(join(dir, 'launch.json')),
-    result: readRecord(join(dir, 'result.json')),
+    state: checked.state,
+    launch: checked.launch,
+    result: checked.result,
+    unreadable,
     reap: readRecord(join(dir, 'reap.json')),
     cancel: readRecord(join(dir, 'cancel.json')),
     gateDecision: readRecord(join(dir, 'gate-decision.json')),
     // WHY: a folder whose request.json is still missing has only its own modification time as a creation fact; a folder that a prune moved away after the listing has none and reads 0.
-    createdMs: Date.parse(request?.createdAt ?? '') || folderTimeMs(dir),
+    createdMs: Date.parse(request?.createdAt ?? '') || quietLstat(dir)?.mtimeMs || 0,
   };
 };
 

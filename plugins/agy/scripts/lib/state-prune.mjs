@@ -75,7 +75,7 @@ const terminalMs = (files, source) => {
   return Date.parse(stamp ?? '') || files.heartbeatMs || files.createdMs;
 };
 
-// WHY: a reaped job has no result.json, so the prune measures a terminal folder whose records hold no size.
+// WHY: a missing or unreadable result.json leaves no recorded folder size for pruning.
 const terminalSize = (files, path) => {
   const recorded = Number(files.result?.folderBytes);
   return Number.isFinite(recorded) && recorded > 0 ? recorded : jobFolderBytes(path);

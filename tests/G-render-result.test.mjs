@@ -3,8 +3,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { guidance } from '../plugins/agy/scripts/lib/guidance.mjs';
 import { jobDetail } from '../plugins/agy/scripts/lib/job-control-status.mjs';
-import { RESCUE_NOTICE, renderResult, resultAdditions } from '../plugins/agy/scripts/lib/render-result.mjs';
+import { RESCUE_NOTICE, renderJobOutcome, renderResult, resultAdditions } from '../plugins/agy/scripts/lib/render-result.mjs';
 import { renderReviewResult } from '../plugins/agy/scripts/lib/render-review.mjs';
 import { OVERLAY_NOTICE, ROOT_NOTICE, conversationLines, renderJobStatus } from '../plugins/agy/scripts/lib/render-status.mjs';
 import { FAILURE_TEXT } from '../plugins/agy/scripts/lib/render-text.mjs';
@@ -138,6 +139,23 @@ test('Result content: a reaped job shows its evidence, its class, its logs and t
   assert.match(text, /^- Exit: none, agy did not start\. agy status: none, no result line\. Class: worker_lost\.$/m);
   assert.match(text, /^- Logs: ~\/j\/reap-agy-log\.txt, ~\/j\/worker\.log$/m);
   assert.match(blockOf(text), /^Evidence: \{"workerPid":4242,"workerAlive":false\}$/m);
+});
+
+test('T4: a reaped job with an unreadable result names the file and the status command', () => {
+  const reap = { schemaVersion: 1, state: 'failed', failureClass: 'result_unreadable', at: new Date(BASE_MS).toISOString(), evidence: { workerPid: 4242, workerAlive: false } };
+  const view = detailedView({ state: reap.state, failureClass: reap.failureClass, terminal: true, source: 'reap' });
+  const text = renderResult(reap, view, 'aaaa0000aaaa0000', 'bbbb1111bbbb1111');
+  assert.match(text, /result\.json/);
+  assert.ok(text.includes(`/agy:status ${view.id}`));
+  assert.ok(FAILURE_TEXT.result_unreadable.includes('/agy:status <job id>'));
+  assert.ok(!text.includes('No result was recorded for this job.'));
+  assert.ok(!text.includes('<job id>'));
+  const outcome = renderJobOutcome(view);
+  assert.ok(outcome.includes(`/agy:status ${view.id}`));
+  assert.ok(!outcome.includes('<job id>'));
+  const advice = guidance('result_unreadable').text;
+  assert.ok(!advice.includes('<job id>'));
+  assert.match(advice, /result\.json.*folder.*\/agy:status.*job id.*log.*Try again\.$/);
 });
 
 test('IT3-O21: a reaped result lists the survivors of reap-drain.json inside its block', () => {

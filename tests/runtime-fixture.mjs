@@ -152,10 +152,18 @@ const pidsOfFile = (path, pick) => {
 };
 
 const recordedPids = (runtime) => {
+  const record = (path) => {
+    try {
+      return readJson(path);
+    } catch (error) {
+      if (error instanceof SyntaxError) return undefined;
+      throw error;
+    }
+  };
   const fromCalls = pidsOfFile(join(runtime.record, 'calls.ndjson'), (call) => call.pid);
   const fromJobs = jobDirs(runtime.stateRoot).flatMap((dir) => [
-    readJson(join(dir, 'launch.json'))?.workerPid,
-    readJson(join(dir, 'state.json'))?.agy?.pid,
+    record(join(dir, 'launch.json'))?.workerPid,
+    record(join(dir, 'state.json'))?.agy?.pid,
     ...pidsOfFile(join(dir, 'descendants.ndjson'), (entry) => entry.identity?.pid),
   ]);
   return [...fromCalls, ...fromJobs].filter(Number.isInteger);

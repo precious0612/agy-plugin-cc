@@ -21,6 +21,7 @@ export const FAILURE_TEXT = Object.freeze({
   preparation_failed: 'The worker could not prepare the run, so agy did not start.',
   worker_lost: 'The job worker stopped before it recorded a result.',
   launch_failed: 'The job worker did not start.',
+  result_unreadable: 'The plugin could not read this job\'s result file. Look for result.json in the same folder as the log shown by /agy:status <job id>.',
 });
 
 // WHY: escape sequences can disguise terminal output, so delegate text never keeps them.

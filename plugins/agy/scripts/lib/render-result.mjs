@@ -45,13 +45,26 @@ const storedTextRendering = (record, view, nonce) =>
   ].join('\n')}\n`;
 
 /**
+ * Gives the failure text for a specific job.
+ *
+ * WHY: both outcome views can direct the reader to the log of the affected job.
+ *
+ * @param {{id: string, failureClass?: string | null}} view - The job view.
+ * @returns {string | undefined} The message, if the class has one.
+ */
+const jobFailureText = ({ id, failureClass }) =>
+  failureClass === 'result_unreadable' ? FAILURE_TEXT.result_unreadable.replace('<job id>', id) : FAILURE_TEXT[failureClass];
+
+/**
  * Renders the outcome of a terminal job when its kind rendering is unavailable.
+ *
+ * WHY: a missing result can still have a diagnosis in the terminal record.
  *
  * @param {{id: string, kind: string, state: string, failureClass?: string | null}} view - The job view.
  * @returns {string} The rendered text, ending with a line break.
  */
 export const renderJobOutcome = (view) =>
-  `${[...jobOutcomeLines(view), FAILURE_TEXT[view.failureClass] ?? 'The job has no stored result.'].join('\n')}\n`;
+  `${[...jobOutcomeLines(view), jobFailureText(view) ?? 'The job has no stored result.'].join('\n')}\n`;
 
 /**
  * Renders the stored result of a terminal job.
@@ -190,6 +203,14 @@ export const resultAdditions = (record, view) => {
   };
 };
 
+/**
+ * Renders the terminal record of a reaped job.
+ *
+ * WHY: an unreadable result can still be present in the job folder.
+ *
+ * @param {import('./job-control.mjs').JobView & {detail: {kindLabel: string}}} view - The detailed job view.
+ * @returns {string} The result header and diagnosis.
+ */
 const reapedRendering = (view) =>
   [
     '# Agy Result',
@@ -198,8 +219,8 @@ const reapedRendering = (view) =>
     `Kind: ${view.detail.kindLabel}`,
     `Status: ${stateText(view)}`,
     '',
-    FAILURE_TEXT[view.failureClass] ?? 'The job ended without a responsive worker.',
-    'No result was recorded for this job.',
+    jobFailureText(view) ?? 'The job ended without a responsive worker.',
+    ...(view.failureClass === 'result_unreadable' ? [] : ['No result was recorded for this job.']),
   ].join('\n');
 
 /**
