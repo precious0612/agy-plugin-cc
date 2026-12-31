@@ -68,14 +68,25 @@ const cancelJob = async (root, call, entry, providers) => {
   if (!providers.createCancel(entry.dir, cancelRecord(call.sessionId))) {
     return { path: 'repeated', entry: { ...entry, observation: providers.observe(entry.dir, entry.id, READ_ONLY) } };
   }
-  // INVARIANT: a job with result.json keeps its outcome, so the dead-worker record goes only to a job without one.
-  if (view.workerPid !== null && !records.result && !providers.workerAlive(view.workerPid)) {
-    providers.createReap(entry.dir, cancelledReap(view.workerPid));
-    providers.startReaper(root, call.workspaceKey, entry.id);
+  const startReaper = () => providers.startReaper(root, call.workspaceKey, entry.id);
+  if (view.workerPid !== null && !providers.workerAlive(view.workerPid)) {
+    try {
+      const current = providers.observe(entry.dir, entry.id, READ_ONLY);
+      // INVARIANT: an outcome stored before the worker exited must stand, even if an unreadable file could hide it.
+      if (!current.view.terminal && current.records.unreadable.length === 0) providers.createReap(entry.dir, cancelledReap(view.workerPid));
+    } catch (error) {
+      try {
+        startReaper();
+      } catch {
+        // WHY: the first error explains why cancel could not check or record the outcome, even if cleanup also failed to start.
+      }
+      throw error;
+    }
+    startReaper();
     return { path: 'requested', entry: { ...entry, observation: providers.observe(entry.dir, entry.id, READ_ONLY) } };
   }
   const waited = await waitForAcknowledgment(entry, providers, Date.now());
-  if (!waited.acknowledged) providers.startReaper(root, call.workspaceKey, entry.id);
+  if (!waited.acknowledged) startReaper();
   return { path: 'requested', entry: { ...entry, observation: waited.observation } };
 };
 
@@ -112,10 +123,13 @@ const cancelTicket = async (root, call, entry, providers) => {
  * Without a job id the call reads every listed folder with a live entry before the bounded scan
  * and takes the only active job or pending ticket of the session lineage. An exact id reaches every
  * session of the workspace, a prefix only the lineage. Matching folders are read outside the scan
- * bounds. The call writes `cancel.json` first, so the request survives a failed stop. A dead worker
- * of a job without `result.json` gets `reap.json` with cancelled at once. A worker that does not
- * acknowledge within 2 s hands the stop to the reaper. A root that refuses a write stops the call
- * with `sandbox_retry` before any record.
+ * bounds.
+ *
+ * For an open job the call writes `cancel.json` first, so the request survives a failed stop. When the
+ * recorded worker is gone, the call reads the job again and writes a cancelled `reap.json` only
+ * if the job is still open and no file is unreadable. It starts the reaper even if that read or
+ * write fails. A worker that does not acknowledge within 2 s hands the stop to the reaper.
+ * A root that refuses a write stops the call with `sandbox_retry` before any record.
  *
  * @param {Record<string, string | boolean>} options - The parsed argv options.
  * @param {Record<string, string | undefined>} env - The environment of the call.
