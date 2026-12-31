@@ -90,7 +90,7 @@ const fileSeen = (dir, name) => {
  * @returns {number | null} Epoch milliseconds, or null without a readable time.
  */
 const timestampMs = (value) => {
-  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
   return Number.isFinite(ms) ? ms : null;
 };
 
