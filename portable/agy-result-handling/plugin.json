@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "agy-result-handling",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "displayName": "Agy Result Handling",
   "description": "Read a supplied result of the Google Antigravity CLI safely: outcome, findings, denied actions and gaps. Starts no run.",
   "author": {
