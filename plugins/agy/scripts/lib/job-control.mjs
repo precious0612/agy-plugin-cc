@@ -77,15 +77,16 @@ const ISO_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\
  */
 
 /**
- * The terminal record of a job that no responsive worker finished, `workspaces/<key>/jobs/<job id>/reap.json`.
+ * The terminal record of a reaped job, `workspaces/<key>/jobs/<job id>/reap.json`.
  *
  * The first reader, cancel handler or reaper writes it through an exclusive create, and only while
- * the job has no terminal `state.json` and no `result.json`.
+ * the job has no terminal `state.json` and no readable `result.json`.
  *
  * @typedef {object} ReapRecord
  * @property {number} schemaVersion - The schema version of the record.
  * @property {'failed' | 'cancelled'} state - The terminal state.
- * @property {string | null} failureClass - `worker_lost`, `launch_failed` or `worker_unresponsive` for a failed job; null for a cancelled job.
+ * @property {string | null} failureClass - `result_unreadable` when `result.json` stays unreadable,
+ *   `worker_lost`, `launch_failed` or `worker_unresponsive` for other failures, or null for a cancelled job.
  * @property {string} at - The write time, ISO 8601.
  * @property {object} evidence - The facts that the writer acted on, such as the worker pid and its liveness.
  */

@@ -146,6 +146,7 @@ test('T4: a reaped job with an unreadable result names the file and the status c
   const text = renderResult(reap, view, 'aaaa0000aaaa0000', 'bbbb1111bbbb1111');
   assert.match(text, /result\.json/);
   assert.ok(text.includes(`/agy:status ${view.id}`));
+  assert.ok(FAILURE_TEXT.result_unreadable.includes('/agy:status <job id>'));
   assert.ok(!text.includes('No result was recorded for this job.'));
 });
 

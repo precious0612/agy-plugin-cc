@@ -198,8 +198,9 @@ const reapedRendering = (view) =>
     `Kind: ${view.detail.kindLabel}`,
     `Status: ${stateText(view)}`,
     '',
-    FAILURE_TEXT[view.failureClass] ?? 'The job ended without a responsive worker.',
-    'No result was recorded for this job.',
+    ...(view.failureClass === 'result_unreadable'
+      ? [FAILURE_TEXT.result_unreadable.replace('<job id>', view.id)]
+      : [FAILURE_TEXT[view.failureClass] ?? 'The job ended without a responsive worker.', 'No result was recorded for this job.']),
   ].join('\n');
 
 /**
