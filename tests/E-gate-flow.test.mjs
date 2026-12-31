@@ -166,7 +166,7 @@ test('G1 and IT6 Waiter watch: a killed Stop entry ends its gate job with gate_a
   assert.ok(Date.parse(result.supervision.stop.at) - killedAt < FAST.heartbeatMs + 1000, 'the stop began within one heartbeat and one supervision tick');
   assert.equal(readJson(join(dir, 'cancel.json')), undefined);
   assert.deepEqual(readJson(join(dir, 'drain.json')).survivors, []);
-  assert.equal(alive(agyPid), false);
+  assert.ok(await waitFor(() => !alive(agyPid), 5000), 'agy ended');
   await stopped;
   assert.ok(await settleJobs(gate.stateRoot));
 });

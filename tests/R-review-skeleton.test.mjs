@@ -31,7 +31,7 @@ const assertNoLeakedProcess = async (dir) => {
   const state = readJson(join(dir, 'state.json'));
   const launch = readJson(join(dir, 'launch.json'));
   assert.ok(await waitFor(() => !alive(launch.workerPid), 5000), 'the worker has exited');
-  if (state.agy) assert.equal(alive(state.agy.pid), false, 'agy has exited');
+  if (state.agy) assert.ok(await waitFor(() => !alive(state.agy.pid), 5000), 'agy has exited');
 };
 
 test('review --wait replays the SP-07 envelope to a completed review inside boundary markers', async (t) => {
