@@ -140,6 +140,15 @@ test('Result content: a reaped job shows its evidence, its class, its logs and t
   assert.match(blockOf(text), /^Evidence: \{"workerPid":4242,"workerAlive":false\}$/m);
 });
 
+test('T4: a reaped job with an unreadable result names the file and the status command', () => {
+  const reap = { schemaVersion: 1, state: 'failed', failureClass: 'result_unreadable', at: new Date(BASE_MS).toISOString(), evidence: { workerPid: 4242, workerAlive: false } };
+  const view = detailedView({ state: reap.state, failureClass: reap.failureClass, terminal: true, source: 'reap' });
+  const text = renderResult(reap, view, 'aaaa0000aaaa0000', 'bbbb1111bbbb1111');
+  assert.match(text, /result\.json/);
+  assert.ok(text.includes(`/agy:status ${view.id}`));
+  assert.ok(!text.includes('No result was recorded for this job.'));
+});
+
 test('IT3-O21: a reaped result lists the survivors of reap-drain.json inside its block', () => {
   const view = detailedView({ state: 'failed', failureClass: 'worker_lost', terminal: true, source: 'reap', context: { survivors: ['pid 77 node (tool)', 'pid 78 sh (unverified)'] } });
   const { block } = resultAdditions({ evidence: {} }, view);
