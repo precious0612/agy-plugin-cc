@@ -14,6 +14,34 @@ const reading = (flags = 'r') => typeof flags === 'string'
   ? flags.startsWith('r') && !flags.includes('+')
   : !(flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_APPEND));
 
+/**
+ * Publishes a staged record at the observed event.
+ *
+ * WHY: a fresh cancellation must start its clock at publication, after process startup.
+ *
+ * @param {string} dir - The job folder.
+ * @param {string} file - The target name.
+ * @param {string} source - The staged record.
+ * @returns {void}
+ * @throws {Error} When stamping or moving the fixture fails.
+ */
+const publish = (dir, file, source) => {
+  if (file === 'cancel.json') {
+    const cancel = JSON.parse(fs.readFileSync(source, 'utf8'));
+    cancel.requestedAt ??= new Date().toISOString();
+    fs.writeFileSync(source, JSON.stringify(cancel));
+  }
+  fs.renameSync(source, join(dir, file));
+};
+
+/**
+ * Installs the file and process observations for one pass.
+ *
+ * WHY: observing the record reads and signals makes their order independent of startup time.
+ *
+ * @param {object} config - Job paths, signal mode, actions and delayed read threshold.
+ * @returns {void}
+ */
 const install = ({ dir, pid, mode, actions, log, waitMs }) => {
   const seen = new Set();
   const pending = new Set(actions);
@@ -22,7 +50,7 @@ const install = ({ dir, pid, mode, actions, log, waitMs }) => {
     for (const action of pending) {
       if (!action.events.includes(name)) continue;
       pending.delete(action);
-      for (const [file, source] of Object.entries(action.files)) fs.renameSync(source, join(dir, file));
+      for (const [file, source] of Object.entries(action.files)) publish(dir, file, source);
     }
     const sent = deliver?.();
     seen.add(name);

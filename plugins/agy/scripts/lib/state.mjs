@@ -482,23 +482,29 @@ const creationMs = (dir, id, request) => Date.parse(request?.createdAt ?? '') ||
  *
  * WHY: the reaper needs the kind even for large requests and every available worker identity.
  * Only the result must fit the status reader's bound. Direct opens work without a folder listing.
+ * INVARIANT: each worker pid is a positive integer so repeated reads of the same pid compare equal.
  *
  * @param {string} dir - The job folder.
  * @param {string} id - The job id.
  * @returns {import('./job-control.mjs').JobRecords} The records, unreadable names and creation time.
- * @throws {Error} Never for a missing or inaccessible folder.
  */
 export const readJobRecords = (dir, id) => {
   const request = readRecord(join(dir, 'request.json'));
   const unreadable = [];
   const checked = {};
+  const positivePid = (pid) => Number.isInteger(pid) && pid > 0;
   for (const key of ['state', 'launch', 'result']) {
-    const { name, maxBytes, validate } = JOB_FILE_CHECKS[key];
+    const { name, maxBytes, validate: validRecord } = JOB_FILE_CHECKS[key];
+    const validate = (value) => {
+      if (!validRecord(value)) return false;
+      if (key === 'launch') return positivePid(value.workerPid);
+      if (key === 'state' && Object.hasOwn(value, 'worker')) return positivePid(value.worker?.pid);
+      return true;
+    };
     try {
       const read = readChecked(join(dir, name), { maxBytes: key === 'result' ? maxBytes : Infinity, validate });
       if (read.status === 'absent') continue;
-      const pid = read.value?.workerPid;
-      if (read.status === 'valid' && (key !== 'launch' || (Number.isInteger(pid) && pid > 0))) {
+      if (read.status === 'valid') {
         checked[key] = read.value;
         continue;
       }

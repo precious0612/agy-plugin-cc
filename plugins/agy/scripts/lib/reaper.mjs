@@ -65,18 +65,54 @@ const heartbeatMs = (dir) => {
 };
 
 /**
- * Gives the heartbeat age of a job, counting a heartbeat still missing after the acknowledgment deadline as infinitely old.
+ * Checks for a file without letting an inaccessible job interrupt the workspace scan.
+ *
+ * WHY: an unsuccessful lookup cannot establish that a drain ended the run.
+ *
+ * @param {string} dir - The job folder.
+ * @param {string} name - The file name.
+ * @returns {boolean | null} Presence, or null when the lookup failed.
+ */
+const fileSeen = (dir, name) => {
+  try {
+    return exists(join(dir, name));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Reads a timestamp from a job record.
+ *
+ * WHY: damaged fields must not be coerced into dates.
+ *
+ * @param {unknown} value - The recorded timestamp.
+ * @returns {number | null} Epoch milliseconds, or null without a readable time.
+ */
+const timestampMs = (value) => {
+  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/**
+ * Gives the heartbeat age, counting a missing heartbeat past the deadline as infinitely old.
+ *
+ * WHY: the worker can hang after claiming the job even if its launch record is damaged.
  *
  * @param {string} dir - The job folder.
  * @param {import('./job-control.mjs').LaunchRecord | undefined} launch - The launch record.
+ * @param {number} ackDeadlineMs - Time allowed for the first heartbeat.
  * @param {number} nowMs - The clock.
+ * @param {ReturnType<typeof claimOf>} [claim] - A claim already observed during this check.
  * @returns {number} The age in milliseconds; 0 for a missing heartbeat before the deadline.
  */
-const heartbeatAge = (dir, launch, nowMs) => {
+const heartbeatAge = (dir, launch, ackDeadlineMs, nowMs, claim) => {
   const beat = heartbeatMs(dir);
   if (beat !== null) return nowMs - beat;
-  const deadline = Date.parse(launch?.ackDeadline ?? '');
-  return Number.isFinite(deadline) && nowMs > deadline ? Infinity : 0;
+  const deadline = timestampMs(launch?.ackDeadline);
+  if (deadline !== null) return nowMs > deadline ? Infinity : 0;
+  const claimed = timestampMs((claim ?? claimOf(dir))?.at);
+  return claimed !== null && nowMs > claimed + ackDeadlineMs ? Infinity : 0;
 };
 
 /**
@@ -89,7 +125,6 @@ const heartbeatAge = (dir, launch, nowMs) => {
  * @param {import('./supervision.mjs').Bounds} limits - The bounds in force.
  * @param {number} nowMs - The clock.
  * @returns {boolean} True when the reaper should handle the job.
- * @throws {Error} When the cancel file existence check fails.
  */
 export const needsReaper = (stateRoot, entry, limits, nowMs) => {
   const dir = jobDirOf(stateRoot, entry.workspaceKey, entry.jobId);
@@ -102,9 +137,9 @@ export const needsReaper = (stateRoot, entry, limits, nowMs) => {
     const beat = heartbeatMs(dir);
     return beat === null || nowMs - beat > limits.heartbeatStaleMs;
   }
-  if (heartbeatAge(dir, records.launch, nowMs) > limits.heartbeatStaleMs) return true;
-  const requested = Date.parse(records.cancel?.requestedAt ?? '') || 0;
-  return !records.state?.cancelAcknowledgedAt && nowMs - requested >= limits.cancelAckMs && exists(join(dir, 'cancel.json'));
+  if (heartbeatAge(dir, records.launch, limits.ackDeadlineMs, nowMs) > limits.heartbeatStaleMs) return true;
+  const requested = timestampMs(records.cancel?.requestedAt) ?? 0;
+  return !records.state?.cancelAcknowledgedAt && nowMs - requested >= limits.cancelAckMs && fileSeen(dir, 'cancel.json') === true;
 };
 
 /**
@@ -176,7 +211,6 @@ export const scanLiveIndex = async (context) => {
  *
  * @param {string} dir - The job folder.
  * @returns {import('./state-containment.mjs').LedgerEntry[] | null} Entries, or null on failure.
- * @throws {Error} Never for a ledger read failure.
  */
 const ledgerOf = (dir) => {
   try {
@@ -193,7 +227,6 @@ const ledgerOf = (dir) => {
  *
  * @param {string} dir - The job folder.
  * @returns {{pid: number, at: string} | null | undefined} The claim, null on failure, undefined if absent.
- * @throws {Error} Never for a claim read failure.
  */
 const claimOf = (dir) => {
   try {
@@ -226,17 +259,21 @@ const claimOf = (dir) => {
 /**
  * Folds a folder read into the evidence of one handling.
  *
- * INVARIANT: a later failed read cannot erase an outcome, a worker pid or a run identity.
+ * INVARIANT: within one handling, terminal and result evidence accumulate. The last
+ * request, run identity and worker pid persist until a read supplies a replacement.
  * WHY: the ledger can outlive readable state, but the log path always belongs to this folder.
  *
  * @param {string} dir - The job folder.
  * @param {string} jobId - The job id.
  * @param {JobObservation} [prior] - Evidence from the preceding read.
  * @returns {JobObservation} This read and the facts retained across reads.
- * @throws {Error} When a file existence check fails.
  */
 const observeJob = (dir, jobId, prior) => {
   const records = readJobRecords(dir, jobId);
+  if (!records.request && prior?.records.request) {
+    records.request = prior.records.request;
+    records.createdMs = prior.records.createdMs;
+  }
   const view = jobView(records);
   const claim = claimOf(dir);
   const ledger = ledgerOf(dir);
@@ -248,7 +285,7 @@ const observeJob = (dir, jobId, prior) => {
     workerPid: view.workerPid ?? claim?.pid ?? prior?.workerPid ?? null,
     terminal: view.terminal || Boolean(prior?.terminal),
     hasResult: Boolean(records.result || prior?.hasResult),
-    cancelRequested: Boolean(records.cancel) || exists(join(dir, 'cancel.json')),
+    cancelRequested: Boolean(records.cancel) || fileSeen(dir, 'cancel.json') === true,
     ran: view.recordedState === 'running' || Boolean(prior?.ran),
     agyPid: records.state?.agy?.pid ?? prior?.agyPid ?? null,
   };
@@ -268,7 +305,6 @@ const observeJob = (dir, jobId, prior) => {
  * @param {string} stateRoot - The opened state root.
  * @param {JobObservation} job - The read naming the worker.
  * @returns {Promise<ProcessCheck>} The verified identity or the reason to withhold a signal.
- * @throws {Error} Never for an unreadable process identity.
  */
 const checkWorker = async (stateRoot, { records, claim, workerPid: pid }) => {
   const worker = records.state?.worker;
@@ -293,40 +329,59 @@ const checkWorker = async (stateRoot, { records, claim, workerPid: pid }) => {
 };
 
 /**
+ * Reads state after the cancellation deadline and any outstanding second look.
+ *
+ * WHY: a state retry before cancellation cannot spend the worker's acknowledgment time.
+ * A damaged state first seen at the deadline can itself hide an acknowledgment.
+ *
+ * @param {string} dir - The job folder.
+ * @param {JobObservation} first - The observation with the unacknowledged request.
+ * @param {number} cancelAckMs - Time allowed to acknowledge.
+ * @param {Set<string>} retried - Files that received a delayed read in this handling.
+ * @returns {Promise<JobObservation>} The observation after both allowances.
+ */
+const readAcknowledgment = async (dir, first, cancelAckMs, retried) => {
+  const { id, cancel, unreadable } = first.records;
+  const checkedAt = Date.now();
+  const requested = timestampMs(cancel?.requestedAt) ?? checkedAt;
+  let deadline = requested + cancelAckMs;
+  if (unreadable.includes('state.json') && !retried.has('state.json')) {
+    retried.add('state.json');
+    deadline = Math.max(deadline, checkedAt + cancelAckMs);
+  }
+  while (Date.now() < deadline) await delay(Math.min(deadline - Date.now(), 2_147_483_647));
+  // WHY: read the acknowledgment again just before takeover so a worker that acknowledges late keeps its run.
+  const job = observeJob(dir, id, first);
+  if (!job.records.unreadable.includes('state.json') || retried.has('state.json')) return job;
+  retried.add('state.json');
+  await delay(cancelAckMs);
+  return observeJob(dir, id, job);
+};
+
+/**
  * Confirms a missed cancellation acknowledgment or two stale heartbeats.
  *
- * WHY: unreadable state can hide an acknowledgment even after the request deadline.
- * Its delayed read counts toward the same allowance as the closing check.
+ * WHY: an acknowledgment leaves the heartbeat rule in force even after a delayed state read.
  *
  * @param {string} dir - The job folder.
  * @param {JobObservation} first - The read naming the verified worker.
  * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
  * @param {Set<string>} retried - Files that received their delayed read in this handling.
  * @returns {Promise<{job: JobObservation, wedged: 'cancel' | 'heartbeat'} | null>} The last observation and wedge reason, or null if healthy.
- * @throws {Error} When a folder observation fails.
  */
 const confirmWedged = async (dir, first, limits, retried) => {
-  const { id, cancel, state } = first.records;
   let job = first;
-  if (first.cancelRequested && !state?.cancelAcknowledgedAt) {
-    const requested = Date.parse(cancel?.requestedAt ?? '');
-    if (!first.records.unreadable.includes('state.json')) {
-      const waitMs = Number.isFinite(requested) ? requested + limits.cancelAckMs - Date.now() : limits.cancelAckMs;
-      if (waitMs > 0) await delay(waitMs);
-      job = observeJob(dir, id, job);
-    }
-    if (job.records.unreadable.includes('state.json') && !retried.has('state.json')) {
-      retried.add('state.json');
-      await delay(limits.cancelAckMs);
-      job = observeJob(dir, id, job);
-    }
+  if (first.cancelRequested && !first.records.state?.cancelAcknowledgedAt) {
+    job = await readAcknowledgment(dir, first, limits.cancelAckMs, retried);
     if (!job.records.state?.cancelAcknowledgedAt) return { job, wedged: 'cancel' };
   }
   const launch = job.records.launch ?? first.records.launch;
-  if (heartbeatAge(dir, launch, Date.now()) <= limits.heartbeatStaleMs) return null;
+  const claim = job.claim ?? first.claim;
+  if (heartbeatAge(dir, launch, limits.ackDeadlineMs, Date.now(), claim) <= limits.heartbeatStaleMs) return null;
   await delay(limits.wedgeRereadMs);
-  job = observeJob(dir, id, job);
-  return heartbeatAge(dir, job.records.launch ?? launch, Date.now()) > limits.heartbeatStaleMs ? { job, wedged: 'heartbeat' } : null;
+  job = observeJob(dir, first.records.id, job);
+  const age = heartbeatAge(dir, job.records.launch ?? launch, limits.ackDeadlineMs, Date.now(), job.claim ?? claim);
+  return age > limits.heartbeatStaleMs ? { job, wedged: 'heartbeat' } : null;
 };
 
 const killProcessGroup = async (member) => {
@@ -343,7 +398,6 @@ const killProcessGroup = async (member) => {
  * @param {string} dir - The job folder.
  * @param {string} jobId - The job id.
  * @returns {import('./backend-print-stop.mjs').RunRecord | null} The run, or null without a full identity.
- * @throws {Error} Never for a missing identity.
  */
 const runRecordOf = (agy, dir, jobId) => {
   if (!agy || !Number.isInteger(agy.pid) || typeof agy.startedAt !== 'string' || typeof agy.command !== 'string') return null;
@@ -381,7 +435,6 @@ const recordedIdentityOf = (runRecord) => ({ pid: runRecord.pid, startedAt: runR
  * @param {import('./process.mjs').ProcessIdentity} member - The recorded identity.
  * @param {number} [reads] - Identity read attempts.
  * @returns {Promise<boolean>} True only with evidence of exit or pid reuse.
- * @throws {Error} Never for a failed process read.
  */
 const processEnded = async (member, reads = 1) => {
   const read = await readIdentity(member.pid, { reads });
@@ -396,7 +449,6 @@ const processEnded = async (member, reads = 1) => {
  * @param {import('./process.mjs').ProcessIdentity} member - The recorded identity.
  * @param {number} boundMs - The grace period.
  * @returns {Promise<boolean>} Whether any read showed the process gone.
- * @throws {Error} Never for a failed process read.
  */
 const waitGone = async (member, boundMs) => {
   const deadline = Date.now() + boundMs;
@@ -470,7 +522,6 @@ const containTargets = async (targets, limits) => {
  * @param {JobObservation} job - The run identity and ledger from the same observation.
  * @param {ProcessCheck} agy - The check of the recorded agy process.
  * @returns {Promise<RunLook>} The look.
- * @throws {Error} Never for an unreadable ledger.
  */
 const lookAtRun = async ({ ledger, runRecord }, agy) => {
   const at = iso();
@@ -569,7 +620,6 @@ const stopRecordedRun = async (dir, jobId, reaperId, limits, look, earlier = nul
  * @param {'cancel' | 'heartbeat'} wedged - The reason for takeover.
  * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
  * @returns {Promise<{earlier: RunLook, signal: import('./backend-print-stop.mjs').SignalRecord, wedged: 'cancel' | 'heartbeat', ended: boolean}>} The signal and exit evidence.
- * @throws {Error} Never for a refused signal.
  */
 const takeOverWedged = async (job, worker, wedged, limits) => {
   const earlier = await lookAtRun(job, await checkAgy(job.runRecord));
@@ -579,22 +629,27 @@ const takeOverWedged = async (job, worker, wedged, limits) => {
 };
 
 /**
- * Names the files that still need a delayed read.
+ * Reserves one shared retry for the files that still need a delayed read.
  *
  * WHY: only a missing outcome or worker makes a damaged result or launch relevant.
  * State can also identify the run behind an existing outcome.
  *
  * @param {JobObservation} job - The latest evidence.
  * @param {Set<string>} retried - Files that received their delayed read.
- * @returns {string[]} The names that can share a wait.
- * @throws {Error} Never for a job observation.
+ * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
+ * @returns {number | null} The wait in milliseconds, or null if nothing needs another read.
  */
-const neededReads = (job, retried) => job.records.unreadable.filter((name) => {
-  if (retried.has(name)) return false;
-  if (name === 'result.json') return !job.terminal;
-  if (name === 'launch.json') return job.workerPid === null;
-  return name === 'state.json';
-});
+const retryDelay = (job, retried, limits) => {
+  const needed = job.records.unreadable.filter((name) => {
+    if (retried.has(name)) return false;
+    if (name === 'result.json') return !job.terminal;
+    if (name === 'launch.json') return job.workerPid === null;
+    return name === 'state.json';
+  });
+  if (!needed.length) return null;
+  needed.forEach((name) => retried.add(name));
+  return job.cancelRequested ? limits.cancelAckMs : limits.wedgeRereadMs;
+};
 
 /**
  * Records a worker signal beside an outcome that the reaper kept.
@@ -605,7 +660,7 @@ const neededReads = (job, retried) => job.records.unreadable.filter((name) => {
  * @param {string} reaperId - The reaper id.
  * @param {JobObservation} job - The final observation.
  * @param {Awaited<ReturnType<typeof takeOverWedged>>} takeover - The signal and exit evidence.
- * @returns {void} Leaves the outcome intact.
+ * @returns {void}
  * @throws {Error} When the attempt cannot be written.
  */
 const recordWorkerAttempt = (dir, reaperId, job, { signal, ended }) => {
@@ -657,14 +712,30 @@ const closeJob = (dir, reaperId, job, takeover) => {
  * WHY: either owner can leave a survivor that still requires a verified stop.
  *
  * @param {string} dir - The job folder.
- * @returns {{done: boolean, named: boolean}} Drain existence and survivor evidence.
- * @throws {Error} When a drain existence check fails.
+ * @returns {{done: boolean, named: boolean, unknown: boolean}} Drain presence, survivor evidence and failed lookups.
  */
 const drainFacts = (dir) => {
-  const done = exists(join(dir, 'drain.json')) || exists(join(dir, 'reap-drain.json'));
-  const named = done && ['worker', 'reaper'].some((owner) => readDrain(dir, owner)?.survivors?.some((entry) => entry.origin === 'agy'));
-  return { done, named };
+  const worker = fileSeen(dir, 'drain.json');
+  const reaper = fileSeen(dir, 'reap-drain.json');
+  const reports = [worker && readDrain(dir, 'worker'), reaper && readDrain(dir, 'reaper')];
+  const named = reports.some((report) => Array.isArray(report?.survivors) && report.survivors.some((entry) => entry?.origin === 'agy'));
+  const unknown = reports.some((report) => report === null || report === undefined);
+  return { done: worker === true || reaper === true, named, unknown };
 };
+
+/**
+ * Tests whether the last evidence of activity is older than the job class cap.
+ *
+ * WHY: the creation time bounds uncertainty when the worker never sent a heartbeat.
+ *
+ * @param {string} dir - The job folder.
+ * @param {JobObservation} job - The job with its creation time.
+ * @param {number} classCapMs - The maximum run age.
+ * @param {number} nowMs - The observation time.
+ * @returns {boolean} Whether the uncertainty has expired.
+ */
+const pastClassCap = (dir, job, classCapMs, nowMs) =>
+  nowMs - (heartbeatMs(dir) ?? job.records.createdMs) > classCapMs;
 
 /**
  * Distinguishes an unidentified run from a job with no run left.
@@ -678,14 +749,15 @@ const drainFacts = (dir) => {
  * @param {number} classCapMs - The maximum run age.
  * @param {number} nowMs - The observation time.
  * @returns {boolean} Whether the live entry and leases must wait for an identity.
- * @throws {Error} Never for a missing heartbeat.
  */
 const unknownRun = (dir, job, drain, classCapMs, nowMs) => {
-  if (job.runRecord || (drain.done && !drain.named)) return false;
-  if (nowMs - (heartbeatMs(dir) ?? job.records.createdMs) > classCapMs) return false;
-  if (drain.named || pidAlive(job.agyPid)) return true;
-  if (job.claim === undefined) return false;
-  return job.ledger === null || job.records.unreadable.includes('state.json');
+  if (pastClassCap(dir, job, classCapMs, nowMs)) return false;
+  if (drain.unknown) return true;
+  if (job.runRecord) return false;
+  if (drain.named) return true;
+  if (drain.done) return false;
+  if (pidAlive(job.agyPid)) return true;
+  return job.claim !== undefined && (job.ledger === null || !job.records.state);
 };
 
 /**
@@ -726,31 +798,79 @@ const stopSurvivor = async (dir, reaperId, limits, runRecord) => {
 const finishRun = async (dir, reaperId, job, limits, earlier) => {
   const { records, runRecord } = job;
   const drain = drainFacts(dir);
-  if (unknownRun(dir, job, drain, limits.classCapMs, Date.now())) {
-    removeRunCopies(dir, records.request?.kind);
-    return false;
-  }
   const agy = await checkAgy(runRecord);
   if (logPathMismatch(agy)) return false;
+  if (unknownRun(dir, job, drain, limits.classCapMs, Date.now())) {
+    removeRunCopies(dir, job.view.kind);
+    return false;
+  }
   if (!drain.done) {
     const look = await lookAtRun(job, agy);
     if (!(await stopRecordedRun(dir, records.id, reaperId, limits, look, earlier)).done) return false;
   }
-  removeRunCopies(dir, records.request?.kind);
-  return !drainFacts(dir).named || stopSurvivor(dir, reaperId, limits, runRecord);
+  removeRunCopies(dir, job.view.kind);
+  const final = drainFacts(dir);
+  if (unknownRun(dir, job, final, limits.classCapMs, Date.now())) return false;
+  return !final.named || stopSurvivor(dir, reaperId, limits, runRecord);
+};
+
+/**
+ * Checks a newly observed worker and takes over only after confirming a wedge.
+ *
+ * WHY: uncertain identity or a healthy worker precludes closing or cleaning up the job.
+ *
+ * @param {string} stateRoot - The opened state root.
+ * @param {string} dir - The job folder.
+ * @param {JobObservation} job - The read naming this worker.
+ * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
+ * @param {Set<string>} retried - Files that received a delayed read.
+ * @returns {Promise<{job: JobObservation, takeover?: Awaited<ReturnType<typeof takeOverWedged>>} | null>} Evidence for the next read, or null to leave the worker alone.
+ */
+const handleWorker = async (stateRoot, dir, job, limits, retried) => {
+  const worker = await checkWorker(stateRoot, job);
+  if (worker.status === 'unknown') return null;
+  if (worker.status === 'gone') return { job };
+  const confirmed = await confirmWedged(dir, job, limits, retried);
+  if (!confirmed) return null;
+  const takeover = await takeOverWedged(confirmed.job, worker.identity, confirmed.wedged, limits);
+  return { job: confirmed.job, takeover };
+};
+
+/**
+ * Closes the job and decides whether containment permits releasing its live entry.
+ *
+ * WHY: an unreadable claim can hide the only worker pid until the class cap.
+ *
+ * @param {string} stateRoot - The opened state root.
+ * @param {string} dir - The job folder.
+ * @param {string} reaperId - The reaper id.
+ * @param {JobObservation} job - The final evidence of this handling.
+ * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
+ * @param {Awaited<ReturnType<typeof takeOverWedged>> | null} takeover - The worker stop, if any.
+ * @returns {Promise<void>}
+ * @throws {Error} When a record or cleanup operation fails.
+ */
+const finishJob = async (stateRoot, dir, reaperId, job, limits, takeover) => {
+  if (job.workerPid === null && job.claim === null && !pastClassCap(dir, job, limits.classCapMs, Date.now())) return;
+  if (!closeJob(dir, reaperId, job, takeover)) return;
+  // WHY: after a refused kill the worker can still write, so cleanup waits for a later pass.
+  if (takeover && !takeover.signal.sent && !takeover.ended) return;
+  const done = await finishRun(dir, reaperId, job, limits, takeover?.earlier ?? null);
+  if (done && (!takeover || takeover.ended)) removeLive(stateRoot, job.records.id);
 };
 
 /**
  * Handles a job until a worker needs protection or the closing evidence is complete.
  *
- * INVARIANT: each repeat consumes a new pid, the initial missing-pid check or a file retry.
+ * INVARIANT: within one handling each repeat consumes a distinct positive integer pid,
+ * the single initial read without a pid, or a delayed retry for at least one new file.
  * WHY: a worker or its outcome can appear during any check, including signal delivery.
  *
  * @param {string} stateRoot - The opened state root.
  * @param {string} workspaceKey - The workspace key.
  * @param {string} jobId - The job id.
  * @param {string} reaperId - The reaper id.
- * @returns {Promise<void>} Settles after the last safe action for this handling.
+ * @returns {Promise<void>}
  * @throws {Error} When a job record or cleanup operation fails.
  */
 const reapJob = async (stateRoot, workspaceKey, jobId, reaperId) => {
@@ -769,32 +889,18 @@ const reapJob = async (stateRoot, workspaceKey, jobId, reaperId) => {
     const pid = job.workerPid;
     if (pid !== null && !checked.has(pid)) {
       checked.add(pid);
-      const worker = await checkWorker(stateRoot, job);
-      if (worker.status === 'unknown') return;
-      prior = job;
-      if (worker.status === 'verified') {
-        const confirmed = await confirmWedged(dir, job, limits, retried);
-        if (!confirmed) return;
-        prior = confirmed.job;
-        takeover = await takeOverWedged(prior, worker.identity, confirmed.wedged, limits);
-      }
+      const handled = await handleWorker(stateRoot, dir, job, limits, retried);
+      if (!handled) return;
+      prior = handled.job;
+      takeover = handled.takeover ?? takeover;
       continue;
     }
     const first = !prior;
     prior = job;
-    if (pid === null && first) continue;
-    const needed = neededReads(job, retried);
-    if (needed.length) {
-      needed.forEach((name) => retried.add(name));
-      await delay(job.cancelRequested ? limits.cancelAckMs : limits.wedgeRereadMs);
-      continue;
-    }
-    if (pid === null && job.claim === null) return;
-    if (!closeJob(dir, reaperId, job, takeover)) return;
-    if (takeover && !takeover.signal.sent && !takeover.ended) return;
-    const done = await finishRun(dir, reaperId, job, limits, takeover?.earlier ?? null);
-    if (done && (!takeover || takeover.ended)) removeLive(stateRoot, jobId);
-    return;
+    if (first) continue;
+    const waitMs = retryDelay(job, retried, limits);
+    if (waitMs === null) return finishJob(stateRoot, dir, reaperId, job, limits, takeover);
+    await delay(waitMs);
   }
 };
 
@@ -844,9 +950,9 @@ const workerOfGoneJob = async (stateRoot, jobId) => {
  * @param {import('./state-leases.mjs').LeaseRecord} record - The lease holder.
  * @param {number} nowMs - The observation time.
  * @returns {Promise<import('./concurrency.mjs').HolderFacts>} The evidence for lease reclamation.
- * @throws {Error} When a live entry or job record cannot be inspected.
  */
 const holderFacts = async (stateRoot, record, nowMs) => {
+  // WHY: a failed read counts as a living holder so no pass takes a lease from a holder that may live.
   const holderAlive = identityVerdict(await readIdentity(record.holder.pid, { reads: IDENTITY_READS }), record.holder) !== 'gone';
   const base = { holderAlive, jobTerminal: null, liveEntry: null, agySurvivor: null, agyUnknown: false, ageMs: nowMs - (Date.parse(record.takenAt) || 0) };
   if (!record.jobId || !isJobId(record.jobId)) return base;
@@ -856,6 +962,7 @@ const holderFacts = async (stateRoot, record, nowMs) => {
   const liveEntry = hasLive(stateRoot, record.jobId);
   const conversation = record.name.startsWith('conversation-');
   const drain = job && drainFacts(dir);
+  // WHY: a run with a foreign log path keeps its leases through its live entry.
   const protect = !holderAlive && terminal && liveEntry && job !== null;
   const agy = protect || (conversation && drain?.named) ? await checkAgy(job.runRecord) : GONE;
   return {
@@ -909,11 +1016,9 @@ const takeReaperLease = (stateRoot, workspaceKey, holder, limits) => {
 /**
  * Runs one pass under the reaper lease: the requested and live jobs of the workspace, the requests that arrive meanwhile, then the stale leases.
  *
- * Until the pass bound, the pass serves each request at once, beside the stops in progress. A
- * request for a job whose handling runs makes the pass handle that job once more after it settles,
- * so two stops of one job never overlap and no request goes unserved. After the bound, new requests
- * stay for the next pass. The pass ends when its stops end, and it renews the reaper lease while
- * they run, so no other reaper judges the lease stale.
+ * WHY: a repeated handling starts without the evidence of the first, so only jobs with
+ * a live entry may repeat. A request during a handling waits for it to finish to avoid
+ * overlapping stops. Lease renewal protects long stops even past the request deadline.
  *
  * @param {string} stateRoot - The opened state root.
  * @param {string} workspaceKey - The workspace key.
@@ -921,14 +1026,17 @@ const takeReaperLease = (stateRoot, workspaceKey, holder, limits) => {
  * @param {string} reaperId - The reaper id.
  * @param {import('./supervision.mjs').Bounds} limits - The reaper bounds.
  * @param {() => void} renew - Renews the reaper lease.
- * @returns {Promise<void>} Settles when every handling of the pass settled.
+ * @returns {Promise<void>}
+ * @throws {Error} When request processing or lease maintenance fails.
  */
 const pass = async (stateRoot, workspaceKey, jobId, reaperId, limits, renew) => {
   const deadline = Date.now() + limits.reaper.passMs;
   const inFlight = new Map();
   const again = new Set();
+  const served = new Set();
   const serve = (id) => {
     if (!id) return;
+    if (served.has(id) && !hasLive(stateRoot, id)) return;
     if (inFlight.has(id)) {
       again.add(id);
       return;
@@ -938,6 +1046,7 @@ const pass = async (stateRoot, workspaceKey, jobId, reaperId, limits, renew) => 
         process.stderr.write(`reaper: job ${id}: ${error.message}\n`);
       })
       .finally(() => {
+        served.add(id);
         inFlight.delete(id);
         if (again.delete(id)) serve(id);
       });
@@ -953,7 +1062,7 @@ const pass = async (stateRoot, workspaceKey, jobId, reaperId, limits, renew) => 
   serve(jobId);
   scan();
   readRequests();
-  // INVARIANT: a request that arrives while a stop runs is served at once, beside that stop, until the pass bound.
+  // INVARIANT: until the pass bound, unrelated jobs can start while a stop runs, but two handlings of one job never overlap.
   while (inFlight.size > 0) {
     await Promise.race([Promise.all([...inFlight.values()]), delay(limits.reaper.requestPollMs)]);
     renew();

@@ -3,8 +3,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { guidance } from '../plugins/agy/scripts/lib/guidance.mjs';
 import { jobDetail } from '../plugins/agy/scripts/lib/job-control-status.mjs';
-import { RESCUE_NOTICE, renderResult, resultAdditions } from '../plugins/agy/scripts/lib/render-result.mjs';
+import { RESCUE_NOTICE, renderJobOutcome, renderResult, resultAdditions } from '../plugins/agy/scripts/lib/render-result.mjs';
 import { renderReviewResult } from '../plugins/agy/scripts/lib/render-review.mjs';
 import { OVERLAY_NOTICE, ROOT_NOTICE, conversationLines, renderJobStatus } from '../plugins/agy/scripts/lib/render-status.mjs';
 import { FAILURE_TEXT } from '../plugins/agy/scripts/lib/render-text.mjs';
@@ -148,6 +149,13 @@ test('T4: a reaped job with an unreadable result names the file and the status c
   assert.ok(text.includes(`/agy:status ${view.id}`));
   assert.ok(FAILURE_TEXT.result_unreadable.includes('/agy:status <job id>'));
   assert.ok(!text.includes('No result was recorded for this job.'));
+  assert.ok(!text.includes('<job id>'));
+  const outcome = renderJobOutcome(view);
+  assert.ok(outcome.includes(`/agy:status ${view.id}`));
+  assert.ok(!outcome.includes('<job id>'));
+  const advice = guidance('result_unreadable').text;
+  assert.ok(!advice.includes('<job id>'));
+  assert.match(advice, /result\.json.*folder.*\/agy:status.*job id.*log.*Try again\.$/);
 });
 
 test('IT3-O21: a reaped result lists the survivors of reap-drain.json inside its block', () => {

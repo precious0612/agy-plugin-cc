@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -14,7 +14,7 @@ import { jobView } from '../plugins/agy/scripts/lib/job-control.mjs';
 import { identity } from '../plugins/agy/scripts/lib/process.mjs';
 import { needsReaper, reapWorkspace, startReaper } from '../plugins/agy/scripts/lib/reaper.mjs';
 import { readLease, takeLease } from '../plugins/agy/scripts/lib/state-leases.mjs';
-import { addLive, hasLive } from '../plugins/agy/scripts/lib/state-live.mjs';
+import { addLive, addReapRequest, hasLive } from '../plugins/agy/scripts/lib/state-live.mjs';
 import { createExclusive, ensureWorkspace, openRoot, readJobFiles, writeAtomic } from '../plugins/agy/scripts/lib/state.mjs';
 import { bounds } from '../plugins/agy/scripts/lib/supervision.mjs';
 import { POSIX, SESSION, bRuntime, namesIn, settleLeaks } from './B-hermetic.test.mjs';
@@ -329,7 +329,7 @@ test('L3-process-supervision#6: a reaper whose identity reads of a healthy worke
 const RACE_PRELOAD = pathToFileURL(join(REPO_ROOT, 'tests', 'B-reaper-race-preload.mjs')).href;
 const SLOT = Object.freeze({ kind: 'run-slot', workspaceKey: KEY, key: 1 });
 const CONVERSATION = Object.freeze({ kind: 'conversation', workspaceKey: KEY, key: 'c-0001' });
-const RACE_LIMITS = Object.freeze({ ...FAST, heartbeatStaleMs: 60_000, wedgeRereadMs: 2000, cancelAckMs: 4000 });
+const RACE_LIMITS = Object.freeze({ ...FAST, heartbeatStaleMs: undefined, wedgeRereadMs: 2000, cancelAckMs: 4000 });
 const oldCancel = () => ({ schemaVersion: 1, requestedAt: earlier(30_000), requestedBy: SESSION });
 const moveAt = (events, files) => ({ events: [events].flat(), files });
 const repairAt = (event, files) => moveAt([event, 'record'], files);
@@ -347,8 +347,24 @@ const raceEnv = ({ runtime, dir, worker, mode, log }, actions, waitMs) => {
   return { ...runtime.env, NODE_OPTIONS: `--import=${RACE_PRELOAD}`, B_REAPER_RACE: JSON.stringify(config) };
 };
 
-const runPass = async (runtime, env, unconfirmed) => {
+/**
+ * Runs a reaper pass in the fixture workspace.
+ *
+ * WHY: a named start supplies both a command argument and a filed request alongside the scan.
+ *
+ * @param {object} runtime - The test runtime.
+ * @param {object} env - The companion environment.
+ * @param {boolean} unconfirmed - Whether to keep a killed Linux worker uncollected.
+ * @param {string} [jobId] - The job of a named start.
+ * @returns {Promise<object>} The exit status and standard error.
+ * @throws {Error} When the request cannot be filed or the child fails to exit.
+ */
+const runPass = async (runtime, env, unconfirmed, jobId) => {
   const args = ['reap', '--state-root', runtime.stateRoot, '--workspace', KEY];
+  if (jobId) {
+    addReapRequest(runtime.stateRoot, { jobId, workspaceKey: KEY, requester: 'reader' });
+    args.push('--job', jobId);
+  }
   const options = { env, timeout: 60_000, killSignal: 'SIGKILL' };
   // WHY: on Linux the parent must defer collecting the killed worker so /proc/<pid> still has its real owner during the failed identity reads.
   if (unconfirmed && process.platform === 'linux') return runCompanion(runtime, args, options);
@@ -365,9 +381,33 @@ const ended = async (...members) => {
   for (const { pid } of members) assert.ok(await waitFor(() => !alive(pid), 5000), `pid ${pid} ended`);
 };
 
-const raceTest = (name, { worker: condition = 'dead', agy: withAgy = true, kind = 'review', mode = 'normal' }, body) => {
+/**
+ * Ends any stand-ins left alive by a race and checks each exit.
+ *
+ * WHY: even a failed assertion must release the fixture processes before the census.
+ *
+ * @param {...import('node:child_process').ChildProcess} children - Stand-ins started for the case.
+ * @returns {Promise<void>}
+ * @throws {Error} When a stand-in fails to exit.
+ */
+const stopStandIns = async (...children) => {
+  for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  await ended(...children);
+};
+
+/**
+ * Registers a job race with stand-ins and a pass observed by the preload.
+ *
+ * WHY: each case needs its own job folder and a final check that every stand-in ended.
+ *
+ * @param {string} name - The test name.
+ * @param {object} options - Worker, run, job kind, signal mode and optional shorter bounds.
+ * @param {Function} body - Assertions over the fixture and pass.
+ * @returns {void}
+ */
+const raceTest = (name, { worker: condition = 'dead', agy: withAgy = true, kind = 'review', mode = 'normal', limits = RACE_LIMITS }, body) => {
   test(name, { skip: !POSIX }, async (t) => {
-    const shorter = mode === 'late' ? { ...RACE_LIMITS, descendantGraceMs: undefined } : RACE_LIMITS;
+    const shorter = mode === 'late' ? { ...limits, descendantGraceMs: undefined } : limits;
     const runtime = bRuntime(t, { shorter });
     const jobId = `${kind}-race-000001`;
     const dir = jobDirOf(runtime, jobId);
@@ -384,11 +424,11 @@ const raceTest = (name, { worker: condition = 'dead', agy: withAgy = true, kind 
       const result = { schemaVersion: 1, jobId, kind, outcome: { state: 'completed', failureClass: null, schemaErrors: [] }, facts: null, rendered: '', completedAt: earlier(1000) };
       const queued = { schemaVersion: 1, jobId, kind, sessionId: SESSION, workspaceKey: KEY, state: 'queued', createdAt: earlier(60_000) };
       const setup = (records) => handJob(runtime, jobId, kind, { ...(condition === 'healthy' ? { heartbeat: '' } : {}), ...records });
-      const start = async (actions = []) => {
+      const start = async (actions = [], named = false) => {
         const wait = existsSync(join(dir, 'cancel.json')) ? shorter.cancelAckMs : shorter.wedgeRereadMs;
         // WHY: allow for timer rounding while keeping the threshold far above the reader's 50 ms retry.
         const env = raceEnv({ runtime, dir, worker, mode, log }, actions, wait - 5);
-        return runPass(runtime, env, mode === 'unconfirmed');
+        return runPass(runtime, env, mode === 'unconfirmed', named ? jobId : undefined);
       };
       const again = () => runPass(runtime, runtime.env, false);
       const files = () => readJobFiles(dir, jobId);
@@ -403,9 +443,7 @@ const raceTest = (name, { worker: condition = 'dead', agy: withAgy = true, kind 
       };
       await body({ runtime, dir, jobId, worker, agy, state, launch, queued, claim, ledger, result, setup, start, again, files, live, hold, lease, finish });
     } finally {
-      const children = [workerChild, agyChild].filter(Boolean);
-      for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      await ended(...children);
+      await stopStandIns(...[workerChild, agyChild].filter(Boolean));
       assert.deepEqual(await settleLeaks(runtime, 5000, runtime.extraPids), []);
     }
   });
@@ -434,7 +472,7 @@ for (const [name, mode, arrival] of [
   ['T1d-c: the result at a refused kill carries no worker kill notice', 'refused', 'kill'],
   ['T1e: the result of a worker already gone at the kill survives without a worker attempt', 'ended', 'kill'],
 ]) {
-  raceTest(name, { worker: 'hung', mode }, async ({ worker, agy, state, launch, result, setup, start, files, live, finish }) => {
+  raceTest(name, { worker: 'hung', mode }, async ({ dir, worker, agy, state, launch, result, setup, start, files, live, finish }) => {
     setup({ 'state.json': state, 'launch.json': launch });
     const run = await start([moveAt(arrival, { 'result.json': result })]);
     const records = files();
@@ -447,6 +485,8 @@ for (const [name, mode, arrival] of [
       assert.equal(attempts[0].failureClass ?? null, null);
       assert.doesNotMatch(view.notices.join('\n'), /worker_unresponsive|reaper ended/);
       assert.ok(alive(worker.pid));
+      assert.ok(alive(agy.pid));
+      assert.equal(existsSync(join(dir, 'reap-drain.json')), false);
     } else {
       await ended(worker, agy);
     }
@@ -479,11 +519,13 @@ raceTest('T1c: a heartbeat failure is recorded only after the late kill is deliv
   finish(run, ['kill', 'delivered', 'record']);
 });
 
-raceTest('T1d-b: cancellation is recorded after a refused kill and a later pass ends the run', { worker: 'hung', mode: 'refused' }, async ({ worker, agy, state, launch, setup, start, again, files, live, finish }) => {
+raceTest('T1d-b: cancellation is recorded after a refused kill and a later pass ends the run', { worker: 'hung', mode: 'refused' }, async ({ dir, worker, agy, state, launch, setup, start, again, files, live, finish }) => {
   setup({ 'state.json': state, 'launch.json': launch, 'cancel.json': oldCancel() });
   const run = await start();
   reaped(files(), 'cancelled', null);
   assert.ok(alive(worker.pid));
+  assert.ok(alive(agy.pid));
+  assert.equal(existsSync(join(dir, 'reap-drain.json')), false);
   assert.equal(live(), true);
   finish(run, ['kill', 'record']);
   const next = await again();
@@ -566,11 +608,13 @@ for (const bytes of ['{', '{}']) {
       assert.doesNotThrow(() => rescueViews(runtime.stateRoot, KEY, CANDIDATE_PORTS));
     }
     const run = await start();
-    reaped(files(), 'failed', 'result_unreadable');
+    const records = files();
+    reaped(records, 'failed', 'result_unreadable');
+    assert.deepEqual(records.reap.evidence.unreadable, ['result.json']);
     assert.equal(readFileSync(join(dir, 'result.json'), 'utf8'), bytes);
     await ended(agy);
     assert.equal(live(), false);
-    finish(run);
+    finish(run, ['second look result.json', 'record']);
   });
 }
 
@@ -656,11 +700,12 @@ raceTest('T3k-a: an acknowledgment recovered at the second look protects a healt
   finish(run, [event]);
 });
 
-raceTest('T3k-b: a hung worker with permanently unreadable state is stopped on an old cancel', { worker: 'hung' }, async ({ worker, launch, ledger, setup, start, files, finish }) => {
+raceTest('T3k-b: a hung worker with permanently unreadable state is stopped on an old cancel', { worker: 'hung' }, async ({ worker, agy, launch, ledger, setup, start, files, live, finish }) => {
   setup({ 'state.json': '{', 'launch.json': launch, 'cancel.json': oldCancel(), 'descendants.ndjson': ledger });
   const run = await start();
   reaped(files(), 'cancelled', null);
-  await ended(worker);
+  await ended(worker, agy);
+  assert.equal(live(), false);
   finish(run);
 });
 
@@ -679,3 +724,223 @@ for (const expired of [false, true]) {
     finish(run);
   });
 }
+
+raceTest('T2d: a newly queued gate keeps its message and live entry before launch', { worker: 'none', agy: false, kind: 'gate' }, async ({ runtime, dir, jobId, queued, start, files, live, finish }) => {
+  const createdAt = new Date().toISOString();
+  writeAtomic(join(dir, 'request.json'), { schemaVersion: 1, jobId, kind: 'gate', profile: PROFILES.gate, sessionId: SESSION, workspaceKey: KEY, workspaceRoot: runtime.repo, createdAt });
+  writeAtomic(join(dir, 'state.json'), { ...queued, createdAt });
+  writeFileSync(join(dir, 'message.txt'), 'masked message');
+  addLive(runtime.stateRoot, { jobId, workspaceKey: KEY, kind: 'gate', createdAt });
+  const run = await start();
+  stillOpen(files());
+  assert.equal(existsSync(join(dir, 'reap.json')), false);
+  assert.equal(existsSync(join(dir, 'reap-drain.json')), false);
+  assert.equal(readFileSync(join(dir, 'message.txt'), 'utf8'), 'masked message');
+  assert.equal(live(), true);
+  finish(run, ['second read']);
+});
+
+const SHORT_LOOK = Object.freeze({ ...RACE_LIMITS, wedgeRereadMs: 400 });
+
+raceTest('T3m-a: the first state identifies agy after the second read loses state without a ledger', { limits: SHORT_LOOK }, async ({ agy, state, launch, claim, setup, start, files, live, finish }) => {
+  setup({ 'state.json': state, 'launch.json': launch, 'worker-claim.json': claim });
+  const run = await start([moveAt('second read', { 'state.json': '{' })]);
+  assert.ok(files().unreadable.includes('state.json'));
+  await ended(agy);
+  assert.equal(live(), false);
+  finish(run, ['second read', 'record']);
+});
+
+raceTest('T3m-b: a queued job keeps the dead worker pid from the first launch read', { agy: false }, async ({ worker, queued, launch, setup, start, files, finish }) => {
+  setup({ 'state.json': queued, 'launch.json': launch });
+  const run = await start([moveAt('second read', { 'launch.json': '{' })]);
+  const records = files();
+  assert.ok(records.unreadable.includes('launch.json'));
+  reaped(records, 'failed', 'worker_lost');
+  assert.equal(records.reap.evidence.workerPid, worker.pid);
+  finish(run, ['second read', 'record']);
+});
+
+for (const [arm, description] of [
+  ['a', 'a living agy pid without a start time or command'],
+  ['b', 'a ledger that is a folder'],
+  ['c', 'a drain naming an agy survivor with damaged state'],
+  ['d', 'a claim without state'],
+]) {
+  raceTest(`T3n-${arm}: ${description} keeps the run slot and live entry`, { limits: SHORT_LOOK }, async ({ dir, jobId, agy, state, launch, claim, ledger, setup, start, files, hold, lease, live, finish }) => {
+    const records = { 'launch.json': launch, 'worker-claim.json': claim };
+    if (arm === 'a') records['state.json'] = { ...state, agy: { pid: agy.pid, startedAt: null, command: null } };
+    if (arm === 'b') {
+      records['state.json'] = { ...state, agy: undefined };
+      mkdirSync(join(dir, 'descendants.ndjson'));
+    }
+    if (arm === 'c') {
+      records['state.json'] = '{';
+      records['drain.json'] = { schemaVersion: 1, jobId, owner: 'worker', survivors: ledger };
+    }
+    setup(records);
+    hold(SLOT);
+    const run = await start();
+    reaped(files(), 'failed', 'worker_lost');
+    assert.ok(alive(agy.pid));
+    assert.equal(live(), true);
+    assert.equal(lease(SLOT)?.jobId, jobId);
+    assert.equal(existsSync(join(dir, 'reap-drain.json')), false);
+    finish(run, ['record']);
+  });
+}
+
+const DAMAGED = Object.freeze({ 'launch.json': '{', 'state.json': '{' });
+
+raceTest('T3o-a: the claim identifies a dead worker and the ledger identifies agy', { limits: SHORT_LOOK }, async ({ worker, agy, claim, ledger, setup, start, files, live, finish }) => {
+  setup({ ...DAMAGED, 'worker-claim.json': claim, 'descendants.ndjson': ledger });
+  const run = await start();
+  const records = files();
+  reaped(records, 'failed', 'worker_lost');
+  assert.equal(records.reap.evidence.workerPid, worker.pid);
+  await ended(agy);
+  assert.equal(live(), false);
+  finish(run, ['record']);
+});
+
+raceTest('T3o-b: a foreign process started well after the claim keeps its reused pid', { worker: 'none', agy: false, limits: SHORT_LOOK }, async ({ runtime, setup, start, files, finish }) => {
+  const at = earlier(30_000);
+  const foreign = startDetached(runtime, ['-e', 'setInterval(() => {}, 1 << 30)', runtime.base]);
+  try {
+    await readIdentity(foreign.pid);
+    setup({ ...DAMAGED, 'worker-claim.json': { schemaVersion: 1, pid: foreign.pid, at } });
+    const run = await start();
+    const records = files();
+    reaped(records, 'failed', 'worker_lost');
+    assert.equal(records.reap.evidence.workerPid, foreign.pid);
+    assert.ok(alive(foreign.pid));
+    finish(run, ['record']);
+  } finally {
+    await stopStandIns(foreign);
+  }
+});
+
+raceTest('T3o-c: an unreadable claim protects a healthy worker when state and launch are damaged', { worker: 'healthy', agy: false, limits: SHORT_LOOK }, async ({ worker, setup, start, files, live, finish }) => {
+  setup({ ...DAMAGED, 'worker-claim.json': '{' });
+  const run = await start();
+  stillOpen(files());
+  assert.equal(live(), true);
+  assert.ok(alive(worker.pid));
+  finish(run);
+});
+
+raceTest('T3o-d: a damaged claim past the heartbeat class cap allows closure', { worker: 'none', agy: false, limits: SHORT_LOOK }, async ({ dir, setup, start, files, live, finish }) => {
+  setup({ ...DAMAGED, 'worker-claim.json': '{', heartbeat: '' });
+  const old = new Date(earlier(bounds('review', PROFILES.review).classCapMs + 60_000));
+  utimesSync(join(dir, 'heartbeat'), old, old);
+  const run = await start();
+  reaped(files(), 'failed', 'launch_failed');
+  assert.equal(live(), false);
+  finish(run, ['record']);
+});
+
+raceTest('T3p: an old claim bounds the first heartbeat when launch is unreadable', { worker: 'hung', agy: false, limits: { ...SHORT_LOOK, ackDeadlineMs: 1000 } }, async ({ worker, queued, claim, setup, start, files, live, finish }) => {
+  setup({ 'launch.json': '{', 'state.json': queued, 'worker-claim.json': claim });
+  const run = await start();
+  reaped(files(), 'failed', 'launch_failed');
+  await ended(worker);
+  assert.equal(live(), false);
+  finish(run, ['kill', 'delivered', 'record']);
+});
+
+raceTest('T3q: a cancellation arriving with launch at the second look gets its acknowledgment time', { worker: 'healthy', agy: false, limits: SHORT_LOOK }, async ({ worker, launch, setup, start, files, finish }) => {
+  setup(DAMAGED);
+  const event = 'second look state.json';
+  const run = await start([moveAt(event, { 'launch.json': launch, 'cancel.json': { schemaVersion: 1, requestedBy: SESSION } })]);
+  const records = files();
+  reaped(records, 'cancelled', null);
+  assert.ok(Date.parse(records.reap.at) >= Date.parse(records.cancel.requestedAt) + SHORT_LOOK.cancelAckMs);
+  await ended(worker);
+  finish(run, [event, 'kill', 'delivered', 'record']);
+});
+
+raceTest('T3r: an unreadable cancel on a fresh heartbeat still requires acknowledgment', { worker: 'hung', agy: false, limits: { ...SHORT_LOOK, cancelAckMs: 1000 } }, async ({ runtime, jobId, worker, state, launch, setup, start, files, finish }) => {
+  setup({ 'state.json': state, 'launch.json': launch, 'cancel.json': '{', heartbeat: '' });
+  assert.equal(needsReaper(runtime.stateRoot, { jobId, workspaceKey: KEY }, bounds('review', PROFILES.review), Date.now()), true);
+  const before = Date.now();
+  const run = await start();
+  const records = files();
+  reaped(records, 'cancelled', null);
+  assert.ok(Date.parse(records.reap.at) >= before + 1000);
+  await ended(worker);
+  finish(run, ['kill', 'delivered', 'record']);
+});
+
+raceTest('T3s: a named start preserves the result seen before the second read damages it', { agy: false, limits: SHORT_LOOK }, async ({ dir, state, launch, result, setup, start, files, live, finish }) => {
+  setup({ 'state.json': state, 'launch.json': launch, 'result.json': result });
+  const run = await start([moveAt('second read', { 'result.json': '{' })], true);
+  const records = files();
+  assert.ok(records.unreadable.includes('result.json'));
+  assert.equal(records.reap, undefined);
+  assert.equal(existsSync(join(dir, 'reap.json')), false);
+  assert.equal(live(), false);
+  finish(run, ['second read']);
+});
+
+raceTest('T3t: an object in the worker pid cannot keep a pass running', { worker: 'none', agy: false, limits: SHORT_LOOK }, async ({ setup, start, files, live, finish }) => {
+  setup({ 'state.json': { state: 'running', worker: { pid: {} } }, 'launch.json': '{' });
+  const run = await start();
+  reaped(files(), 'failed', 'launch_failed');
+  assert.equal(live(), false);
+  finish(run, ['second look state.json', 'record']);
+});
+
+raceTest('T3u: an unsearchable job folder does not prevent reclamation of another run slot', { agy: false, limits: SHORT_LOOK }, async ({ runtime, dir, state, launch, setup, hold, lease, start, finish }) => {
+  setup({ 'state.json': state, 'launch.json': launch });
+  hold(SLOT);
+  const jobId = 'review-accessible-000002';
+  const worker = await deadIdentity(runtime);
+  handJob(runtime, jobId, 'review', { 'state.json': runningState(jobId, 'review', worker), 'launch.json': launchOf(worker) });
+  const other = { ...SLOT, key: 2 };
+  assert.ok(takeLease(runtime.stateRoot, other, { jobId, workspaceKey: KEY, reaperId: null, sessionId: null, holder: worker }).taken);
+  chmodSync(dir, 0o600);
+  try {
+    const run = await start();
+    assert.equal(lease(other), null);
+    assert.equal(hasLive(runtime.stateRoot, jobId), false);
+    finish(run);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+});
+
+raceTest('T3v: a gate with an unknown run keeps its live entry but loses the sent copies and raw log', { kind: 'gate', limits: SHORT_LOOK }, async ({ dir, agy, launch, claim, setup, start, files, live, finish }) => {
+  setup({
+    'launch.json': launch, 'state.json': '{', 'worker-claim.json': claim,
+    'message.txt': 'masked message', 'prompt.ndjson': '{"type":"user"}\n', 'agy.log': 'a raw agy log line\n',
+  });
+  const run = await start([moveAt('second read', { 'request.json': '{' })]);
+  const records = files();
+  assert.ok(records.reap);
+  assert.ok(records.unreadable.includes('request.json'));
+  for (const name of ['message.txt', 'prompt.ndjson', 'agy.log', 'reap-drain.json']) assert.equal(existsSync(join(dir, name)), false, name);
+  assert.ok(existsSync(join(dir, 'reap-agy-log.txt')));
+  assert.equal(live(), true);
+  assert.ok(alive(agy.pid));
+  finish(run, ['second read', 'record']);
+});
+
+raceTest('T3w: a cancelled job retries its damaged result on the cancel bound', { agy: false, limits: { ...RACE_LIMITS, wedgeRereadMs: undefined, cancelAckMs: 1000 } }, async ({ state, launch, setup, start, files, finish }) => {
+  setup({ 'state.json': state, 'launch.json': launch, 'cancel.json': oldCancel(), 'result.json': '{' });
+  const before = performance.now();
+  const run = await start();
+  const elapsed = performance.now() - before;
+  reaped(files(), 'failed', 'result_unreadable');
+  assert.ok(elapsed < 15_000, `the pass took ${elapsed} ms`);
+  finish(run, ['second look result.json', 'record']);
+});
+
+raceTest('needsReaper: only an old unacknowledged cancellation needs a pass with a fresh heartbeat', { worker: 'healthy', agy: false }, async ({ runtime, dir, jobId, state, launch, setup }) => {
+  setup({ 'state.json': state, 'launch.json': launch });
+  const due = () => needsReaper(runtime.stateRoot, { jobId, workspaceKey: KEY }, bounds('review', PROFILES.review), Date.now());
+  assert.equal(due(), false);
+  writeAtomic(join(dir, 'cancel.json'), oldCancel());
+  assert.equal(due(), true);
+  writeAtomic(join(dir, 'state.json'), { ...state, cancelAcknowledgedAt: earlier(1000) });
+  assert.equal(due(), false);
+});
