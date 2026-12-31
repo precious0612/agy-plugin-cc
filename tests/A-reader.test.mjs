@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the job reader: due reaps, reads that write nothing, unreadable records, terminal evidence, failed launches and reaping without SessionEnd. */
+/** @file Checks how the job reader handles due reaps, files changed during the worker probe, read-only calls, unreadable records, terminal evidence, failed launches and reaping without SessionEnd. */
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -16,12 +16,16 @@ const HOUR_MS = 3_600_000;
 
 const deadPid = () => spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' }).pid;
 
+const writeRecords = (dir, records) => {
+  Object.entries(records).forEach(([name, value]) => writeFileSync(join(dir, name), typeof value === 'string' ? value : JSON.stringify(value)));
+};
+
 const jobFolder = (t, id, records) => {
   const root = makeTempDir(t);
   const workspace = join(root, 'workspaces', 'w');
   const dir = join(workspace, 'jobs', id);
   mkdirSync(dir, { recursive: true });
-  Object.entries(records).forEach(([name, value]) => writeFileSync(join(dir, name), typeof value === 'string' ? value : JSON.stringify(value)));
+  writeRecords(dir, records);
   return { root, workspace, dir };
 };
 
@@ -66,6 +70,104 @@ test('Terminal evidence: a dead worker after result.json keeps its outcome, and 
   assert.deepEqual([observe(dir, id).view.state, observe(dir, id).view.source], ['failed', 'reap']);
   writeFileSync(join(dir, 'state.json'), JSON.stringify({ state: 'completed', phase: 'done' }));
   assert.deepEqual([observe(dir, id).view.state, observe(dir, id).view.source], ['completed', 'state']);
+});
+
+const completedResult = { schemaVersion: 1, outcome: { state: 'completed', failureClass: null } };
+
+const observeAtProbe = (t, write, late, known = {}) => {
+  const id = 'review-mit00000-hhhhhh';
+  const { dir } = jobFolder(t, id, {
+    'request.json': request(id),
+    'state.json': { state: 'running', phase: 'agent' },
+    'launch.json': { workerPid: process.pid },
+  });
+  const kill = t.mock.method(process, 'kill', () => {
+    writeRecords(dir, late);
+    throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+  });
+  try {
+    const observed = observeJob(dir, id, { write, identityRead: Boolean(known.workerIdentity) }, known);
+    return { write, dir, observed };
+  } finally {
+    kill.mock.restore();
+  }
+};
+
+for (const [state, stateFiles] of [
+  ['unchanged', {}],
+  ['completed', { 'state.json': { state: 'completed', phase: 'done' } }],
+  ['damaged', { 'state.json': '{' }],
+]) {
+  for (const [result, resultFiles] of [
+    ['missing', {}],
+    ['completed', { 'result.json': completedResult }],
+    ['damaged', { 'result.json': '{' }],
+  ]) {
+    test(`Reader probe: ${state} state.json and ${result} result.json`, (t) => {
+      const late = { ...stateFiles, ...resultFiles };
+      const observations = [true, false].map((write) => observeAtProbe(t, write, late));
+      for (const { write, dir, observed } of observations) {
+        const { view, records, wroteReap, reapPending } = observed;
+        const path = join(dir, 'reap.json');
+        if (state === 'unchanged' && result === 'missing') {
+          assert.deepEqual([wroteReap, reapPending], [write, !write]);
+          if (write) {
+            assert.deepEqual([view.state, view.failureClass], ['failed', 'worker_lost']);
+            assert.equal(readJson(path).evidence.workerPid, process.pid);
+          } else {
+            assert.equal(existsSync(path), false);
+          }
+          continue;
+        }
+        assert.equal(existsSync(path), false, 'no reap.json');
+        assert.deepEqual([wroteReap, reapPending], [false, false]);
+        if (state === 'completed' || result === 'completed') {
+          assert.deepEqual([view.state, view.terminal, view.source], ['completed', true, state === 'completed' ? 'state' : 'result']);
+        } else {
+          assert.equal(view.terminal, false);
+        }
+        if (result === 'completed') assert.deepEqual(records.result, completedResult);
+        const unreadable = Object.keys(late).filter((name) => late[name] === '{');
+        assert.deepEqual(records.unreadable.toSorted(), unreadable.toSorted());
+      }
+    });
+  }
+}
+
+test('Reader launch: a worker pid appears after the first read of a queued job', (t) => {
+  const id = 'review-mit00000-iiiiii';
+  const observations = [true, false].map((write) => {
+    const now = Date.now();
+    const { dir } = jobFolder(t, id, { 'request.json': request(id, now - 60_000), 'state.json': { state: 'queued' } });
+    // WHY: without a recorded pid the reader skips the probe, but it still asks for the time after reading the files.
+    const observed = observeJob(dir, id, { write, identityRead: false }, {
+      get nowMs() {
+        writeRecords(dir, { 'launch.json': { workerPid: process.pid } });
+        return now;
+      },
+    });
+    return { dir, observed };
+  });
+  for (const { dir, observed } of observations) {
+    assert.equal(existsSync(join(dir, 'reap.json')), false, 'no reap.json');
+    assert.deepEqual([observed.wroteReap, observed.reapPending, observed.view.terminal], [false, false, false]);
+    assert.equal(observed.view.workerPid, process.pid);
+  }
+});
+
+test('Reader probe: a late cancel.json makes the reader write a cancelled reap.json', (t) => {
+  const cancel = { schemaVersion: 1, requestedAt: new Date().toISOString(), requestedBy: SESSION };
+  const { dir, observed } = observeAtProbe(t, true, { 'cancel.json': cancel });
+  const reap = readJson(join(dir, 'reap.json'));
+  assert.deepEqual([reap.state, reap.failureClass], ['cancelled', null], 'reap.json records the cancel');
+  assert.equal(observed.wroteReap, true);
+  assert.deepEqual([observed.view.state, observed.view.source], ['cancelled', 'reap']);
+});
+
+test('Reader probe: a late result.json stands when the worker identity is the same', (t) => {
+  const { dir, observed } = observeAtProbe(t, true, { 'result.json': completedResult }, { workerIdentity: 'same' });
+  assert.equal(existsSync(join(dir, 'reap.json')), false, 'no reap.json');
+  assert.deepEqual([observed.view.state, observed.view.terminal, observed.view.source], ['completed', true, 'result']);
 });
 
 test('the reader folds the live entry and reads a conversation lease of an ended job as held', (t) => {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-/** @file Checks the cancel handler: the cancel record, the acknowledgment wait, the dead worker, ticket revocation, the consumed ticket and the sandbox stop. */
+/** @file Checks how the cancel handler writes the cancel record, waits for acknowledgment, handles a dead worker and late job records, revokes tickets, handles consumed tickets and stops at the sandbox. */
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -99,6 +99,107 @@ test('Cancel chain: a job with result.json keeps its outcome; a dead worker then
   assert.equal(readJsonIf(join(dir, 'reap.json')), undefined);
   assert.equal(readJsonIf(join(dir, 'cancel.json')), undefined, 'a terminal state that predates the cancel stands');
 });
+
+const readerReap = {
+  schemaVersion: 1,
+  state: 'failed',
+  failureClass: 'worker_lost',
+  at: new Date(BASE_MS + 60_000).toISOString(),
+  evidence: { workerPid: process.pid, workerAlive: false, workerIdentity: 'unchecked', ageMs: 60_000 },
+};
+
+const lateResult = (id) => ({ 'result.json': JSON.stringify(resultRecord(id, 'task')) });
+
+test('Cancel by exact id: the worker stores result.json and dies during selection', async (t) => {
+  const root = makeViewRoot(t);
+  const { id, dir } = runningJob(root);
+  const kill = t.mock.method(process, 'kill', () => {
+    writeFileSync(join(dir, 'result.json'), JSON.stringify(resultRecord(id, 'task')));
+    throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+  });
+  t.after(() => kill.mock.restore());
+  const createReap = t.mock.fn(CANCEL_PROVIDERS.createReap);
+  const { providers, calls } = cancelProviders(() => ({ createReap, workerAlive: () => false }));
+  const output = await cancel(root, providers, `${id} --json`);
+  assert.equal(output.code, 0, output.stderr);
+  const { job, cancelPath } = JSON.parse(output.stdout);
+  assert.equal(cancelPath, 'finished');
+  assert.deepEqual([job.state, job.terminal, job.source], ['completed', true, 'result']);
+  assert.equal(existsSync(join(dir, 'cancel.json')), false);
+  assert.equal(existsSync(join(dir, 'reap.json')), false);
+  assert.equal(createReap.mock.callCount(), 0);
+  assert.deepEqual(calls.reaper, []);
+});
+
+const cancelAtProbe = (t, files, error) => {
+  const root = makeViewRoot(t);
+  const { id, dir } = runningJob(root);
+  const createReap = t.mock.fn(CANCEL_PROVIDERS.createReap);
+  const observe = t.mock.fn(CANCEL_PROVIDERS.observe);
+  const { providers, calls } = cancelProviders(() => ({
+    createReap,
+    observe,
+    workerAlive: () => {
+      for (const [name, content] of Object.entries(files(id))) writeFileSync(join(dir, name), content);
+      if (error) observe.mock.mockImplementationOnce(() => { throw error; });
+      return false;
+    },
+  }));
+  return { id, dir, createReap, calls, providers, runCancel: () => cancel(root, providers, `${id} --json`) };
+};
+
+for (const { name, files, error, state, source, writes = false } of [
+  { name: 'result.json appears', files: lateResult, state: 'completed', source: 'result' },
+  {
+    name: 'result.json and a final state.json appear',
+    files: (id) => ({ ...lateResult(id), 'state.json': JSON.stringify({ state: 'completed', phase: 'done' }) }),
+    state: 'completed',
+    source: 'state',
+  },
+  { name: 'result.json is damaged', files: () => ({ 'result.json': '{' }) },
+  { name: 'state.json is damaged', files: () => ({ 'state.json': '{' }) },
+  { name: 'another reader writes reap.json', files: () => ({ 'reap.json': JSON.stringify(readerReap) }), state: 'failed', source: 'reap' },
+  { name: 'the next observation throws', files: () => ({}), error: new Error('Cannot observe the job') },
+  { name: 'the job stays open', files: () => ({}), state: 'cancelled', source: 'reap', writes: true },
+  { name: 'drain.json is damaged', files: () => ({ 'drain.json': '{' }) },
+]) {
+  test(`Cancel with a dead worker: ${name}`, async (t) => {
+    const { id, dir, createReap, calls, runCancel } = cancelAtProbe(t, files, error);
+    const output = runCancel();
+    const response = error ? await assert.rejects(output, (caught) => caught === error) : await output;
+    assert.ok(existsSync(join(dir, 'cancel.json')));
+    assert.deepEqual(calls.reaper, [id]);
+    assert.equal(createReap.mock.callCount(), writes ? 1 : 0, 'createReap calls');
+    const path = join(dir, 'reap.json');
+    if (writes) {
+      const reap = readJsonIf(path);
+      assert.deepEqual([reap.state, reap.failureClass, reap.evidence.writer], ['cancelled', null, 'cancel']);
+    } else if (source === 'reap') {
+      assert.equal(readFileSync(path, 'utf8'), JSON.stringify(readerReap));
+    } else {
+      assert.equal(existsSync(path), false, 'no reap.json');
+    }
+    if (error) return;
+    assert.equal(response.code, 0, response.stderr);
+    const { job, cancelPath } = JSON.parse(response.stdout);
+    assert.equal(cancelPath, 'requested');
+    if (state) assert.deepEqual([job.state, job.terminal, job.source], [state, true, source]);
+    else assert.equal(job.terminal, false);
+  });
+}
+
+for (const step of ['the next observation', 'createReap']) {
+  test(`Cancel with a dead worker: ${step} and startReaper both throw`, async (t) => {
+    const first = new Error(`${step} failed`);
+    const writing = step === 'createReap';
+    const { dir, createReap, providers, runCancel } = cancelAtProbe(t, () => ({}), writing ? undefined : first);
+    if (writing) createReap.mock.mockImplementationOnce(() => { throw first; });
+    const startReaper = t.mock.method(providers, 'startReaper', () => { throw new Error('Cannot start the reaper'); });
+    await assert.rejects(runCancel(), (caught) => caught === first);
+    assert.equal(startReaper.mock.callCount(), 1);
+    assert.equal(existsSync(join(dir, 'reap.json')), false);
+  });
+}
 
 test('Cancel chain: a second cancel finds the record and writes nothing more', async (t) => {
   const root = makeViewRoot(t);

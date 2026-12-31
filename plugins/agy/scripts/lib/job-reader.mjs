@@ -13,7 +13,7 @@ import { SCHEMA_VERSION, createReapedJob, createTerminal, exists, isWriteRefused
  * @typedef {object} Observation
  * @property {import('./job-control.mjs').JobView} view - The job view.
  * @property {import('./job-control.mjs').JobFiles} records - The files that the view folds.
- * @property {boolean} reapPending - Whether a due reap was not written: the reader may not write, or the write was refused, as inside a read-only sandbox.
+ * @property {boolean} reapPending - Whether a reap remains due but writes were disabled or refused. For a job folder, the second read must confirm the reap.
  * @property {boolean} [wroteReap] - Whether this observation created `reap.json`, so that the caller starts the reaper.
  */
 
@@ -59,13 +59,26 @@ const writeReap = (dir, view, decision, facts, ageMs) => {
   }
 };
 
+const assessReap = (files, facts) => {
+  const view = jobView(files, facts);
+  const ageMs = facts.nowMs - files.createdMs;
+  const decision =
+    files.unreadable.length > 0
+      ? null
+      : reapDecision(view, { workerAlive: facts.workerAlive, cancelRequested: Boolean(files.cancel), ageMs, workerIdentity: facts.workerIdentity });
+  return { view, decision, ageMs };
+};
+
 /**
  * Builds the view of one job from its bounded files and the reader facts, and writes a due `reap.json` only when writes are allowed.
  *
- * A reader that may not write, such as the inject form or a call inside the sandbox, reports a due
- * reap as pending. A record that stays unreadable after its retry adds a notice and never makes the
- * reader write a terminal record. The identity read of the worker is asynchronous, so a caller
- * that reads it passes the answer in `known.workerIdentity`; otherwise the view keeps its pid probe.
+ * Before writing a reap or reporting it as pending, the reader checks the files again with the
+ * same reader facts. The reap must still be due and the worker pid must match across reads.
+ * Two missing pids match so the reader can record a failed launch.
+ *
+ * A record that stays unreadable after its retry adds a notice and prevents a terminal write.
+ * The identity read of the worker is asynchronous, so a caller that reads it passes the answer
+ * in `known.workerIdentity`. Otherwise the view keeps its pid probe.
  *
  * @param {string} dir - The job folder.
  * @param {string} id - The job id.
@@ -74,15 +87,15 @@ const writeReap = (dir, view, decision, facts, ageMs) => {
  * @returns {Observation} The view, the files it folds, and the reap facts.
  */
 export const observeJob = (dir, id, { write, query = false }, known = {}) => {
+  const initial = readJobFiles(dir, id);
+  const facts = readerFacts(dir, initial, known, known.nowMs ?? Date.now(), query);
+  const first = assessReap(initial, facts);
+  if (!first.decision) return { view: first.view, records: initial, reapPending: false, wroteReap: false };
+  // WHY: the worker can store its outcome between the first read and the probe. Its files are final
+  // only when a recorded worker is gone. Without a recorded pid, the second read only narrows the gap.
   const files = readJobFiles(dir, id);
-  const facts = readerFacts(dir, files, known, known.nowMs ?? Date.now(), query);
-  const view = jobView(files, facts);
-  const ageMs = facts.nowMs - files.createdMs;
-  const decision =
-    files.unreadable.length > 0
-      ? null
-      : reapDecision(view, { workerAlive: facts.workerAlive, cancelRequested: Boolean(files.cancel), ageMs, workerIdentity: facts.workerIdentity });
-  if (!decision) return { view, records: files, reapPending: false, wroteReap: false };
+  const { view, decision, ageMs } = assessReap(files, facts);
+  if (!decision || view.workerPid !== first.view.workerPid) return { view, records: files, reapPending: false, wroteReap: false };
   if (!write) return { view, records: files, reapPending: true, wroteReap: false };
   const { pending, created } = writeReap(dir, view, decision, facts, ageMs);
   if (pending) return { view, records: files, reapPending: true, wroteReap: false };

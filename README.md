@@ -355,7 +355,7 @@ The plugin runs the global `agy` binary in print mode. It uses the same agy inst
 Every command runs the program of the installed plugin version directly. Claude Code fills in the folders, so a rescue that may change files, its launch and a review look like this:
 
 ```bash
-node "/home/you/.claude/plugins/cache/precious0612-agy/agy/0.1.8/scripts/agy-companion.mjs" task-ticket --state-root '/home/you/.claude/plugins/data/agy-precious0612-agy/state' --session '<session-id>' --args-file '<scratchpad>/agy-args-<suffix>.txt' --write
+node "/home/you/.claude/plugins/cache/precious0612-agy/agy/0.1.9/scripts/agy-companion.mjs" task-ticket --state-root '/home/you/.claude/plugins/data/agy-precious0612-agy/state' --session '<session-id>' --args-file '<scratchpad>/agy-args-<suffix>.txt' --write
 node "<plugin folder>/scripts/agy-companion.mjs" task --state-root '<data folder>/state' --session '<session-id>' --ticket '<job-id>'
 node "<plugin folder>/scripts/agy-companion.mjs" review --state-root '<data folder>/state' --session '<session-id>' --args '--base main' --wait
 ```
