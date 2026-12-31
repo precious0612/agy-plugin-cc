@@ -105,7 +105,7 @@ const ISO_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\
 /**
  * The result of a job, `workspaces/<key>/jobs/<job id>/result.json`; each kind adds its payload keys to this base.
  *
- * The worker creates it once, before the terminal `state.json`. Its existence marks the job terminal.
+ * WHY: a readable outcome establishes completion even if the worker exits before the terminal state.
  *
  * @typedef {object} ResultRecord
  * @property {number} schemaVersion - The schema version of the record.
@@ -133,6 +133,8 @@ const ISO_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3})\
  * @property {ResultRecord | undefined} result - The content of `result.json`.
  * @property {ReapRecord | undefined} reap - The content of `reap.json`.
  * @property {CancelRecord | undefined} cancel - The content of `cancel.json`.
+ * @property {string[]} unreadable - Failed checks of state, launch or result.
+ * @property {number} createdMs - The request creation time or folder modification time in milliseconds.
  */
 
 /**
@@ -328,10 +330,10 @@ const openState = (state, cancel) =>
  * Folds the files of a job folder, or the launch ticket of an id without a folder, into one view.
  *
  * A job is terminal when `state.json` is terminal, when `reap.json` exists or when `result.json`
- * exists. The view takes the outcome from the first of these records, in that order. Without
+ * has a readable outcome. The view takes the outcome from the first of these records, in that order. Without
  * terminal evidence, `cancel.json` shows the job as cancelled in the phase `stopping` at once, and
  * the view keeps the recorded state for the reap decision. An unreadable record adds a notice and
- * never reads as empty. The older form with the records of `readJobRecords` folds the same way.
+ * never reads as empty. The records of `readJobRecords` fold the same way.
  *
  * @param {JobFiles | JobRecords} files - The files of the job folder.
  * @param {ReaderFacts} [facts] - The facts of the reader; without them, a ticket never expires and the lease reads as none.
@@ -396,6 +398,29 @@ export const reapDecision = (view, { workerAlive, cancelRequested, ageMs, worker
   const launching = (recorded === null || recorded === 'queued') && ageMs <= LAUNCH_BOUND_MS;
   if (launching || recorded === 'running') return null;
   return cancelRequested ? cancelled : { state: 'failed', failureClass: 'launch_failed' };
+};
+
+/**
+ * Chooses a closing record for a job without a retained outcome or a healthy worker.
+ *
+ * WHY: unreadable results need their own diagnosis even after cancellation. A missing acknowledgment
+ * or heartbeat establishes a wedge, while unreadable state cannot establish a failed launch.
+ *
+ * @param {JobView} view - The open view with the checked worker pid.
+ * @param {object} facts - The final observations of the reaper.
+ * @param {string[]} facts.unreadable - Files still unreadable after the second look.
+ * @param {'cancel' | 'heartbeat' | null} facts.wedged - Why the worker was stopped, if wedged.
+ * @param {boolean} facts.cancelRequested - Whether a cancel request exists.
+ * @param {number} facts.ageMs - Job age at the decision.
+ * @returns {ReturnType<typeof reapDecision>} The closing record fields, or null while launching.
+ * @throws {Error} Never for an open job view and its observations.
+ */
+export const closingRecord = (view, { unreadable, wedged, cancelRequested, ageMs }) => {
+  if (unreadable.includes('result.json')) return { state: 'failed', failureClass: 'result_unreadable' };
+  if (!wedged) return reapDecision(view, { workerAlive: false, cancelRequested, ageMs });
+  if (cancelRequested) return { state: 'cancelled', failureClass: null };
+  const ran = view.recordedState === 'running' || unreadable.includes('state.json');
+  return { state: 'failed', failureClass: ran ? 'worker_unresponsive' : 'launch_failed' };
 };
 
 const createdOrder = (view) => (Number.isFinite(view.createdMs) && view.createdMs > 0 ? view.createdMs : isoToMs(view.createdAt) ?? 0);

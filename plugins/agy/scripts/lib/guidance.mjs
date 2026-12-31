@@ -159,7 +159,7 @@ const TABLE = Object.freeze({
   incomplete_run: entry('host', 'yes', 'agy ended without a complete result. Try again.'),
   worker_lost: entry('host', 'yes', 'The job worker stopped before it recorded a result. Try again.'),
   launch_failed: entry('host', 'yes', 'The job worker did not start. Try again; run /agy:setup if it fails again.'),
-  result_unreadable: entry('state', 'yes', 'The plugin could not read this job’s result file. Look for result.json in the same folder as the log shown by /agy:status <job id>. Try again.'),
+  result_unreadable: entry('state', 'yes', 'The plugin could not read this job\'s result file. Look for result.json in the same folder as the log shown by /agy:status <job id>. Try again.'),
   // Readiness checks without a class of their own.
   R1: entry('host', 'after_fix', (p) => `Node.js ${p.version ?? ''} meets the floor 22.`.replace('  ', ' ')),
   R7: entry('host', 'after_fix', (p) => `git ${p.version ?? '(unknown)'} lacks these protections: ${p.missing}. Upgrade git to restore them; git never blocks a run.`),

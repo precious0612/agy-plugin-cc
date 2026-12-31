@@ -51,7 +51,7 @@ import { SCHEMA_VERSION, appendLine, createExclusive, readRecord } from './state
  * @property {number} attempt - The attempt number n, from 1.
  * @property {string} reaperId - The reaper that made the attempt.
  * @property {'worker' | 'agy' | 'descendants'} target - What the attempt stopped.
- * @property {'worker_unresponsive' | null} failureClass - `worker_unresponsive` for the kill of a wedged worker after `result.json`, else null.
+ * @property {'worker_unresponsive' | null} failureClass - `worker_unresponsive` for a delivered worker kill beside an existing outcome, else null.
  * @property {import('./backend-print-stop.mjs').SignalRecord[]} signals - The signals sent with their times.
  * @property {object[]} failures - The failed checks and signals with their reasons.
  * @property {string} at - When the attempt started, in ISO 8601.

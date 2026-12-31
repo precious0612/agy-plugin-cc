@@ -8,14 +8,14 @@ import process from 'node:process';
 import * as backend from './backend.mjs';
 import { staleHolder } from './concurrency.mjs';
 import { COMPANION_ENTRY } from './handlers/cli-contract.mjs';
-import { jobView, reapDecision } from './job-control.mjs';
+import { closingRecord, jobView } from './job-control.mjs';
 import { census, censusEntry, commandLine, killTreeIfSame, pidAlive, readIdentity, signalGroupIfSame, spawnDetached } from './process.mjs';
 import * as redactLogs from './redact-logs.mjs';
 import { createReapAttempt, readDrain, readLedger, writeDrain } from './state-containment.mjs';
 import { listLeases, readLease, reclaimLease, releaseLease, renewLease, takeLease } from './state-leases.mjs';
 import { pruneTickets } from './state-tickets.mjs';
 import { addReapRequest, hasLive, isWorkspaceKey, listLive, listReapRequests, removeLive, removeReapRequest } from './state-live.mjs';
-import { SCHEMA_VERSION, checkStateRootArgument, createExclusive, exists, isJobId, openRoot, readJobRecords, readRecord } from './state.mjs';
+import { SCHEMA_VERSION, checkStateRootArgument, createExclusive, exists, isJobId, openRoot, readJobRecords, readChecked } from './state.mjs';
 import { bounds, containmentPlan, identityVerdict, namesWorker, parentageTie, parseShorterBounds, sameIdentity, stopPlan, workerVerdict } from './supervision.mjs';
 
 /** Whether the SessionStart entry scans the live index; the owning package sets it once the reaper is implemented. */
@@ -79,17 +79,17 @@ const heartbeatAge = (dir, launch, nowMs) => {
   return Number.isFinite(deadline) && nowMs > deadline ? Infinity : 0;
 };
 
-const cancelUnacknowledged = (records, limits, nowMs) =>
-  Boolean(records.cancel) && !records.state?.cancelAcknowledgedAt && nowMs - (Date.parse(records.cancel.requestedAt ?? '') || 0) >= limits.cancelAckMs;
-
 /**
  * Judges whether a live entry needs the reaper based on the job folder, worker pid, heartbeat and acknowledgment.
+ *
+ * WHY: a missing cancel timestamp still warrants a pass because the reaper checks for a late acknowledgment.
  *
  * @param {string} stateRoot - The opened state root.
  * @param {{jobId: string, workspaceKey: string}} entry - The live entry.
  * @param {import('./supervision.mjs').Bounds} limits - The bounds in force.
  * @param {number} nowMs - The clock.
  * @returns {boolean} True when the reaper should handle the job.
+ * @throws {Error} When the cancel file existence check fails.
  */
 export const needsReaper = (stateRoot, entry, limits, nowMs) => {
   const dir = jobDirOf(stateRoot, entry.workspaceKey, entry.jobId);
@@ -102,7 +102,9 @@ export const needsReaper = (stateRoot, entry, limits, nowMs) => {
     const beat = heartbeatMs(dir);
     return beat === null || nowMs - beat > limits.heartbeatStaleMs;
   }
-  return heartbeatAge(dir, records.launch, nowMs) > limits.heartbeatStaleMs || cancelUnacknowledged(records, limits, nowMs);
+  if (heartbeatAge(dir, records.launch, nowMs) > limits.heartbeatStaleMs) return true;
+  const requested = Date.parse(records.cancel?.requestedAt ?? '') || 0;
+  return !records.state?.cancelAcknowledgedAt && nowMs - requested >= limits.cancelAckMs && exists(join(dir, 'cancel.json'));
 };
 
 /**
@@ -167,10 +169,89 @@ export const scanLiveIndex = async (context) => {
   startReapersFor(opened.root, entries, 'session-start', boundsInForce(undefined));
 };
 
-const workerRecordOf = (records) => {
-  const pid = records.launch?.workerPid ?? records.state?.worker?.pid ?? null;
-  const worker = records.state?.worker;
-  return { pid, identity: worker && worker.pid === pid && worker.startedAt && worker.command ? { pid, startedAt: worker.startedAt, command: worker.command } : null };
+/**
+ * Reads the ledger without confusing a failed read with an empty run.
+ *
+ * WHY: an unavailable ledger can hide the only identity of agy.
+ *
+ * @param {string} dir - The job folder.
+ * @returns {import('./state-containment.mjs').LedgerEntry[] | null} Entries, or null on failure.
+ * @throws {Error} Never for a ledger read failure.
+ */
+const ledgerOf = (dir) => {
+  try {
+    return readLedger(dir);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Reads a worker claim separately from the launch record.
+ *
+ * WHY: the claim can identify the worker even when neither launch nor state can be read.
+ *
+ * @param {string} dir - The job folder.
+ * @returns {{pid: number, at: string} | null | undefined} The claim, null on failure, undefined if absent.
+ * @throws {Error} Never for a claim read failure.
+ */
+const claimOf = (dir) => {
+  try {
+    const read = readChecked(join(dir, 'worker-claim.json'), { maxBytes: Infinity });
+    if (read.status === 'absent') return undefined;
+    const pid = read.value?.pid;
+    return Number.isInteger(pid) && pid > 0 ? read.value : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Evidence from one handling of a job.
+ *
+ * @typedef {object} JobObservation
+ * @property {import('./job-control.mjs').JobRecords} records - The latest records.
+ * @property {import('./job-control.mjs').JobView} view - The view of those records.
+ * @property {ReturnType<typeof claimOf>} claim - The worker claim or its read status.
+ * @property {ReturnType<typeof ledgerOf>} ledger - Entries or null on failure.
+ * @property {RunLook['runRecord']} runRecord - The retained agy identity and local log path.
+ * @property {number | null} workerPid - The worker pid from this or a previous read.
+ * @property {boolean} terminal - Whether any read found an outcome.
+ * @property {boolean} hasResult - Whether any read found a valid result.
+ * @property {boolean} cancelRequested - Whether the cancel file exists.
+ * @property {boolean} ran - Whether any read saw the running state.
+ * @property {number | null} agyPid - The agy pid even if its identity was incomplete.
+ */
+
+/**
+ * Folds a folder read into the evidence of one handling.
+ *
+ * INVARIANT: a later failed read cannot erase an outcome, a worker pid or a run identity.
+ * WHY: the ledger can outlive readable state, but the log path always belongs to this folder.
+ *
+ * @param {string} dir - The job folder.
+ * @param {string} jobId - The job id.
+ * @param {JobObservation} [prior] - Evidence from the preceding read.
+ * @returns {JobObservation} This read and the facts retained across reads.
+ * @throws {Error} When a file existence check fails.
+ */
+const observeJob = (dir, jobId, prior) => {
+  const records = readJobRecords(dir, jobId);
+  const view = jobView(records);
+  const claim = claimOf(dir);
+  const ledger = ledgerOf(dir);
+  const agy = ledger?.find((entry) => entry.origin === 'agy');
+  const runRecord = runRecordOf(records.state?.agy, dir, jobId) ?? prior?.runRecord ??
+    (agy ? runRecordOf({ ...agy.identity, pgid: agy.pgid }, dir, jobId) : null);
+  return {
+    records, view, claim, ledger, runRecord,
+    workerPid: view.workerPid ?? claim?.pid ?? prior?.workerPid ?? null,
+    terminal: view.terminal || Boolean(prior?.terminal),
+    hasResult: Boolean(records.result || prior?.hasResult),
+    cancelRequested: Boolean(records.cancel) || exists(join(dir, 'cancel.json')),
+    ran: view.recordedState === 'running' || Boolean(prior?.ran),
+    agyPid: records.state?.agy?.pid ?? prior?.agyPid ?? null,
+  };
 };
 
 /**
@@ -180,24 +261,24 @@ const workerRecordOf = (records) => {
  */
 
 /**
- * Reads whether the recorded worker of a job lives, by its process identity and its job.
+ * Checks a worker against the read that identified it.
  *
- * A worker whose reads fail or contradict each other is unknown, not gone, so no pass writes a
- * terminal record or stops a run on such a read.
+ * WHY: a failed read or uncertain provenance cannot justify either closing the job or signalling.
  *
  * @param {string} stateRoot - The opened state root.
- * @param {string} jobId - The job id.
- * @param {import('./job-control.mjs').JobRecords} records - The job records.
- * @returns {Promise<ProcessCheck>} The verified worker; gone for a gone or reused pid; unknown in every other case.
+ * @param {JobObservation} job - The read naming the worker.
+ * @returns {Promise<ProcessCheck>} The verified identity or the reason to withhold a signal.
+ * @throws {Error} Never for an unreadable process identity.
  */
-const checkWorker = async (stateRoot, jobId, records) => {
-  const { pid, identity: recorded } = workerRecordOf(records);
-  if (pid === null) return GONE;
+const checkWorker = async (stateRoot, { records, claim, workerPid: pid }) => {
+  const worker = records.state?.worker;
+  const recorded = worker?.pid === pid && worker.startedAt && worker.command ? worker : null;
   const read = await readIdentity(pid, { reads: IDENTITY_READS });
   const live = read.status === 'live';
   const line = live ? await commandLine(pid) : null;
   if (isDefunct(line)) return GONE;
-  const spawnedAtMs = Date.parse(records.launch?.spawnedAt ?? '');
+  const launchMs = Date.parse(records.launch?.spawnedAt ?? '');
+  const spawnedAtMs = Number.isFinite(launchMs) ? launchMs : Date.parse(claim?.at ?? '');
   const facts = {
     read,
     recorded,
@@ -205,31 +286,47 @@ const checkWorker = async (stateRoot, jobId, records) => {
     startedAtMs: live && !recorded ? ((await censusEntry(pid))?.startedAtMs ?? null) : null,
     spawnedAtMs: Number.isFinite(spawnedAtMs) ? spawnedAtMs : null,
   };
-  const verdict = workerVerdict(facts, { stateRoot, jobId });
+  const verdict = workerVerdict(facts, { stateRoot, jobId: records.id });
   if (verdict !== 'verified') return verdict === 'gone' ? GONE : UNKNOWN;
   const { startedAt, command } = read.identity;
   return { status: 'verified', identity: { pid, startedAt, command } };
 };
 
 /**
- * Confirms a wedged worker: a cancel without acknowledgment 5 s after the cancel record, or a stale heartbeat at two reads apart.
+ * Confirms a missed cancellation acknowledgment or two stale heartbeats.
+ *
+ * WHY: unreadable state can hide an acknowledgment even after the request deadline.
+ * Its delayed read counts toward the same allowance as the closing check.
  *
  * @param {string} dir - The job folder.
- * @param {string} jobId - The job id.
- * @param {import('./supervision.mjs').Bounds} limits - The bounds of the job class.
- * @returns {Promise<'cancel' | 'heartbeat' | null>} Why the worker counts as wedged, or null for a healthy worker.
+ * @param {JobObservation} first - The read naming the verified worker.
+ * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
+ * @param {Set<string>} retried - Files that received their delayed read in this handling.
+ * @returns {Promise<{job: JobObservation, wedged: 'cancel' | 'heartbeat'} | null>} The last observation and wedge reason, or null if healthy.
+ * @throws {Error} When a folder observation fails.
  */
-const confirmWedged = async (dir, jobId, limits) => {
-  const first = readJobRecords(dir, jobId);
-  if (first.cancel && !first.state?.cancelAcknowledgedAt) {
-    const waitMs = (Date.parse(first.cancel.requestedAt ?? '') || 0) + limits.cancelAckMs - Date.now();
-    if (waitMs > 0) await delay(waitMs);
-    // WHY: the acknowledgment is re-read right before the takeover, so a worker that acknowledges late keeps its run.
-    if (!readRecord(join(dir, 'state.json'))?.cancelAcknowledgedAt) return 'cancel';
+const confirmWedged = async (dir, first, limits, retried) => {
+  const { id, cancel, state } = first.records;
+  let job = first;
+  if (first.cancelRequested && !state?.cancelAcknowledgedAt) {
+    const requested = Date.parse(cancel?.requestedAt ?? '');
+    if (!first.records.unreadable.includes('state.json')) {
+      const waitMs = Number.isFinite(requested) ? requested + limits.cancelAckMs - Date.now() : limits.cancelAckMs;
+      if (waitMs > 0) await delay(waitMs);
+      job = observeJob(dir, id, job);
+    }
+    if (job.records.unreadable.includes('state.json') && !retried.has('state.json')) {
+      retried.add('state.json');
+      await delay(limits.cancelAckMs);
+      job = observeJob(dir, id, job);
+    }
+    if (!job.records.state?.cancelAcknowledgedAt) return { job, wedged: 'cancel' };
   }
-  if (heartbeatAge(dir, first.launch, Date.now()) <= limits.heartbeatStaleMs) return null;
+  const launch = job.records.launch ?? first.records.launch;
+  if (heartbeatAge(dir, launch, Date.now()) <= limits.heartbeatStaleMs) return null;
   await delay(limits.wedgeRereadMs);
-  return heartbeatAge(dir, readRecord(join(dir, 'launch.json')), Date.now()) > limits.heartbeatStaleMs ? 'heartbeat' : null;
+  job = observeJob(dir, id, job);
+  return heartbeatAge(dir, job.records.launch ?? launch, Date.now()) > limits.heartbeatStaleMs ? { job, wedged: 'heartbeat' } : null;
 };
 
 const killProcessGroup = async (member) => {
@@ -237,8 +334,18 @@ const killProcessGroup = async (member) => {
   return { signal: process.platform === 'win32' ? 'taskkill' : 'SIGKILL', at: iso(), target: process.platform === 'win32' ? 'tree' : 'group', pid: member.pid, pgid: sent.pgid ?? null, sent: sent.sent, reason: sent.reason };
 };
 
-const runRecordOf = (state, dir, jobId) => {
-  const agy = state?.agy;
+/**
+ * Builds the run record from a state or ledger identity.
+ *
+ * WHY: a copied folder must never authorize signals for the original log path.
+ *
+ * @param {object | undefined} agy - The recorded agy fields.
+ * @param {string} dir - The job folder.
+ * @param {string} jobId - The job id.
+ * @returns {import('./backend-print-stop.mjs').RunRecord | null} The run, or null without a full identity.
+ * @throws {Error} Never for a missing identity.
+ */
+const runRecordOf = (agy, dir, jobId) => {
   if (!agy || !Number.isInteger(agy.pid) || typeof agy.startedAt !== 'string' || typeof agy.command !== 'string') return null;
   return { pid: agy.pid, pgid: agy.pgid ?? null, startedAt: agy.startedAt, command: agy.command, jobId, logPath: join(dir, 'agy.log'), transport: agy.transport };
 };
@@ -267,20 +374,38 @@ const logPathMismatch = (check) => check.status === 'unknown' && check.reason ==
 const recordedIdentityOf = (runRecord) => ({ pid: runRecord.pid, startedAt: runRecord.startedAt, command: runRecord.command });
 
 /**
- * Waits until a process ends or a bound passes.
+ * Determines whether a recorded process has ended.
  *
- * A failed read counts as a living process, so the wait ends early only on a read that shows the
- * process gone.
+ * WHY: macOS can keep the entry of an exited child until its parent collects it.
  *
- * @param {import('./process.mjs').ProcessIdentity} member - The identity of the process.
- * @param {number} boundMs - The bound.
- * @returns {Promise<boolean>} True when a read showed the process gone.
+ * @param {import('./process.mjs').ProcessIdentity} member - The recorded identity.
+ * @param {number} [reads] - Identity read attempts.
+ * @returns {Promise<boolean>} True only with evidence of exit or pid reuse.
+ * @throws {Error} Never for a failed process read.
+ */
+const processEnded = async (member, reads = 1) => {
+  const read = await readIdentity(member.pid, { reads });
+  return identityVerdict(read, member) === 'gone' || (process.platform === 'darwin' && isDefunct(await commandLine(member.pid)));
+};
+
+/**
+ * Waits for evidence that a process ended.
+ *
+ * WHY: the signal return value cannot prove exit, and the final poll can straddle the deadline.
+ *
+ * @param {import('./process.mjs').ProcessIdentity} member - The recorded identity.
+ * @param {number} boundMs - The grace period.
+ * @returns {Promise<boolean>} Whether any read showed the process gone.
+ * @throws {Error} Never for a failed process read.
  */
 const waitGone = async (member, boundMs) => {
   const deadline = Date.now() + boundMs;
-  const gone = async () => identityVerdict(await readIdentity(member.pid), member) === 'gone';
-  while (!(await gone()) && Date.now() < deadline) await delay(POLL_MS);
-  return gone();
+  while (Date.now() < deadline) {
+    if (await processEnded(member)) return true;
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await delay(Math.min(POLL_MS, remaining));
+  }
+  return processEnded(member);
 };
 
 const censusTargets = (snapshot, verified, at) =>
@@ -340,18 +465,18 @@ const containTargets = async (targets, limits) => {
 /**
  * Takes a census and records its ties to the verified agy process of a job.
  *
- * The census comes before the first signal, while agy still parents its descendants.
+ * WHY: the census must precede the first signal while agy still parents its descendants.
  *
- * @param {string} dir - The job folder.
- * @param {RunLook['runRecord']} runRecord - The recorded run, or null without one.
+ * @param {JobObservation} job - The run identity and ledger from the same observation.
  * @param {ProcessCheck} agy - The check of the recorded agy process.
  * @returns {Promise<RunLook>} The look.
+ * @throws {Error} Never for an unreadable ledger.
  */
-const lookAtRun = async (dir, runRecord, agy) => {
+const lookAtRun = async ({ ledger, runRecord }, agy) => {
   const at = iso();
   const verified = agy.status === 'verified' ? [agy.identity] : [];
   const before = await census(process.platform);
-  const ledgerPlan = containmentPlan(readLedger(dir), before, verified);
+  const ledgerPlan = containmentPlan(ledger ?? [], before, verified);
   const targets = mergeTargets(
     ledgerPlan.live.filter((entry) => entry.origin !== 'agy'),
     censusTargets(before, verified, at),
@@ -384,12 +509,10 @@ const deliverRecordedStop = async (runRecord, agy, limits, onReport = () => {}) 
 };
 
 /**
- * Stops the recorded run of a job whose worker is gone, and contains the descendants that the reaper's own census ties to the verified agy process.
+ * Stops a recorded run and contains the descendants tied to verified agy processes.
  *
- * A ledger entry that no verified agy process explains stays unverified and receives no signal. An
- * agy process whose identity cannot be read receives no signal and counts as a survivor. Each
- * attempt writes `reap-attempt-<n>.json`; a successful attempt, or the last allowed one, writes
- * `reap-drain.json`.
+ * INVARIANT: an unverified ledger entry receives no signal. A failed identity read leaves a
+ * potential survivor, so a later pass needs the live entry even after the last drain attempt.
  *
  * @param {string} dir - The job folder.
  * @param {string} jobId - The job id.
@@ -398,6 +521,7 @@ const deliverRecordedStop = async (runRecord, agy, limits, onReport = () => {}) 
  * @param {RunLook} look - The check and census for this attempt.
  * @param {RunLook | null} [earlier] - The look before a kill of the worker, whose ties count beside the ties of this attempt; null without such a kill.
  * @returns {Promise<{done: boolean, survivors: object[]}>} Whether containment ended, with the survivors.
+ * @throws {Error} When a containment record cannot be written.
  */
 const stopRecordedRun = async (dir, jobId, reaperId, limits, look, earlier = null) => {
   const { at, runRecord, agy } = look;
@@ -406,8 +530,8 @@ const stopRecordedRun = async (dir, jobId, reaperId, limits, look, earlier = nul
   const unverified = look.ledgerPlan.unverified.filter((entry) => !targets.some((target) => sameIdentity(target.identity, entry.identity)));
   const reports = agy.status === 'verified' ? await deliverRecordedStop(runRecord, agy.identity, limits) : [];
   const contained = await containTargets(targets, limits);
-  const agyAfter = agy.status === 'gone' ? 'gone' : identityVerdict(await readIdentity(runRecord.pid, { reads: IDENTITY_READS }), runRecord);
-  const agySurvivors = agyAfter === 'gone' ? [] : [{ identity: recordedIdentityOf(runRecord), parentPid: 0, pgid: runRecord.pgid, origin: 'agy', firstSeenAt: at, openStep: null }];
+  const ended = agy.status === 'gone' || (await processEnded(runRecord, IDENTITY_READS));
+  const agySurvivors = ended ? [] : [{ identity: recordedIdentityOf(runRecord), parentPid: 0, pgid: runRecord.pgid, origin: 'agy', firstSeenAt: at, openStep: null }];
   const survivors = [...agySurvivors, ...contained.survivors];
   const signals = [...reports.flatMap((report) => report.signals), ...contained.signals];
   const failures = [
@@ -434,104 +558,200 @@ const stopRecordedRun = async (dir, jobId, reaperId, limits, look, earlier = nul
   return { done, survivors };
 };
 
-const reapRecordOf = (records, decision, evidence) => ({ schemaVersion: SCHEMA_VERSION, state: decision.state, failureClass: decision.failureClass, at: iso(), evidence });
-
 /**
- * Stops a wedged worker after its checks: `reap.json` before the kill, or `reap-attempt-<n>.json` with `worker_unresponsive` after `result.json`.
+ * Stops a verified wedged worker and waits for its exit.
  *
- * @param {string} dir - The job folder.
- * @param {string} jobId - The job id.
+ * WHY: the worker kill can end agy too, so the census must preserve ties before delivery.
+ * A refused signal can mean a failed identity read even when its reason says gone.
+ *
+ * @param {JobObservation} job - The observation before the kill.
  * @param {import('./process.mjs').ProcessIdentity} worker - The verified worker.
- * @param {'cancel' | 'heartbeat'} reason - Why the worker counts as wedged.
- * @param {string} reaperId - The reaper id.
- * @returns {Promise<boolean>} Whether the kill went out.
+ * @param {'cancel' | 'heartbeat'} wedged - The reason for takeover.
+ * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
+ * @returns {Promise<{earlier: RunLook, signal: import('./backend-print-stop.mjs').SignalRecord, wedged: 'cancel' | 'heartbeat', ended: boolean}>} The signal and exit evidence.
+ * @throws {Error} Never for a refused signal.
  */
-const stopWedgedWorker = async (dir, jobId, worker, reason, reaperId) => {
-  const records = readJobRecords(dir, jobId);
-  const evidence = { workerPid: worker.pid, wedged: reason, reaperId };
-  if (records.result) {
-    const killed = await killProcessGroup(worker);
-    createReapAttempt(dir, { jobId, reaperId, target: 'worker', failureClass: 'worker_unresponsive', signals: [killed], failures: killed.sent ? [] : [{ check: 'signal', pid: worker.pid, reason: killed.reason }], at: iso() });
-    return killed.sent;
-  }
-  if (!jobView(records).terminal) {
-    const running = records.state?.state === 'running';
-    const decision = records.cancel
-      ? { state: 'cancelled', failureClass: null }
-      : { state: 'failed', failureClass: running ? 'worker_unresponsive' : 'launch_failed' };
-    createExclusive(join(dir, 'reap.json'), reapRecordOf(records, decision, evidence));
-  }
-  return (await killProcessGroup(worker)).sent;
+const takeOverWedged = async (job, worker, wedged, limits) => {
+  const earlier = await lookAtRun(job, await checkAgy(job.runRecord));
+  const signal = await killProcessGroup(worker);
+  const ended = await waitGone(worker, limits.descendantGraceMs);
+  return { earlier, signal, wedged, ended };
 };
 
 /**
- * Checks the recorded agy process of a job whose worker drain or reaper drain names it as a survivor.
+ * Names the files that still need a delayed read.
+ *
+ * WHY: only a missing outcome or worker makes a damaged result or launch relevant.
+ * State can also identify the run behind an existing outcome.
+ *
+ * @param {JobObservation} job - The latest evidence.
+ * @param {Set<string>} retried - Files that received their delayed read.
+ * @returns {string[]} The names that can share a wait.
+ * @throws {Error} Never for a job observation.
+ */
+const neededReads = (job, retried) => job.records.unreadable.filter((name) => {
+  if (retried.has(name)) return false;
+  if (name === 'result.json') return !job.terminal;
+  if (name === 'launch.json') return job.workerPid === null;
+  return name === 'state.json';
+});
+
+/**
+ * Records a worker signal beside an outcome that the reaper kept.
+ *
+ * WHY: a refused signal must not produce a kill notice, and an independent exit needs no attempt.
  *
  * @param {string} dir - The job folder.
- * @param {string} jobId - The job id.
- * @returns {Promise<ProcessCheck | null>} The check of a survivor that is verified or unknown; null when no drain names one or the process is gone.
+ * @param {string} reaperId - The reaper id.
+ * @param {JobObservation} job - The final observation.
+ * @param {Awaited<ReturnType<typeof takeOverWedged>>} takeover - The signal and exit evidence.
+ * @returns {void} Leaves the outcome intact.
+ * @throws {Error} When the attempt cannot be written.
  */
-const recordedAgySurvivor = async (dir, jobId) => {
-  // WHY: the worker drain and the reaper drain each name a surviving agy process; either keeps the live entry and the conversation lease while that process may live.
-  const named = ['worker', 'reaper'].some((owner) => readDrain(dir, owner)?.survivors?.some((entry) => entry.origin === 'agy'));
-  if (!named) return null;
-  const checked = await checkAgy(runRecordOf(readRecord(join(dir, 'state.json')), dir, jobId));
-  return checked.status === 'gone' ? null : checked;
+const recordWorkerAttempt = (dir, reaperId, job, { signal, ended }) => {
+  if (!signal.sent && (ended || !job.hasResult)) return;
+  createReapAttempt(dir, {
+    jobId: job.records.id, reaperId, target: 'worker', at: iso(),
+    failureClass: signal.sent ? 'worker_unresponsive' : null,
+    signals: [signal],
+    failures: signal.sent ? [] : [{ check: 'signal', pid: signal.pid, reason: signal.reason }],
+  });
 };
 
 /**
- * Stops a verified agy process that a drain names as a survivor, with one attempt record per step.
+ * Preserves a known outcome or creates the missing terminal record exclusively.
+ *
+ * WHY: the worker can finish during the kill and a reader can win the exclusive create.
+ * The launch bound applies at the decision after all checks and waits.
  *
  * @param {string} dir - The job folder.
- * @param {string} jobId - The job id.
  * @param {string} reaperId - The reaper id.
- * @param {import('./supervision.mjs').Bounds} limits - The bounds of the job class.
- * @param {import('./process.mjs').ProcessIdentity} agy - The verified agy process.
- * @returns {Promise<void>} Settles after the last step.
+ * @param {JobObservation} job - The final observation.
+ * @param {Awaited<ReturnType<typeof takeOverWedged>> | null} takeover - The worker stop, if any.
+ * @returns {boolean} Whether the job has an outcome.
+ * @throws {Error} When a terminal record or attempt cannot be written.
  */
-const stopSurvivor = async (dir, jobId, reaperId, limits, agy) => {
-  const runRecord = runRecordOf(readRecord(join(dir, 'state.json')), dir, jobId);
-  await deliverRecordedStop(runRecord, agy, limits, (report) =>
-    createReapAttempt(dir, { jobId, reaperId, target: 'agy', failureClass: null, signals: report.signals, failures: report.failures, at: iso() }),
+const closeJob = (dir, reaperId, job, takeover) => {
+  const { records, view, workerPid, cancelRequested } = job;
+  if (!job.terminal) {
+    const wedged = takeover?.wedged ?? null;
+    const decision = closingRecord(
+      { ...view, workerPid, recordedState: job.ran ? 'running' : view.recordedState },
+      { unreadable: records.unreadable, wedged, cancelRequested, ageMs: Date.now() - records.createdMs },
+    );
+    if (!decision) return false;
+    const evidence = {
+      workerPid, reaperId,
+      ...(wedged ? { wedged } : { workerAlive: false }),
+      ...(records.unreadable.includes('result.json') ? { unreadable: ['result.json'] } : {}),
+    };
+    if (createExclusive(join(dir, 'reap.json'), { schemaVersion: SCHEMA_VERSION, ...decision, at: iso(), evidence })) return true;
+  }
+  if (takeover) recordWorkerAttempt(dir, reaperId, job, takeover);
+  return true;
+};
+
+/**
+ * Determines whether a drain ended the run and named an agy survivor.
+ *
+ * WHY: either owner can leave a survivor that still requires a verified stop.
+ *
+ * @param {string} dir - The job folder.
+ * @returns {{done: boolean, named: boolean}} Drain existence and survivor evidence.
+ * @throws {Error} When a drain existence check fails.
+ */
+const drainFacts = (dir) => {
+  const done = exists(join(dir, 'drain.json')) || exists(join(dir, 'reap-drain.json'));
+  const named = done && ['worker', 'reaper'].some((owner) => readDrain(dir, owner)?.survivors?.some((entry) => entry.origin === 'agy'));
+  return { done, named };
+};
+
+/**
+ * Distinguishes an unidentified run from a job with no run left.
+ *
+ * WHY: the worker claims the job before starting agy. A damaged record after that point can
+ * conceal a run until the class cap, even after a drain if the drain names a survivor.
+ *
+ * @param {string} dir - The job folder.
+ * @param {JobObservation} job - The job and retained run identity.
+ * @param {ReturnType<typeof drainFacts>} drain - The end and survivor evidence.
+ * @param {number} classCapMs - The maximum run age.
+ * @param {number} nowMs - The observation time.
+ * @returns {boolean} Whether the live entry and leases must wait for an identity.
+ * @throws {Error} Never for a missing heartbeat.
+ */
+const unknownRun = (dir, job, drain, classCapMs, nowMs) => {
+  if (job.runRecord || (drain.done && !drain.named)) return false;
+  if (nowMs - (heartbeatMs(dir) ?? job.records.createdMs) > classCapMs) return false;
+  if (drain.named || pidAlive(job.agyPid)) return true;
+  if (job.claim === undefined) return false;
+  return job.ledger === null || job.records.unreadable.includes('state.json');
+};
+
+/**
+ * Stops a verified agy survivor and checks whether it still needs the live entry.
+ *
+ * WHY: a successful signal is insufficient evidence that the survivor ended.
+ *
+ * @param {string} dir - The job folder.
+ * @param {string} reaperId - The reaper id.
+ * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
+ * @param {RunLook['runRecord']} runRecord - The retained identity and local log path.
+ * @returns {Promise<boolean>} Whether the survivor is gone.
+ * @throws {Error} When an attempt cannot be written.
+ */
+const stopSurvivor = async (dir, reaperId, limits, runRecord) => {
+  const agy = await checkAgy(runRecord);
+  if (agy.status !== 'verified') return agy.status === 'gone';
+  await deliverRecordedStop(runRecord, agy.identity, limits, (report) =>
+    createReapAttempt(dir, { jobId: runRecord.jobId, reaperId, target: 'agy', failureClass: null, signals: report.signals, failures: report.failures, at: iso() }),
   );
+  return (await checkAgy(runRecord)).status === 'gone';
 };
 
 /**
- * Confirms a wedged worker and stops it after a look at its run.
+ * Finishes containment and removes transient copies for a closed job.
  *
- * On Windows the tree kill of the worker also ends agy, so the look records the ties to the
- * verified agy process before the kill. A worker that no kill reached can still write, so its job
- * waits for the next pass unless a read shows the worker gone.
+ * WHY: a foreign log path protects the whole folder. An unidentified run still needs another
+ * pass, but the copies of sent text and raw logs need not wait for that pass.
  *
  * @param {string} dir - The job folder.
- * @param {string} jobId - The job id.
- * @param {import('./process.mjs').ProcessIdentity} worker - The verified worker.
- * @param {import('./supervision.mjs').Bounds} limits - The bounds of the job class.
  * @param {string} reaperId - The reaper id.
- * @returns {Promise<{earlier: RunLook} | null>} The look before the kill, or null for a healthy worker and for one that may still run.
+ * @param {JobObservation} job - The final observation.
+ * @param {import('./supervision.mjs').Bounds} limits - The job bounds.
+ * @param {RunLook | null} earlier - The census before the worker kill.
+ * @returns {Promise<boolean>} Whether containment permits removing the live entry.
+ * @throws {Error} When containment or copy removal fails.
  */
-const takeOverWedged = async (dir, jobId, worker, limits, reaperId) => {
-  const wedged = await confirmWedged(dir, jobId, limits);
-  if (!wedged) return null;
-  const runRecord = runRecordOf(readRecord(join(dir, 'state.json')), dir, jobId);
-  const earlier = await lookAtRun(dir, runRecord, await checkAgy(runRecord));
-  const killed = await stopWedgedWorker(dir, jobId, worker, wedged, reaperId);
-  // WHY: a killed worker runs no further code even while its entry stays in the process table, so only an undelivered kill needs a read.
-  return killed || (await waitGone(worker, limits.descendantGraceMs)) ? { earlier } : null;
+const finishRun = async (dir, reaperId, job, limits, earlier) => {
+  const { records, runRecord } = job;
+  const drain = drainFacts(dir);
+  if (unknownRun(dir, job, drain, limits.classCapMs, Date.now())) {
+    removeRunCopies(dir, records.request?.kind);
+    return false;
+  }
+  const agy = await checkAgy(runRecord);
+  if (logPathMismatch(agy)) return false;
+  if (!drain.done) {
+    const look = await lookAtRun(job, agy);
+    if (!(await stopRecordedRun(dir, records.id, reaperId, limits, look, earlier)).done) return false;
+  }
+  removeRunCopies(dir, records.request?.kind);
+  return !drainFacts(dir).named || stopSurvivor(dir, reaperId, limits, runRecord);
 };
 
 /**
- * Handles one job of the workspace: a wedged or dead worker, the stop of its recorded run, a surviving agy process and the removal of its live entry.
+ * Handles a job until a worker needs protection or the closing evidence is complete.
  *
- * A worker whose reads fail stays untouched until a later pass reads it. A run with another log
- * file keeps its live entry and copies until a later pass. Once the worker is gone and containment
- * ended, the raw logs and copies of sent text leave the job folder.
+ * INVARIANT: each repeat consumes a new pid, the initial missing-pid check or a file retry.
+ * WHY: a worker or its outcome can appear during any check, including signal delivery.
  *
  * @param {string} stateRoot - The opened state root.
  * @param {string} workspaceKey - The workspace key.
  * @param {string} jobId - The job id.
  * @param {string} reaperId - The reaper id.
- * @returns {Promise<void>} Settles when the job needs nothing more from this pass.
+ * @returns {Promise<void>} Settles after the last safe action for this handling.
+ * @throws {Error} When a job record or cleanup operation fails.
  */
 const reapJob = async (stateRoot, workspaceKey, jobId, reaperId) => {
   const dir = jobDirOf(stateRoot, workspaceKey, jobId);
@@ -539,32 +759,43 @@ const reapJob = async (stateRoot, workspaceKey, jobId, reaperId) => {
     if (!(await workerOfGoneJob(stateRoot, jobId))) removeLive(stateRoot, jobId);
     return;
   }
-  const initial = readJobRecords(dir, jobId);
-  const limits = boundsInForce(initial.request);
-  const worker = await checkWorker(stateRoot, jobId, initial);
-  if (worker.status === 'unknown') return;
-  const takeover = worker.status === 'verified' ? await takeOverWedged(dir, jobId, worker.identity, limits, reaperId) : { earlier: null };
-  if (!takeover) return;
-  const records = readJobRecords(dir, jobId);
-  const view = jobView(records);
-  if (!view.terminal) {
-    const decision = reapDecision(view, { workerAlive: false, cancelRequested: Boolean(records.cancel), ageMs: Date.now() - records.createdMs });
-    if (!decision) return;
-    createExclusive(join(dir, 'reap.json'), reapRecordOf(records, decision, { workerPid: view.workerPid, workerAlive: false, reaperId }));
+  const checked = new Set();
+  const retried = new Set();
+  let takeover = null;
+  let prior;
+  for (;;) {
+    const job = observeJob(dir, jobId, prior);
+    const limits = boundsInForce(job.records.request);
+    const pid = job.workerPid;
+    if (pid !== null && !checked.has(pid)) {
+      checked.add(pid);
+      const worker = await checkWorker(stateRoot, job);
+      if (worker.status === 'unknown') return;
+      prior = job;
+      if (worker.status === 'verified') {
+        const confirmed = await confirmWedged(dir, job, limits, retried);
+        if (!confirmed) return;
+        prior = confirmed.job;
+        takeover = await takeOverWedged(prior, worker.identity, confirmed.wedged, limits);
+      }
+      continue;
+    }
+    const first = !prior;
+    prior = job;
+    if (pid === null && first) continue;
+    const needed = neededReads(job, retried);
+    if (needed.length) {
+      needed.forEach((name) => retried.add(name));
+      await delay(job.cancelRequested ? limits.cancelAckMs : limits.wedgeRereadMs);
+      continue;
+    }
+    if (pid === null && job.claim === null) return;
+    if (!closeJob(dir, reaperId, job, takeover)) return;
+    if (takeover && !takeover.signal.sent && !takeover.ended) return;
+    const done = await finishRun(dir, reaperId, job, limits, takeover?.earlier ?? null);
+    if (done && (!takeover || takeover.ended)) removeLive(stateRoot, jobId);
+    return;
   }
-  const runRecord = runRecordOf(records.state, dir, jobId);
-  const agy = await checkAgy(runRecord);
-  if (logPathMismatch(agy)) return;
-  const ownerDone = exists(join(dir, 'drain.json')) || exists(join(dir, 'reap-drain.json'));
-  if (!ownerDone) {
-    const look = await lookAtRun(dir, runRecord, agy);
-    if (!(await stopRecordedRun(dir, jobId, reaperId, limits, look, takeover.earlier)).done) return;
-  }
-  removeRunCopies(dir, records.request?.kind);
-  const survivor = await recordedAgySurvivor(dir, jobId);
-  if (survivor?.status === 'verified') await stopSurvivor(dir, jobId, reaperId, limits, survivor.identity);
-  if (survivor && (await recordedAgySurvivor(dir, jobId))) return;
-  removeLive(stateRoot, jobId);
 };
 
 // WHY: copies of sent text leave a gate or seed job folder at its terminal state; a worker that died before its last step never removed them.
@@ -604,25 +835,35 @@ const workerOfGoneJob = async (stateRoot, jobId) => {
   return lines.some((line) => namesWorker(line, { stateRoot, jobId }));
 };
 
+/**
+ * Collects the process and run facts needed to reclaim a lease.
+ *
+ * WHY: uncertainty that keeps a live entry must also protect the job's slots and conversation.
+ *
+ * @param {string} stateRoot - The opened state root.
+ * @param {import('./state-leases.mjs').LeaseRecord} record - The lease holder.
+ * @param {number} nowMs - The observation time.
+ * @returns {Promise<import('./concurrency.mjs').HolderFacts>} The evidence for lease reclamation.
+ * @throws {Error} When a live entry or job record cannot be inspected.
+ */
 const holderFacts = async (stateRoot, record, nowMs) => {
-  // WHY: a failed read counts as a living holder, so no pass reclaims the lease of a holder that may live.
   const holderAlive = identityVerdict(await readIdentity(record.holder.pid, { reads: IDENTITY_READS }), record.holder) !== 'gone';
   const base = { holderAlive, jobTerminal: null, liveEntry: null, agySurvivor: null, agyUnknown: false, ageMs: nowMs - (Date.parse(record.takenAt) || 0) };
   if (!record.jobId || !isJobId(record.jobId)) return base;
   const dir = jobDirOf(stateRoot, record.workspaceKey, record.jobId);
-  const records = plainFolder(dir) ? readJobRecords(dir, record.jobId) : null;
-  const terminal = records === null || jobView(records).terminal;
+  const job = plainFolder(dir) ? observeJob(dir, record.jobId) : null;
+  const terminal = !job || job.terminal;
   const liveEntry = hasLive(stateRoot, record.jobId);
   const conversation = record.name.startsWith('conversation-');
-  const agyUnknown = !holderAlive && terminal && liveEntry && records !== null && (await checkAgy(runRecordOf(records.state, dir, record.jobId))).status === 'unknown';
-  const survivor = conversation && records && !agyUnknown ? await recordedAgySurvivor(dir, record.jobId) : null;
+  const drain = job && drainFacts(dir);
+  const protect = !holderAlive && terminal && liveEntry && job !== null;
+  const agy = protect || (conversation && drain?.named) ? await checkAgy(job.runRecord) : GONE;
   return {
     ...base,
     jobTerminal: terminal,
     liveEntry,
-    // WHY: a mismatched run keeps leases through its live entry, even when a drain names it as a survivor.
-    agySurvivor: conversation ? survivor !== null && !logPathMismatch(survivor) : null,
-    agyUnknown,
+    agySurvivor: conversation ? Boolean(drain?.named && agy.status !== 'gone' && !logPathMismatch(agy)) : null,
+    agyUnknown: Boolean(protect && (agy.status === 'unknown' || unknownRun(dir, job, drain, boundsInForce(job.records.request).classCapMs, nowMs))),
   };
 };
 
